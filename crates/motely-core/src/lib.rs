@@ -1,0 +1,1200 @@
+pub mod blob;
+pub mod crypto;
+pub mod db;
+pub mod model;
+pub mod search;
+
+use std::collections::{BTreeSet, HashMap};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use chrono::Utc;
+use image::imageops::FilterType;
+use image::{ImageFormat, ImageReader};
+use rusqlite::params;
+use uuid::Uuid;
+
+use crate::blob::{compute_sha256_hex, validate_sha256, BlobStore, LocalEncryptedBlobStore};
+use crate::crypto::StorageKey;
+use crate::db::Database;
+use crate::model::{
+    AttachmentMeta, CoreError, CoreResult, CreateNoteInput, Note, NoteRevision, NoteSummary,
+    Notebook, SearchHit, TagCount, UpdateNoteInput,
+};
+use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
+
+/// 仅这些安全位图 MIME 支持在正文中内联预览，其余一切文件（含 SVG/PDF/ZIP）均强制下载
+const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+];
+
+const MAX_IMAGE_DIM: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+
+/// Motely 核心引擎（封装 SQLCipher 数据库 + 本地落盘加密存储）
+#[derive(Clone)]
+pub struct MotelyCore {
+    data_dir: PathBuf,
+    db: Arc<Mutex<Database>>,
+    blobs: LocalEncryptedBlobStore,
+}
+
+impl MotelyCore {
+    /// 打开指定数据目录（自动加载或创建 storage.key 与 SQLCipher 数据库）
+    pub fn open(data_dir: impl AsRef<Path>, key_override: Option<StorageKey>) -> CoreResult<Self> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&data_dir)?;
+
+        let key = match key_override {
+            Some(k) => k,
+            None => StorageKey::load_or_create_file(&data_dir.join("storage.key"))?,
+        };
+
+        let db = Database::open(&data_dir.join("motely.db"), &key)?;
+        let blobs = LocalEncryptedBlobStore::new(&data_dir, key)?;
+
+        Ok(Self {
+            data_dir,
+            db: Arc::new(Mutex::new(db)),
+            blobs,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn db(&self) -> &Arc<Mutex<Database>> {
+        &self.db
+    }
+
+    pub fn blobs(&self) -> &LocalEncryptedBlobStore {
+        &self.blobs
+    }
+
+    pub fn storage_key(&self) -> &StorageKey {
+        self.blobs.key()
+    }
+
+    pub fn list_notebooks(&self) -> CoreResult<Vec<Notebook>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT nb.id, nb.name, nb.sort,
+                    (SELECT count(*) FROM notes n WHERE n.notebook_id = nb.id AND n.deleted_at IS NULL)
+             FROM notebooks nb ORDER BY nb.sort ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Notebook {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                sort: r.get(2)?,
+                note_count: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_tags(&self) -> CoreResult<Vec<TagCount>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT nt.tag, count(*) AS cnt
+             FROM note_tags nt
+             JOIN notes n ON n.id = nt.note_id
+             WHERE n.deleted_at IS NULL AND n.is_locked = 0
+             GROUP BY nt.tag
+             ORDER BY cnt DESC, nt.tag ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TagCount {
+                tag: r.get(0)?,
+                count: r.get(1)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_notes(
+        &self,
+        notebook_id: Option<&str>,
+        tag: Option<&str>,
+        pinned_only: bool,
+    ) -> CoreResult<Vec<NoteSummary>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut sql = String::from(
+            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.updated_at,
+                    EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 1),
+                    EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0)
+             FROM notes n WHERE n.deleted_at IS NULL",
+        );
+        let mut bind_vals: Vec<String> = Vec::new();
+        if let Some(nb) = notebook_id {
+            sql.push_str(" AND n.notebook_id = ?");
+            bind_vals.push(nb.to_string());
+        }
+        if pinned_only {
+            sql.push_str(" AND n.pinned = 1");
+        }
+        if let Some(t) = tag {
+            sql.push_str(" AND EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = n.id AND nt.tag = ?)");
+            bind_vals.push(t.to_string());
+        }
+        sql.push_str(" ORDER BY n.pinned DESC, n.updated_at DESC");
+
+        let mut stmt = db.conn().prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_vals.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, i64>(5)? != 0,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)? != 0,
+                r.get::<_, i64>(9)? != 0,
+            ))
+        })?;
+
+        let mut summaries = Vec::new();
+        for row in rows {
+            let (id, nb_id, title, body_md, is_locked, pinned, version, updated_at, has_image, has_file) = row?;
+            let tags = if is_locked {
+                Vec::new()
+            } else {
+                extract_tags(&body_md)
+            };
+            let excerpt = if is_locked {
+                "[已上锁的私密笔记]".to_string()
+            } else {
+                make_excerpt(&body_md)
+            };
+            summaries.push(NoteSummary {
+                id,
+                notebook_id: nb_id,
+                title,
+                excerpt,
+                is_locked,
+                pinned,
+                version,
+                updated_at,
+                tags,
+                has_image: !is_locked && has_image,
+                has_file: !is_locked && has_file,
+            });
+        }
+        Ok(summaries)
+    }
+
+    pub fn list_trash(&self) -> CoreResult<Vec<NoteSummary>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at
+             FROM notes n WHERE n.deleted_at IS NOT NULL ORDER BY n.deleted_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let is_locked = r.get::<_, i64>(4)? != 0;
+            let body_md: String = r.get(3)?;
+            Ok(NoteSummary {
+                id: r.get(0)?,
+                notebook_id: r.get(1)?,
+                title: r.get(2)?,
+                excerpt: if is_locked {
+                    "[已上锁的私密笔记]".to_string()
+                } else {
+                    make_excerpt(&body_md)
+                },
+                is_locked,
+                pinned: r.get::<_, i64>(5)? != 0,
+                version: r.get(6)?,
+                updated_at: r.get(7)?,
+                tags: if is_locked { Vec::new() } else { extract_tags(&body_md) },
+                has_image: false,
+                has_file: false,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_note(&self, input: CreateNoteInput) -> CoreResult<Note> {
+        let now = Utc::now().timestamp_millis();
+        let id = Uuid::new_v4().to_string();
+        let notebook_id = input.notebook_id.unwrap_or_else(|| "inbox".to_string());
+
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let nb_exists: i64 = tx.query_row(
+            "SELECT count(*) FROM notebooks WHERE id = ?1",
+            params![&notebook_id],
+            |r| r.get(0),
+        )?;
+        if nb_exists == 0 {
+            return Err(CoreError::InvalidInput(format!("笔记本不存在: {notebook_id}")));
+        }
+
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+
+        tx.execute(
+            "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?8)",
+            params![
+                &id,
+                &notebook_id,
+                &input.title,
+                &input.body_md,
+                i64::from(input.pinned),
+                next_seq,
+                now,
+                now
+            ],
+        )?;
+
+        sync_note_indexes(&tx, &id, &input.title, &input.body_md, false)?;
+        let attachments = load_note_attachments(&tx, &id)?;
+        tx.commit()?;
+
+        Ok(Note {
+            id,
+            notebook_id,
+            title: input.title,
+            body_md: input.body_md.clone(),
+            is_locked: false,
+            enc_nonce: None,
+            pinned: input.pinned,
+            version: 1,
+            sync_seq: next_seq,
+            created_at: now,
+            updated_at: now,
+            tags: extract_tags(&input.body_md),
+            attachments,
+        })
+    }
+
+    pub fn get_note(&self, id: &str) -> CoreResult<Note> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut note = db
+            .conn()
+            .query_row(
+                "SELECT id, notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    let is_locked = r.get::<_, i64>(4)? != 0;
+                    let body_md: String = r.get(3)?;
+                    let tags = if is_locked {
+                        Vec::new()
+                    } else {
+                        extract_tags(&body_md)
+                    };
+                    Ok(Note {
+                        id: r.get(0)?,
+                        notebook_id: r.get(1)?,
+                        title: r.get(2)?,
+                        body_md,
+                        is_locked,
+                        enc_nonce: r.get(5)?,
+                        pinned: r.get::<_, i64>(6)? != 0,
+                        version: r.get(7)?,
+                        sync_seq: r.get(8)?,
+                        created_at: r.get(9)?,
+                        updated_at: r.get(10)?,
+                        tags,
+                        attachments: Vec::new(),
+                    })
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("笔记不存在: {id}"))
+                }
+                other => CoreError::Db(other),
+            })?;
+        note.attachments = load_note_attachments(db.conn(), &note.id)?;
+        Ok(note)
+    }
+
+    pub fn update_note(&self, id: &str, input: UpdateNoteInput) -> CoreResult<Note> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let cur = tx
+            .query_row(
+                "SELECT notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("笔记不存在: {id}"))
+                }
+                other => CoreError::Db(other),
+            })?;
+
+        let (cur_nb, cur_title, cur_body, is_locked, enc_nonce, cur_pinned, cur_ver, created_at) =
+            cur;
+
+        if cur_ver != input.base_version {
+            return Err(CoreError::VersionConflict { current: cur_ver });
+        }
+
+        let new_nb = input.notebook_id.unwrap_or(cur_nb);
+        let new_title = input.title.unwrap_or(cur_title);
+        let new_body = input.body_md.unwrap_or_else(|| cur_body.clone());
+        let new_pinned = input.pinned.unwrap_or(cur_pinned);
+        let new_ver = cur_ver + 1;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+
+        // 未上锁笔记生成版本历史快照（若正文有变化）
+        if !is_locked && new_body != cur_body {
+            tx.execute(
+                "INSERT INTO note_revisions (id, note_id, body_md, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![Uuid::new_v4().to_string(), id, &cur_body, now],
+            )?;
+        }
+
+        tx.execute(
+            "UPDATE notes
+             SET notebook_id = ?1, title = ?2, body_md = ?3, pinned = ?4, version = ?5, sync_seq = ?6, updated_at = ?7
+             WHERE id = ?8",
+            params![
+                &new_nb,
+                &new_title,
+                &new_body,
+                i64::from(new_pinned),
+                new_ver,
+                next_seq,
+                now,
+                id
+            ],
+        )?;
+
+        sync_note_indexes(&tx, id, &new_title, &new_body, is_locked)?;
+        let attachments = load_note_attachments(&tx, id)?;
+        tx.commit()?;
+
+        let tags = if is_locked {
+            Vec::new()
+        } else {
+            extract_tags(&new_body)
+        };
+        Ok(Note {
+            id: id.to_string(),
+            notebook_id: new_nb,
+            title: new_title,
+            body_md: new_body,
+            is_locked,
+            enc_nonce,
+            pinned: new_pinned,
+            version: new_ver,
+            sync_seq: next_seq,
+            created_at,
+            updated_at: now,
+            tags,
+            attachments,
+        })
+    }
+
+    pub fn list_revisions(&self, note_id: &str) -> CoreResult<Vec<NoteRevision>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT id, note_id, body_md, created_at
+             FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC LIMIT 50",
+        )?;
+        let rows = stmt.query_map(params![note_id], |r| {
+            Ok(NoteRevision {
+                id: r.get(0)?,
+                note_id: r.get(1)?,
+                body_md: r.get(2)?,
+                created_at: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn restore_revision(&self, note_id: &str, rev_id: &str, base_version: i64) -> CoreResult<Note> {
+        let target_body: String = {
+            let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            db.conn()
+                .query_row(
+                    "SELECT body_md FROM note_revisions WHERE id = ?1 AND note_id = ?2",
+                    params![rev_id, note_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        CoreError::NotFound(format!("历史版本不存在: {rev_id}"))
+                    }
+                    other => CoreError::Db(other),
+                })?
+        };
+        self.update_note(
+            note_id,
+            UpdateNoteInput {
+                notebook_id: None,
+                title: None,
+                body_md: Some(target_body),
+                pinned: None,
+                base_version,
+            },
+        )
+    }
+
+    pub fn delete_note(&self, id: &str) -> CoreResult<()> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+        let affected = tx.execute(
+            "UPDATE notes SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            params![now, id],
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
+        tx.execute("DELETE FROM blocks_fts WHERE note_id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restore_note(&self, id: &str) -> CoreResult<Note> {
+        let now = Utc::now().timestamp_millis();
+        {
+            let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let tx = db.conn_mut().transaction()?;
+            let (title, body_md, is_locked) = tx
+                .query_row(
+                    "SELECT title, body_md, is_locked FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
+                    params![id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        CoreError::NotFound(format!("回收站中未找到该笔记: {id}"))
+                    }
+                    other => CoreError::Db(other),
+                })?;
+
+            tx.execute(
+                "UPDATE notes SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?;
+            sync_note_indexes(&tx, id, &title, &body_md, is_locked)?;
+            tx.commit()?;
+        }
+        self.get_note(id)
+    }
+
+    pub fn purge_note(&self, id: &str) -> CoreResult<()> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let affected = db.conn().execute(
+            "DELETE FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
+            params![id],
+        )?;
+        if affected == 0 {
+            return Err(CoreError::NotFound(format!("回收站中未找到该笔记: {id}")));
+        }
+        Ok(())
+    }
+
+    /// 全文检索：支持 `#标签` / `in:笔记本` / `has:image` / `has:file` / `is:pinned` 与 CJK 1~N 字精确短语匹配
+    pub fn search(&self, raw_query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
+        let parsed = parse_search_query(raw_query);
+        let fts_q = build_fts_query(&parsed.text);
+        if fts_q.is_empty() && !parsed.has_filters() {
+            return Ok(Vec::new());
+        }
+
+        let mut filter_sql = String::new();
+        let mut filter_params: Vec<rusqlite::types::Value> = Vec::new();
+        for tag in &parsed.tags {
+            filter_sql.push_str(" AND EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = n.id AND nt.tag = ?)");
+            filter_params.push(rusqlite::types::Value::Text(tag.clone()));
+        }
+        if let Some(nb) = &parsed.notebook {
+            filter_sql.push_str(" AND (n.notebook_id = ? OR EXISTS (SELECT 1 FROM notebooks nb WHERE nb.id = n.notebook_id AND nb.name = ?))");
+            filter_params.push(rusqlite::types::Value::Text(nb.clone()));
+            filter_params.push(rusqlite::types::Value::Text(nb.clone()));
+        }
+        if parsed.has_image {
+            filter_sql.push_str(" AND EXISTS (SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 1)");
+        }
+        if parsed.has_file {
+            filter_sql.push_str(" AND EXISTS (SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0)");
+        }
+        if parsed.pinned_only {
+            filter_sql.push_str(" AND n.pinned = 1");
+        }
+
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        if fts_q.is_empty() {
+            let sql = format!(
+                "SELECT n.id, n.notebook_id, n.title, n.body_md
+                 FROM notes n
+                 WHERE n.deleted_at IS NULL AND n.is_locked = 0 {filter_sql}
+                 ORDER BY n.pinned DESC, n.updated_at DESC
+                 LIMIT ?"
+            );
+            filter_params.push(rusqlite::types::Value::Integer(limit as i64));
+            let mut stmt = db.conn().prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(filter_params.iter()), |r| {
+                let body_md: String = r.get(3)?;
+                Ok(SearchHit {
+                    note_id: r.get(0)?,
+                    notebook_id: r.get(1)?,
+                    title: r.get(2)?,
+                    heading: String::new(),
+                    line_no: 1,
+                    snippet: make_excerpt(&body_md),
+                    score: 1.0,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            return Ok(out);
+        }
+
+        let sql = format!(
+            "SELECT f.note_id, n.notebook_id, n.title, f.heading, f.line_no,
+                    snippet(blocks_fts, 4, '[[', ']]', '…', 16),
+                    bm25(blocks_fts, 10.0, 4.0, 1.0) AS rank
+             FROM blocks_fts f
+             JOIN notes n ON n.id = f.note_id
+             WHERE blocks_fts MATCH ? AND n.deleted_at IS NULL AND n.is_locked = 0 {filter_sql}
+             ORDER BY rank ASC, n.updated_at DESC
+             LIMIT ?"
+        );
+        let mut params_vec = Vec::with_capacity(filter_params.len() + 2);
+        params_vec.push(rusqlite::types::Value::Text(fts_q));
+        params_vec.extend(filter_params);
+        params_vec.push(rusqlite::types::Value::Integer(limit as i64));
+
+        let mut stmt = db.conn().prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
+            let raw_snip: String = r.get(5)?;
+            Ok(SearchHit {
+                note_id: r.get(0)?,
+                notebook_id: r.get(1)?,
+                title: r.get(2)?,
+                heading: r.get(3)?,
+                line_no: r.get(4)?,
+                snippet: compact_cjk_spaces(&raw_snip),
+                score: -r.get::<_, f64>(6)?,
+            })
+        })?;
+
+        // 每篇笔记在结果里只保留得分最高的一处主命中，避免同篇刷屏
+        let mut best: HashMap<String, SearchHit> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for row in rows {
+            let hit = row?;
+            if !best.contains_key(&hit.note_id) {
+                order.push(hit.note_id.clone());
+                best.insert(hit.note_id.clone(), hit);
+            }
+        }
+        Ok(order.into_iter().filter_map(|id| best.remove(&id)).collect())
+    }
+
+    /// 保存全类型附件（仅白名单位图设为 is_image=true 并生成缩略图；其余类型一律仅下载）
+    pub fn save_attachment(&self, orig_name: &str, bytes: &[u8]) -> CoreResult<AttachmentMeta> {
+        if bytes.is_empty() {
+            return Err(CoreError::InvalidInput("不能上传空文件".into()));
+        }
+
+        let clean_name = sanitize_filename(orig_name);
+        let mime = detect_mime(&clean_name, bytes);
+        let is_image = SAFE_INLINE_IMAGE_MIMES.contains(&mime.as_str());
+        let sha256 = compute_sha256_hex(bytes);
+        let now = Utc::now().timestamp_millis();
+
+        let mut width: Option<u32> = None;
+        let mut height: Option<u32> = None;
+
+        if is_image {
+            if let Ok((w, h)) = self.process_inline_image(&sha256, bytes) {
+                width = Some(w);
+                height = Some(h);
+            }
+        }
+
+        // 原文件按 SHA-256 分桶落盘加密（去重）
+        self.blobs.put(&sha256, bytes)?;
+
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachments (sha256, orig_name, mime, is_image, e2ee, size, w, h, created_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)",
+            params![
+                &sha256,
+                &clean_name,
+                &mime,
+                i64::from(is_image),
+                bytes.len() as i64,
+                width.map(i64::from),
+                height.map(i64::from),
+                now
+            ],
+        )?;
+
+        self.get_attachment_meta_inner(db.conn(), &sha256)
+    }
+
+    pub fn get_attachment_meta(&self, sha256: &str) -> CoreResult<AttachmentMeta> {
+        validate_sha256(sha256)?;
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        self.get_attachment_meta_inner(db.conn(), sha256)
+    }
+
+    pub fn read_attachment(
+        &self,
+        sha256: &str,
+        width: Option<u32>,
+    ) -> CoreResult<(AttachmentMeta, Vec<u8>, bool)> {
+        let meta = self.get_attachment_meta(sha256)?;
+        if meta.is_image {
+            if let Some(req_w) = width {
+                let bucket_w = if req_w <= 256 { 256 } else { 1200 };
+                if let Ok(thumb) = self.blobs.get_thumb(sha256, bucket_w) {
+                    return Ok((meta, thumb, true));
+                }
+            }
+        }
+        let raw = self.blobs.get(sha256)?;
+        Ok((meta, raw, false))
+    }
+
+    pub fn doctor(&self) -> CoreResult<DoctorReport> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let integrity: String =
+            db.conn()
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        let notes_count: i64 = db.conn().query_row(
+            "SELECT count(*) FROM notes WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let fts_blocks: i64 =
+            db.conn()
+                .query_row("SELECT count(*) FROM blocks_fts", [], |r| r.get(0))?;
+        let attachments_count: i64 =
+            db.conn()
+                .query_row("SELECT count(*) FROM attachments", [], |r| r.get(0))?;
+        Ok(DoctorReport {
+            sqlcipher_ok: true,
+            integrity,
+            notes_count,
+            fts_blocks,
+            attachments_count,
+            attachments_dir_ok: self.blobs.attachments_dir().exists(),
+        })
+    }
+
+    fn get_attachment_meta_inner(
+        &self,
+        conn: &rusqlite::Connection,
+        sha256: &str,
+    ) -> CoreResult<AttachmentMeta> {
+        conn.query_row(
+            "SELECT sha256, orig_name, mime, is_image, e2ee, enc_nonce, size, w, h, created_at
+             FROM attachments WHERE sha256 = ?1",
+            params![sha256],
+            |r| {
+                Ok(AttachmentMeta {
+                    sha256: r.get(0)?,
+                    orig_name: r.get(1)?,
+                    mime: r.get(2)?,
+                    is_image: r.get::<_, i64>(3)? != 0,
+                    e2ee: r.get::<_, i64>(4)? != 0,
+                    enc_nonce: r.get(5)?,
+                    size: r.get(6)?,
+                    width: r.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+                    height: r.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+                    created_at: r.get(9)?,
+                })
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => {
+                CoreError::NotFound(format!("附件不存在: {sha256}"))
+            }
+            other => CoreError::Db(other),
+        })
+    }
+
+    fn process_inline_image(&self, sha256: &str, bytes: &[u8]) -> CoreResult<(u32, u32)> {
+        let reader = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| CoreError::InvalidInput(format!("无法识别图片格式: {e}")))?;
+        let (w, h) = reader
+            .into_dimensions()
+            .map_err(|e| CoreError::InvalidInput(format!("读取图片尺寸失败: {e}")))?;
+
+        if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+            return Err(CoreError::InvalidInput("图片像素尺寸超出安全限制".into()));
+        }
+
+        let img = ImageReader::new(Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| CoreError::InvalidInput(e.to_string()))?
+            .decode()
+            .map_err(|e| CoreError::InvalidInput(format!("图片解码失败: {e}")))?;
+
+        for target_w in [256u32, 1200u32] {
+            let resized = if img.width() > target_w {
+                img.resize(target_w, u32::MAX, FilterType::Lanczos3)
+            } else {
+                img.clone()
+            };
+            let mut webp_buf = Cursor::new(Vec::new());
+            if resized.write_to(&mut webp_buf, ImageFormat::WebP).is_ok() {
+                self.blobs.put_thumb(sha256, target_w, &webp_buf.into_inner())?;
+            }
+        }
+
+        Ok((w, h))
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DoctorReport {
+    pub sqlcipher_ok: bool,
+    pub integrity: String,
+    pub notes_count: i64,
+    pub fts_blocks: i64,
+    pub attachments_count: i64,
+    pub attachments_dir_ok: bool,
+}
+
+fn load_note_attachments(
+    conn: &rusqlite::Connection,
+    note_id: &str,
+) -> CoreResult<Vec<AttachmentMeta>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.sha256, a.orig_name, a.mime, a.is_image, a.e2ee, a.enc_nonce, a.size, a.w, a.h, a.created_at
+         FROM note_attachments na
+         JOIN attachments a ON a.sha256 = na.sha256
+         WHERE na.note_id = ?1
+         ORDER BY a.created_at ASC",
+    )?;
+    let rows = stmt.query_map(params![note_id], |r| {
+        Ok(AttachmentMeta {
+            sha256: r.get(0)?,
+            orig_name: r.get(1)?,
+            mime: r.get(2)?,
+            is_image: r.get::<_, i64>(3)? != 0,
+            e2ee: r.get::<_, i64>(4)? != 0,
+            enc_nonce: r.get(5)?,
+            size: r.get(6)?,
+            width: r.get::<_, Option<i64>>(7)?.map(|v| v as u32),
+            height: r.get::<_, Option<i64>>(8)?.map(|v| v as u32),
+            created_at: r.get(9)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn sync_note_indexes(
+    tx: &rusqlite::Transaction<'_>,
+    note_id: &str,
+    title: &str,
+    body_md: &str,
+    is_locked: bool,
+) -> CoreResult<()> {
+    tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
+    tx.execute("DELETE FROM blocks_fts WHERE note_id = ?1", params![note_id])?;
+    tx.execute("DELETE FROM note_attachments WHERE note_id = ?1", params![note_id])?;
+
+    if is_locked {
+        return Ok(());
+    }
+
+    for tag in extract_tags(body_md) {
+        tx.execute(
+            "INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?1, ?2)",
+            params![note_id, tag],
+        )?;
+    }
+
+    let tok_title = tokenize_cjk(title);
+    let blocks = split_blocks(body_md);
+    if blocks.is_empty() {
+        tx.execute(
+            "INSERT INTO blocks_fts (note_id, line_no, title, heading, content) VALUES (?1, 1, ?2, '', '')",
+            params![note_id, tok_title],
+        )?;
+    } else {
+        for (line_no, heading, content) in blocks {
+            tx.execute(
+                "INSERT INTO blocks_fts (note_id, line_no, title, heading, content) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    note_id,
+                    line_no,
+                    tok_title,
+                    tokenize_cjk(&heading),
+                    tokenize_cjk(&content)
+                ],
+            )?;
+        }
+    }
+
+    for sha in extract_attachment_refs(body_md) {
+        let exists: i64 = tx.query_row(
+            "SELECT count(*) FROM attachments WHERE sha256 = ?1",
+            params![&sha],
+            |r| r.get(0),
+        )?;
+        if exists > 0 {
+            tx.execute(
+                "INSERT OR IGNORE INTO note_attachments (note_id, sha256) VALUES (?1, ?2)",
+                params![note_id, sha],
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+fn extract_attachment_refs(body_md: &str) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    let needle = "attachment://";
+    let mut rest = body_md;
+    while let Some(pos) = rest.find(needle) {
+        let after = &rest[pos + needle.len()..];
+        if after.len() >= 64 {
+            let candidate = &after[..64];
+            if validate_sha256(candidate).is_ok() {
+                refs.insert(candidate.to_string());
+            }
+        }
+        rest = after;
+    }
+    refs
+}
+
+fn detect_mime(clean_name: &str, bytes: &[u8]) -> String {
+    if let Some(kind) = infer::get(bytes) {
+        return kind.mime_type().to_string();
+    }
+    let lower = clean_name.to_ascii_lowercase();
+    if lower.ends_with(".svg") {
+        "image/svg+xml".to_string()
+    } else if lower.ends_with(".md") {
+        "text/markdown".to_string()
+    } else if lower.ends_with(".txt") || lower.ends_with(".log") {
+        "text/plain".to_string()
+    } else if lower.ends_with(".json") {
+        "application/json".to_string()
+    } else {
+        "application/octet-stream".to_string()
+    }
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | '\0' | '"' | '\r' | '\n'))
+        .collect();
+    if cleaned.is_empty() {
+        "file".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn make_excerpt(body_md: &str) -> String {
+    let mut out = String::new();
+    for line in body_md.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("```") || t.starts_with("![") {
+            continue;
+        }
+        let cleaned = t.trim_start_matches('#').trim();
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(cleaned);
+        if out.chars().count() >= 100 {
+            break;
+        }
+    }
+    out.chars().take(120).collect()
+}
+
+/// 将 FTS5 snippet 里单字拆开的中文字之间多余空格压缩还原，便于前端展示
+fn compact_cjk_spaces(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let is_cjk_like = |c: char| ('\u{4E00}'..='\u{9FFF}').contains(&c) || c == '[' || c == ']';
+    for i in 0..chars.len() {
+        if chars[i] == ' '
+            && i > 0
+            && i + 1 < chars.len()
+            && is_cjk_like(chars[i - 1])
+            && is_cjk_like(chars[i + 1])
+        {
+            continue;
+        }
+        out.push(chars[i]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageBuffer, Rgba};
+    use tempfile::tempdir;
+
+    #[test]
+    fn sqlcipher_rejects_wrong_key() {
+        let dir = tempdir().unwrap();
+        let k1 = StorageKey::generate();
+        let k2 = StorageKey::generate();
+        {
+            let core = MotelyCore::open(dir.path(), Some(k1)).unwrap();
+            core.create_note(CreateNoteInput {
+                notebook_id: None,
+                title: "机密验证".into(),
+                body_md: "内容".into(),
+                pinned: false,
+            })
+            .unwrap();
+        }
+        let err = MotelyCore::open(dir.path(), Some(k2)).err().unwrap();
+        assert!(matches!(err, CoreError::Crypto(_)));
+    }
+
+    #[test]
+    fn attachment_disk_storage_is_encrypted_and_recoverable() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+        let payload = b"SECRET_PDF_PAYLOAD_0123456789_ARCHIVE_DATA".repeat(200);
+        let meta = core.save_attachment("report.pdf", &payload).unwrap();
+        assert!(!meta.is_image);
+
+        let disk_path = core.blobs().attachment_path(&meta.sha256).unwrap();
+        let raw_on_disk = std::fs::read(disk_path).unwrap();
+        assert!(raw_on_disk.starts_with(b"MTLY1"));
+        assert!(!raw_on_disk
+            .windows(b"SECRET_PDF_PAYLOAD".len())
+            .any(|w| w == b"SECRET_PDF_PAYLOAD"));
+
+        let (_, decrypted, _) = core.read_attachment(&meta.sha256, None).unwrap();
+        assert_eq!(decrypted, payload);
+    }
+
+    #[test]
+    fn cjk_fts_matches_single_and_two_char_queries_with_line_no() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+        core.create_note(CreateNoteInput {
+            notebook_id: Some("life".into()),
+            title: "京都冬季旅行".into(),
+            body_md: "#旅行\n\n第一段闲聊。\n\n## 安全事项\n记得把密码锁进保险库。\n\nRust FTS5 测试。".into(),
+            pinned: false,
+        })
+        .unwrap();
+
+        let hits_2char = core.search("密码", 10).unwrap();
+        assert_eq!(hits_2char.len(), 1);
+        assert_eq!(hits_2char[0].line_no, 6);
+
+        let hits_title = core.search("京都", 10).unwrap();
+        assert_eq!(hits_title.len(), 1);
+
+        let hits_1char = core.search("锁", 10).unwrap();
+        assert_eq!(hits_1char.len(), 1);
+
+        let hits_en = core.search("Rust", 10).unwrap();
+        assert_eq!(hits_en.len(), 1);
+        assert_eq!(hits_en[0].line_no, 8);
+    }
+
+    #[test]
+    fn note_crud_and_optimistic_lock_conflict() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+        let n = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                title: "初稿".into(),
+                body_md: "#rust\n\n正文内容".into(),
+                pinned: false,
+            })
+            .unwrap();
+        assert_eq!(n.version, 1);
+        assert_eq!(n.tags, vec!["rust"]);
+
+        let updated = core
+            .update_note(
+                &n.id,
+                UpdateNoteInput {
+                    notebook_id: None,
+                    title: Some("二稿".into()),
+                    body_md: None,
+                    pinned: Some(true),
+                    base_version: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.version, 2);
+        assert!(updated.pinned);
+
+        let conflict = core
+            .update_note(
+                &n.id,
+                UpdateNoteInput {
+                    notebook_id: None,
+                    title: Some("过期写入".into()),
+                    body_md: None,
+                    pinned: None,
+                    base_version: 1,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(conflict, CoreError::VersionConflict { current: 2 }));
+    }
+
+    #[test]
+    fn only_safe_raster_images_are_marked_inline_image() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        // 构造最小合法 4x4 PNG
+        let img = ImageBuffer::from_pixel(4, 4, Rgba([244u8, 61, 63, 255]));
+        let mut png_bytes = Cursor::new(Vec::new());
+        img.write_to(&mut png_bytes, ImageFormat::Png).unwrap();
+        let png_meta = core
+            .save_attachment("dot.png", &png_bytes.into_inner())
+            .unwrap();
+        assert!(png_meta.is_image);
+        assert_eq!(png_meta.mime, "image/png");
+        assert_eq!(png_meta.width, Some(4));
+
+        // SVG、ZIP、PDF 均不可作为内联图片预览
+        let svg_meta = core
+            .save_attachment("xss.svg", b"<svg onload=alert(1)></svg>")
+            .unwrap();
+        assert!(!svg_meta.is_image);
+
+        let zip_meta = core
+            .save_attachment("bundle.zip", b"PK\x03\x04\x14\x00\x00\x00")
+            .unwrap();
+        assert!(!zip_meta.is_image);
+
+        let pdf_meta = core
+            .save_attachment("doc.pdf", b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n")
+            .unwrap();
+        assert!(!pdf_meta.is_image);
+    }
+
+    #[test]
+    fn trash_restore_revisions_and_search_filters() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        let img = ImageBuffer::from_pixel(4, 4, Rgba([244u8, 61, 63, 255]));
+        let mut png_bytes = Cursor::new(Vec::new());
+        img.write_to(&mut png_bytes, ImageFormat::Png).unwrap();
+        let png = core.save_attachment("pic.png", &png_bytes.into_inner()).unwrap();
+
+        let n = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                title: "项目规划".into(),
+                body_md: format!("#架构\n\n第一版正文\n\n![图](attachment://{})\n", png.sha256),
+                pinned: true,
+            })
+            .unwrap();
+        assert_eq!(n.attachments.len(), 1);
+
+        let v2 = core
+            .update_note(
+                &n.id,
+                UpdateNoteInput {
+                    notebook_id: None,
+                    title: None,
+                    body_md: Some("#架构\n\n第二版正文".into()),
+                    pinned: None,
+                    base_version: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(v2.version, 2);
+
+        let revs = core.list_revisions(&n.id).unwrap();
+        assert_eq!(revs.len(), 1);
+
+        // 恢复回第一版
+        let v3 = core.restore_revision(&n.id, &revs[0].id, 2).unwrap();
+        assert_eq!(v3.version, 3);
+        assert!(v3.body_md.contains("第一版正文"));
+        assert_eq!(v3.attachments.len(), 1);
+
+        // 过滤检索语法
+        assert_eq!(core.search("#架构 in:工作 has:image is:pinned", 10).unwrap().len(), 1);
+        assert_eq!(core.search("#架构 in:生活", 10).unwrap().len(), 0);
+        assert_eq!(core.list_tags().unwrap()[0].tag, "架构");
+
+        // 软删除进回收站后检索不可见，恢复后重新可检索
+        core.delete_note(&n.id).unwrap();
+        assert_eq!(core.search("第一版", 10).unwrap().len(), 0);
+        assert_eq!(core.list_trash().unwrap().len(), 1);
+
+        core.restore_note(&n.id).unwrap();
+        assert_eq!(core.search("第一版", 10).unwrap().len(), 1);
+        assert_eq!(core.list_trash().unwrap().len(), 0);
+    }
+}

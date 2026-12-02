@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motely · 微记 — 做减法的笔记</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Geist:wght@300..800&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ======================= LANDING ======================= -->
+<section id="view-landing" class="view landing">
+  <header class="lp-nav">
+    <div class="container nav-inner">
+      <a href="#/" class="brand"><span class="brand-mark">M</span><span class="brand-word">MOTELY</span><span class="brand-cn">微记</span></a>
+      <nav class="nav-links">
+        <a data-scroll="features">功能</a><a data-scroll="security">安全</a><a data-scroll="search">检索</a><a data-scroll="deploy">部署</a><a data-scroll="faq">FAQ</a>
+      </nav>
+      <div class="nav-cta">
+        <a class="btn btn-sm btn-line" data-to="#/login">登录</a>
+        <a class="btn btn-sm btn-red" data-scroll="deploy">自托管部署</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero ink">
+    <div class="grid-bg"></div>
+    <div class="container hero-inner">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="dot-red"></span>SELF-HOSTED NOTES · v0.1 PREVIEW</div>
+        <h1 class="display hero-title">Write.<br>Keep. Lock.<br><em>Find.</em></h1>
+        <p class="h-cn">做减法的笔记。</p>
+        <p class="lead">Motely（微记）只做四件事，并把每一件做到精致：用 Markdown 写下想法，把图片和文档一并收进笔记，用密码保险库安全保存敏感信息，用全文检索在几秒内找回任何一条记录。</p>
+        <div class="hero-ctas">
+          <a class="btn btn-red" data-scroll="deploy"><i data-ic="download" data-s="17"></i>部署到你的服务器</a>
+          <a class="btn btn-line" data-to="#/login">预览应用<i data-ic="arrowUpRight" data-s="16"></i></a>
+        </div>
+        <div class="hero-meta"><span>MARKDOWN + IMAGES</span><span>VAULT</span><span>FULL-TEXT SEARCH</span><span>ZERO-HARDWARE AUTH</span><span>RUST · SINGLE BINARY</span></div>
+      </div>
+      <div class="hero-visual">
+        <div class="chara-tag">MOTELY <span>//</span> READY</div>
+        <div class="mock">
+          <div class="mock-bar"><i></i><i></i><i></i><span>https://motely.aiepoch.space</span></div>
+          <div class="mock-body">
+            <div class="mock-side">
+              <div class="ms-brand"><b>M</b>MOTELY</div>
+              <div class="ms-search">搜索… <em>⌘K</em></div>
+              <div class="ms-item on">全部笔记</div><div class="ms-item">置顶</div>
+              <div class="ms-label">// 笔记本</div>
+              <div class="ms-item">收件箱</div><div class="ms-item">工作</div><div class="ms-item">生活</div><div class="ms-item">阅读</div>
+              <div class="ms-vault"><i data-ic="lock" data-s="11"></i>保险库</div>
+            </div>
+            <div class="mock-list">
+              <div class="ml-item on"><b>Motely 架构草图</b><span>一个二进制、一个 SQLite 文件…</span></div>
+              <div class="ml-item"><b>家庭网络与设备清单</b><span>家里主网络和访客网络分开…</span></div>
+              <div class="ml-item"><b>京都冬季旅行</b><span>12 月 20 日 – 12 月 26 日…</span></div>
+              <div class="ml-item"><b>读书笔记：《简约至上》</b><span>简单不是少，而是恰到好处</span></div>
+              <div class="ml-item"><b>Rust 异步踩坑</b><span>不要在持有 MutexGuard 时 await</span></div>
+            </div>
+            <div class="mock-ed">
+              <div class="me-title">Motely 架构草图</div>
+              <div class="me-meta">更新 21:48 · 1,284 字 · 1 个加密引用</div>
+              <div class="me-h">模块划分</div>
+              <div class="me-line w90"></div><div class="me-line w70"></div><div class="me-line w80"></div>
+              <div class="me-secret"><span>SECRET // SSH</span><b>测试服务器 SSH</b><em>••••••••••</em></div>
+              <div class="me-line w60"></div><div class="me-line w85"></div>
+            </div>
+          </div>
+          <div class="mock-ck">
+            <div class="mck-in"><i data-ic="search" data-s="15"></i>ssh<span class="demo-caret"></span></div>
+            <div class="mck-row on"><b>Motely 架构草图</b><span>测试服务器的 <mark>SSH</mark> 凭证放在保险库里…</span><em>L27</em></div>
+            <div class="mck-row"><b>测试服务器 <mark>SSH</mark></b><span>保险库 · deploy@10.0.8.12</span><em>VAULT</em></div>
+          </div>
+        </div>
+        <span class="cross tl"></span><span class="cross br"></span>
+      </div>
+    </div>
+  </section>
+
+  <div class="ticker" aria-hidden="true"><div class="ticker-track" id="ticker"></div></div>
+
+  <section class="section cream" id="features">
+    <div class="container">
+      <div class="sec-head"><span class="sec-index">// 01</span><span class="sec-name">Four things. Done well.</span></div>
+      <div class="sec-top">
+        <h2 class="h2">四件事，<br><span>每件都做到精致。</span></h2>
+        <p class="lead">功能越少，每一个就越值得打磨。Motely 不会长成又一个“什么都能做”的工作台，它只是一个安静、可靠、随叫随到的笔记本。</p>
+      </div>
+      <div class="feat-grid">
+        <div class="feat">
+          <div class="feat-top"><span>WRITE</span><span>写</span></div>
+          <div class="feat-num">01</div>
+          <h3>Markdown，所见即所写</h3>
+          <p>实时预览，源码永远是纯文本。自动保存、版本历史，导出就是一个 .md 文件夹。</p>
+          <div class="feat-vis"><div class="vis-box"><b>##</b> 模块划分<br>- [x] CJK FTS5 中文检索<br>- [ ] 设备配对流程</div></div>
+        </div>
+        <div class="feat">
+          <div class="feat-top"><span>KEEP</span><span>收</span></div>
+          <div class="feat-num">02</div>
+          <h3>图片随手收进来</h3>
+          <p>粘贴、拖拽即可上传。按内容寻址去重，自动生成缩略图，并剥离照片里的 GPS 定位。</p>
+          <div class="feat-vis"><div class="vis-box">IMG_2048.jpg · 2.4 MB<br><b>sha256</b> 9f2c…a1e0<br>EXIF GPS → stripped</div></div>
+        </div>
+        <div class="feat">
+          <div class="feat-top"><span>LOCK</span><span>藏</span></div>
+          <div class="feat-num">03</div>
+          <h3>密码，锁进保险库</h3>
+          <p>类 1Password 的零知识保险库，主密语为根，支持指纹快捷解锁。笔记里只放引用，正文永不出现明文。</p>
+          <div class="feat-vis"><div class="vis-box"><b>```secret</b>:v-ssh<br>→ 测试服务器 SSH<br>&nbsp;&nbsp;••••••••••••</div></div>
+        </div>
+        <div class="feat">
+          <div class="feat-top"><span>FIND</span><span>找</span></div>
+          <div class="feat-num">04</div>
+          <h3>几秒内找回一切</h3>
+          <p>⌘K 全局检索，中文子串匹配，命中精确到行，回车直接跳到那一段。</p>
+          <div class="feat-vis"><div class="vis-box"><b>⌘K</b> ssh in:工作<br>Motely 架构草图 · <b>L27</b><br>2 RESULTS · 0.4MS</div></div>
+        </div>
+      </div>
+      <div class="not-strip">
+        <span class="label">// DELIBERATELY NOT</span>
+        <s>多人协作</s><s>AI 写作</s><s>插件市场</s><s>数据库视图</s><s>白板</s><s>多级目录</s>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ink" id="security">
+    <div class="grid-bg"></div>
+    <div class="container" style="position:relative">
+      <div class="sec-head"><span class="sec-index">// 02</span><span class="sec-name">Zero hardware. Ready out of the box.</span></div>
+      <div class="sec-top">
+        <h2 class="h2">无账号、零硬件，<br><span>任何人都能立刻用起来。</span></h2>
+        <p class="lead">不要求购买硬件密钥，也不强制先配域名证书。任何内网 IP、手机或电脑，靠系统生成的高熵口令即可开箱使用；配好 HTTPS 后，一键叠加本机指纹 / 面容 / PIN 码快捷登录。</p>
+      </div>
+      <div class="sec-cards">
+        <div class="sec-card"><div class="k">01 · PASSPHRASE</div><div class="ico"><i data-ic="key" data-s="22"></i></div><h3>高熵访问口令</h3><p>无账号可枚举，初始化自动生成随机长短语（Argon2id + 限速 + 可选 TOTP）。内网 IP、国产安卓、Linux 100% 通用。</p></div>
+        <div class="sec-card"><div class="k">02 · PASSKEY</div><div class="ico"><i data-ic="fingerprint" data-s="22"></i></div><h3>本机快捷解锁</h3><p>无需外接硬件。在 HTTPS 或 Tailscale 下，直接复用电脑和手机自带的 Touch ID、Face ID 或 Windows PIN 一键登录。</p></div>
+        <div class="sec-card"><div class="k">03 · ZERO-KNOWLEDGE</div><div class="ico"><i data-ic="lock" data-s="22"></i></div><h3>保险库零知识</h3><p>以主密语为根，与域名和设备解耦；支持绑定本机指纹快捷解锁。AES-256-GCM + AAD，服务器与索引只有密文。</p></div>
+        <div class="sec-card"><div class="k">04 · ROOT OF TRUST</div><div class="ico"><i data-ic="server" data-s="22"></i></div><h3>服务器即信任根</h3><p>设备全丢了？用一次性恢复码，或 SSH 到服务器执行 <code>motely auth reset</code>、<code>motely export --offline</code>。</p></div>
+      </div>
+      <div class="layers">
+        <div class="layer"><b>NETWORK</b>内网直连 · Tailscale / Caddy HTTPS</div>
+        <div class="layer"><b>IDENTITY</b>高熵口令 · 可选 TOTP / 本机 Passkey</div>
+        <div class="layer"><b>SESSION</b>设备绑定 · 敏感操作再验证</div>
+        <div class="layer"><b>DATA</b>保险库 E2EE · age 加密备份</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section cream" id="search">
+    <div class="container">
+      <div class="sec-head"><span class="sec-index">// 03</span><span class="sec-name">Find anything in seconds.</span></div>
+      <div class="search-grid">
+        <div>
+          <h2 class="h2">几秒内，<br><span>找回任何一条记录。</span></h2>
+          <ul class="ticks">
+            <li><b>01</b><div>1~N 字中文即时命中<span>CJK 单字空格化 + SQLite FTS5 <code>unicode61</code>，不依赖词典，2 字高频词也能毫秒级命中。</span></div></li>
+            <li><b>02</b><div>命中精确到行<span>按段落切块索引并记录行号，回车直接滚动到那一段并高亮。</span></div></li>
+            <li><b>03</b><div>少量但够用的过滤<span><code>#标签</code> <code>in:笔记本</code> <code>has:image</code> <code>is:pinned</code></span></div></li>
+          </ul>
+        </div>
+        <div class="demo-wrap">
+          <div class="ck-panel">
+            <div class="ck-input"><i data-ic="search" data-s="18"></i><div class="fake"><span id="demo-input"></span><span class="demo-caret"></span></div><span class="kbd">⌘K</span></div>
+            <div class="ck-list" id="demo-list"></div>
+            <div class="ck-foot"><span>↑↓ 选择 · ↵ 打开并定位</span><span id="demo-stat">MOTELY ⌘K</span></div>
+          </div>
+          <span class="cross tl"></span><span class="cross br"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ink" id="deploy">
+    <div class="container">
+      <div class="sec-head"><span class="sec-index">// 04</span><span class="sec-name">One binary. One folder.</span></div>
+      <div class="sec-top">
+        <h2 class="h2">一个二进制，<br><span>一个文件夹。</span></h2>
+        <p class="lead">Rust 编写，前端资源内嵌。数据就是一个 SQLite 文件加一个附件目录，备份就是复制文件夹。</p>
+      </div>
+      <div class="deploy-grid">
+<pre class="term"><span class="p">$</span> docker run -d --name motely \
+    -p 8080:8080 -v ~/motely:/data \
+    ghcr.io/motely/motely:latest
+
+<span class="c">[motely] data dir   /data  (motely.db · attachments/)</span>
+<span class="c">[motely] listen     http://0.0.0.0:8080  (内网直连即刻可用)</span>
+<span class="c">[motely] domain     https://motely.aiepoch.space</span>
+<span class="c">[motely] tip        通过 Caddy / Cloudflare Tunnel 反代即可开启 HTTPS 与本机指纹登录</span>
+[motely] ┌─────────────────────────────────────────────┐
+[motely] │ <span class="hl">SETUP TOKEN  MTLY-7F3K-92QD-X8VA</span>  (15 min) │
+[motely] └─────────────────────────────────────────────┘
+[motely] open https://motely.aiepoch.space/setup (or http://192.168.1.20:8080/setup)</pre>
+        <div class="facts">
+          <div class="fact"><b>~15 MB</b><span>常驻内存，树莓派也能跑</span></div>
+          <div class="fact"><b>1 FILE</b><span>motely.db —— 笔记、索引、密文全在里面</span></div>
+          <div class="fact"><a class="btn btn-red" data-to="#/setup" style="align-self:flex-start">体验初始化流程<i data-ic="arrowRight" data-s="16"></i></a></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section cream faq" id="faq">
+    <div class="container faq-grid">
+      <div>
+        <div class="sec-head"><span class="sec-index">// 05</span><span class="sec-name">FAQ</span></div>
+        <h2 class="h2">常见<br><span>问题。</span></h2>
+      </div>
+      <div>
+        <details open><summary>需要买专门的硬件密钥才能用吗？</summary><p>不需要。Motely 默认采用“无账号 + 高熵访问口令（可选 TOTP）”，任何手机、电脑开箱即用。如果你配置了 HTTPS 或 Tailscale，可以一键开启本机 Passkey，直接用 Mac Touch ID、iPhone Face ID 或 Windows PIN 码快捷登录，全程零额外硬件。</p></details>
+        <details><summary>内网 IP 没有域名能用吗？设备丢了怎么办？</summary><p>可以。访问口令和保险库主密语不依赖域名，<code>http://192.168.x.x</code> 也能完整使用。丢失的设备可在设置里一键吊销；所有设备都丢失时，可用恢复码，或 SSH 到服务器执行 <code>motely auth reset</code>。</p></details>
+        <details><summary>笔记为什么不做端到端加密？</summary><p>为了让服务器能做全文检索和图片缩略图。笔记由 TLS、服务器磁盘加密和 age 加密备份保护；真正敏感的信息放进零知识保险库，笔记中只保留引用。</p></details>
+        <details><summary>有客户端吗？</summary><p>Web 优先（支持安装为 PWA）。桌面端基于 Tauri 2，直接复用 Rust 核心，支持系统钥匙串生物识别解锁与全局速记；移动端随后推出。</p></details>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer ink">
+    <div class="container">
+      <div class="footer-word">MOTELY<em>.</em></div>
+      <div class="footer-meta"><span>微记 · 做减法的笔记</span><span>RUST · SQLITE · ZERO-HARDWARE AUTH</span><span>© 2026 MOTELY</span></div>
+    </div>
+  </footer>
+</section>
+
+<!-- ======================= SETUP / LOGIN ======================= -->
+<section id="view-setup" class="view"></section>
+<section id="view-login" class="view"></section>
+
+<!-- ======================= APP ======================= -->
+<section id="view-app" class="view">
+  <aside id="sidebar" class="sidebar"></aside>
+  <main id="main"></main>
+</section>
+
+<!-- ⌘K -->
+<div id="cmdk" class="cmdk" hidden>
+  <div class="ck-panel">
+    <div class="ck-input"><i data-ic="search" data-s="18"></i><input id="ck-input" placeholder="搜索笔记、保险库条目，或输入 > 执行命令…" autocomplete="off" spellcheck="false"><span class="kbd">ESC</span></div>
+    <div class="ck-filters"><span class="lbl">FILTER</span><span class="chip" data-chip="#rust ">#标签</span><span class="chip" data-chip="in:工作 ">in:笔记本</span><span class="chip" data-chip="has:image ">has:image</span><span class="chip" data-chip="is:pinned ">is:pinned</span><span class="chip" data-chip="> ">&gt; 命令</span></div>
+    <div class="ck-list" id="ck-list"></div>
+    <div class="ck-foot"><span>↑↓ 选择 · ↵ 打开 · ESC 关闭</span><span id="ck-stat"></span></div>
+  </div>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+
+<nav class="proto-bar" id="proto-bar">
+  <span class="lbl">PROTOTYPE</span>
+  <a data-to="#/">官网</a><a data-to="#/setup">初始化</a><a data-to="#/login">登录</a><a data-to="#/app">笔记</a><a data-to="#/app/vault">保险库</a><a data-to="#/app/settings">设置</a>
+  <span class="x" id="proto-min" title="收起">–</span>
+</nav>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

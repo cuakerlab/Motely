@@ -1,0 +1,109 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::DefaultBodyLimit;
+use axum::middleware as axum_mw;
+use axum::routing::{delete, get, post};
+use axum::Router;
+use tower_http::compression::CompressionLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+use motely_auth::pairing::PairingManager;
+use motely_auth::ratelimit::LoginRateLimiter;
+use motely_auth::setup::SetupTokenManager;
+use motely_core::MotelyCore;
+
+use crate::middleware::{require_auth, security_headers};
+use crate::routes::{self, auth, AppState};
+
+/// 附件最大上传体积（默认 50 MiB）
+const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
+
+pub fn build_router(
+    core: MotelyCore,
+    web_dir: Option<PathBuf>,
+    setup_tokens: SetupTokenManager,
+    public_domain: String,
+) -> Router {
+    let state = AppState {
+        core,
+        setup_tokens,
+        rate_limiter: LoginRateLimiter::new(),
+        pairing: PairingManager::new(),
+        pending_totp: Arc::new(Mutex::new(None)),
+        public_domain,
+    };
+
+    // 公开认证/引导/速记写路由（不受 session 中间件拦截）
+    let public_api = Router::new()
+        .route("/api/health", get(routes::health))
+        .route("/api/auth/status", get(auth::auth_status))
+        .route("/api/setup/verify-token", post(auth::setup_verify_token))
+        .route("/api/setup/finish", post(auth::setup_finish))
+        .route("/api/auth/passphrase", post(auth::login_passphrase))
+        .route("/api/auth/recovery", post(auth::login_recovery))
+        .route("/api/pair/start", post(auth::pair_start))
+        .route("/api/pair/:id/poll", get(auth::pair_poll))
+        .route("/api/capture", post(auth::append_capture))
+        .with_state(state.clone());
+
+    // 受保护核心路由：必须持有有效设备会话 Cookie
+    let protected_api = Router::new()
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/step-up", post(auth::step_up))
+        .route("/api/auth/passphrase/change", post(auth::change_passphrase))
+        .route("/api/auth/totp/setup", post(auth::totp_setup))
+        .route("/api/auth/totp/confirm", post(auth::totp_confirm))
+        .route("/api/auth/totp/disable", post(auth::totp_disable))
+        .route("/api/pair/lookup", post(auth::pair_lookup))
+        .route("/api/pair/approve", post(auth::pair_approve))
+        .route("/api/devices", get(auth::get_devices))
+        .route("/api/devices/:id", delete(auth::remove_device))
+        .route("/api/recovery/status", get(auth::recovery_status))
+        .route("/api/recovery/regenerate", post(auth::recovery_regenerate))
+        .route(
+            "/api/capture-tokens",
+            get(auth::get_capture_tokens).post(auth::add_capture_token),
+        )
+        .route("/api/capture-tokens/:id", delete(auth::remove_capture_token))
+        .route("/api/audit", get(auth::get_audit_log))
+        .route("/api/notebooks", get(routes::list_notebooks))
+        .route("/api/tags", get(routes::list_tags))
+        .route("/api/trash", get(routes::list_trash))
+        .route("/api/notes", get(routes::list_notes).post(routes::create_note))
+        .route(
+            "/api/notes/:id",
+            get(routes::get_note)
+                .patch(routes::update_note)
+                .delete(routes::delete_note),
+        )
+        .route("/api/notes/:id/restore", post(routes::restore_note))
+        .route("/api/notes/:id/purge", delete(routes::purge_note))
+        .route("/api/notes/:id/revisions", get(routes::list_revisions))
+        .route(
+            "/api/notes/:id/revisions/:rev_id/restore",
+            post(routes::restore_revision),
+        )
+        .route("/api/search", get(routes::search_notes))
+        .route(
+            "/api/attachments",
+            post(routes::upload_attachment).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route("/a/:sha256", get(routes::get_attachment))
+        .layer(axum_mw::from_fn_with_state(state.clone(), require_auth))
+        .with_state(state);
+
+    let api = public_api.merge(protected_api);
+
+    let app = if let Some(dir) = web_dir.filter(|d| d.exists()) {
+        let index = dir.join("index.html");
+        api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+    } else {
+        api
+    };
+
+    app.layer(axum_mw::from_fn(security_headers))
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+}

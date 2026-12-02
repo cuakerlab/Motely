@@ -1,0 +1,852 @@
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Extension, Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::json;
+
+use motely_auth::audit::{list_audit, record_audit};
+use motely_auth::capture::{
+    create_capture_token, delete_capture_token, list_capture_tokens, verify_capture_token,
+};
+use motely_auth::is_initialized;
+use motely_auth::pairing::PairPollResult;
+use motely_auth::passphrase::{generate_passphrase, hash_passphrase, verify_passphrase};
+use motely_auth::session::{
+    create_session, delete_session, is_step_up_valid, list_devices, refresh_step_up,
+    revoke_device, verify_session,
+};
+use motely_auth::setup::{
+    generate_and_store_recovery_codes, redeem_recovery_code, remaining_recovery_codes,
+};
+use motely_auth::totp::{
+    decrypt_totp_secret, encrypt_totp_secret, generate_secret_base32, otpauth_uri, verify_code,
+};
+use motely_core::model::{CoreError, CreateNoteInput};
+
+use crate::middleware::{build_session_cookie, extract_session_cookie, AuthedSession};
+use crate::routes::{ApiError, AppState};
+
+const STEP_UP_WINDOW_SECS: i64 = 300;
+const SESSION_TTL_DAYS: i64 = 30;
+
+fn client_ip(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+fn infer_device_name(headers: &HeaderMap, explicit: Option<String>) -> String {
+    if let Some(n) = explicit.filter(|s| !s.trim().is_empty()) {
+        return n.trim().chars().take(64).collect();
+    }
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if ua.contains("iPhone") {
+        "iPhone · Web".into()
+    } else if ua.contains("iPad") {
+        "iPad · Web".into()
+    } else if ua.contains("Android") {
+        "Android · Web".into()
+    } else if ua.contains("Macintosh") {
+        "Mac · Web".into()
+    } else if ua.contains("Windows") {
+        "Windows · Web".into()
+    } else {
+        "浏览器设备".into()
+    }
+}
+
+fn step_up_required() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "敏感操作需要重新验证访问口令",
+            "code": "STEP_UP_REQUIRED"
+        })),
+    )
+        .into_response()
+}
+
+fn with_cookie(status: StatusCode, cookie: String, body: serde_json::Value) -> Response {
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = HeaderValue::from_str(&cookie) {
+        headers.insert(header::SET_COOKIE, v);
+    }
+    (status, headers, Json(body)).into_response()
+}
+
+pub async fn auth_status(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let token = extract_session_cookie(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+
+    let initialized = is_initialized(db.conn())
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let totp_enabled: bool = if initialized {
+        db.conn()
+            .query_row("SELECT totp_enabled FROM auth_config WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            != 0
+    } else {
+        false
+    };
+
+    let device_id = match token {
+        Some(t) => verify_session(db.conn(), &t)
+            .ok()
+            .flatten()
+            .map(|s| s.device_id),
+        None => None,
+    };
+
+    Ok(Json(json!({
+        "initialized": initialized,
+        "authenticated": initialized && device_id.is_some(),
+        "totp_enabled": totp_enabled,
+        "device_id": device_id,
+        "public_domain": st.public_domain,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct VerifyTokenReq {
+    pub token: String,
+}
+
+pub async fn setup_verify_token(
+    State(st): State<AppState>,
+    Json(req): Json<VerifyTokenReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        if is_initialized(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))? {
+            return Err(CoreError::InvalidInput("实例已完成初始化".into()).into());
+        }
+    }
+    if !st.setup_tokens.verify(&req.token) {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "初始化令牌无效或已过期" })),
+        )
+            .into_response());
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "suggested_passphrase": generate_passphrase(),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SetupFinishReq {
+    pub token: String,
+    pub passphrase: String,
+    pub device_name: Option<String>,
+}
+
+pub async fn setup_finish(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SetupFinishReq>,
+) -> Result<Response, ApiError> {
+    let pass = req.passphrase.trim();
+    if pass.len() < 8 {
+        return Err(CoreError::InvalidInput("访问口令长度至少 8 位".into()).into());
+    }
+    if !st.setup_tokens.consume(&req.token) {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "初始化令牌无效或已过期" })),
+        )
+            .into_response());
+    }
+
+    let hash = hash_passphrase(pass).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let dev_name = infer_device_name(&headers, req.device_name);
+    let ip = client_ip(&headers);
+    let now = Utc::now().timestamp_millis();
+
+    let (session_token, device_id, recovery_codes) = {
+        let mut db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        if is_initialized(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))? {
+            return Err(CoreError::InvalidInput("实例已完成初始化".into()).into());
+        }
+        let tx = db.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO auth_config (id, passphrase_hash, totp_secret_enc, totp_enabled, updated_at)
+             VALUES (1, ?1, NULL, 0, ?2)",
+            params![&hash, now],
+        )?;
+        let codes = generate_and_store_recovery_codes(&tx, 10)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let (tok, dev_id) = create_session(&tx, &dev_name, "web", SESSION_TTL_DAYS)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit(&tx, "完成实例初始化并创建会话", Some(&dev_id), Some(&ip), true);
+        tx.commit()?;
+        (tok, dev_id, codes)
+    };
+
+    let cookie = build_session_cookie(&session_token, &headers, SESSION_TTL_DAYS * 86_400);
+    Ok(with_cookie(
+        StatusCode::OK,
+        cookie,
+        json!({
+            "ok": true,
+            "device_id": device_id,
+            "recovery_codes": recovery_codes,
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct LoginPassphraseReq {
+    pub passphrase: String,
+    pub totp_code: Option<String>,
+    pub device_name: Option<String>,
+}
+
+pub async fn login_passphrase(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginPassphraseReq>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    if let Some(wait_secs) = st.rate_limiter.check_locked(&ip) {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": format!("连续失败次数过多，请 {wait_secs} 秒后再试") })),
+        )
+            .into_response());
+    }
+
+    let dev_name = infer_device_name(&headers, req.device_name);
+
+    let (stored_hash, totp_enabled, totp_enc): (String, bool, Option<String>) = {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        db.conn()
+            .query_row(
+                "SELECT passphrase_hash, totp_enabled, totp_secret_enc FROM auth_config WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
+            )
+            .map_err(|_| CoreError::InvalidInput("实例尚未初始化".into()))?
+    };
+
+    let ok_pass = verify_passphrase(req.passphrase.trim(), &stored_hash)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if !ok_pass {
+        st.rate_limiter.record_failure(&ip);
+        if let Ok(db) = st.core.db().lock() {
+            let _ = record_audit(db.conn(), "登录被拒：访问口令错误", None, Some(&ip), false);
+        }
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "访问口令错误" })),
+        )
+            .into_response());
+    }
+
+    if totp_enabled {
+        let Some(code) = req.totp_code.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "请输入 6 位动态验证码", "totp_required": true })),
+            )
+                .into_response());
+        };
+        let secret_enc = totp_enc
+            .as_deref()
+            .ok_or_else(|| CoreError::Crypto("缺少 TOTP 密钥".into()))?;
+        let secret = decrypt_totp_secret(st.core.storage_key(), secret_enc)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let now_sec = Utc::now().timestamp() as u64;
+        if !verify_code(&secret, code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
+            st.rate_limiter.record_failure(&ip);
+            if let Ok(db) = st.core.db().lock() {
+                let _ = record_audit(db.conn(), "登录被拒：TOTP 动态码错误", None, Some(&ip), false);
+            }
+            return Ok((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "动态验证码无效", "totp_required": true })),
+            )
+                .into_response());
+        }
+    }
+
+    st.rate_limiter.record_success(&ip);
+    let (token, device_id) = {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let (tok, dev_id) = create_session(db.conn(), &dev_name, "web", SESSION_TTL_DAYS)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit(
+            db.conn(),
+            if totp_enabled {
+                "访问口令 + TOTP 登录"
+            } else {
+                "访问口令登录"
+            },
+            Some(&dev_id),
+            Some(&ip),
+            true,
+        );
+        (tok, dev_id)
+    };
+
+    let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
+    Ok(with_cookie(
+        StatusCode::OK,
+        cookie,
+        json!({ "ok": true, "device_id": device_id }),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct LoginRecoveryReq {
+    pub code: String,
+    pub device_name: Option<String>,
+}
+
+pub async fn login_recovery(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRecoveryReq>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    if let Some(wait_secs) = st.rate_limiter.check_locked(&ip) {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": format!("连续失败次数过多，请 {wait_secs} 秒后再试") })),
+        )
+            .into_response());
+    }
+
+    let dev_name = infer_device_name(&headers, req.device_name);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let redeemed = redeem_recovery_code(db.conn(), &req.code)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if !redeemed {
+        st.rate_limiter.record_failure(&ip);
+        let _ = record_audit(db.conn(), "登录被拒：无效恢复码", None, Some(&ip), false);
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "恢复码无效或已使用" })),
+        )
+            .into_response());
+    }
+
+    st.rate_limiter.record_success(&ip);
+    let (token, device_id) = create_session(db.conn(), &dev_name, "recovery", SESSION_TTL_DAYS)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit(db.conn(), "使用一次性恢复码登录", Some(&device_id), Some(&ip), true);
+
+    let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
+    Ok(with_cookie(
+        StatusCode::OK,
+        cookie,
+        json!({ "ok": true, "device_id": device_id }),
+    ))
+}
+
+pub async fn logout(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let _ = delete_session(db.conn(), &session.token);
+    let _ = record_audit(db.conn(), "退出登录", Some(&session.device_id), Some(&ip), true);
+    let clear_cookie = build_session_cookie("", &headers, 0);
+    Ok(with_cookie(StatusCode::OK, clear_cookie, json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct StepUpReq {
+    pub passphrase: String,
+}
+
+pub async fn step_up(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+    Json(req): Json<StepUpReq>,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let stored_hash: String = db
+        .conn()
+        .query_row("SELECT passphrase_hash FROM auth_config WHERE id = 1", [], |r| r.get(0))?;
+    if !verify_passphrase(req.passphrase.trim(), &stored_hash)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?
+    {
+        let _ = record_audit(db.conn(), "二次验证失败", Some(&session.device_id), Some(&ip), false);
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "访问口令错误" })),
+        )
+            .into_response());
+    }
+    refresh_step_up(db.conn(), &session.token)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit(db.conn(), "通过敏感操作二次验证", Some(&session.device_id), Some(&ip), true);
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ChangePassphraseReq {
+    pub new_passphrase: String,
+}
+
+pub async fn change_passphrase(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePassphraseReq>,
+) -> Result<Response, ApiError> {
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        return Ok(step_up_required());
+    }
+    let next = req.new_passphrase.trim();
+    if next.len() < 8 {
+        return Err(CoreError::InvalidInput("新访问口令至少 8 位".into()).into());
+    }
+    let hash = hash_passphrase(next).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let now = Utc::now().timestamp_millis();
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    db.conn().execute(
+        "UPDATE auth_config SET passphrase_hash = ?1, updated_at = ?2 WHERE id = 1",
+        params![hash, now],
+    )?;
+    let _ = record_audit(db.conn(), "修改实例访问口令", Some(&session.device_id), Some(&ip), true);
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+pub async fn totp_setup(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let secret = generate_secret_base32();
+    let uri = otpauth_uri(&secret, "Motely", &st.public_domain);
+    *st.pending_totp.lock().unwrap() = Some(secret.clone());
+    Ok(Json(json!({ "secret": secret, "otpauth_uri": uri })))
+}
+
+#[derive(Deserialize)]
+pub struct TotpConfirmReq {
+    pub code: String,
+}
+
+pub async fn totp_confirm(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+    Json(req): Json<TotpConfirmReq>,
+) -> Result<Response, ApiError> {
+    let secret = st
+        .pending_totp
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| CoreError::InvalidInput("请先生成 TOTP 密钥".into()))?;
+    let now_sec = Utc::now().timestamp() as u64;
+    if !verify_code(&secret, &req.code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "6 位验证码不匹配，请核对手机时间与密钥" })),
+        )
+            .into_response());
+    }
+    let enc = encrypt_totp_secret(st.core.storage_key(), &secret)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let now = Utc::now().timestamp_millis();
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    db.conn().execute(
+        "UPDATE auth_config SET totp_secret_enc = ?1, totp_enabled = 1, updated_at = ?2 WHERE id = 1",
+        params![enc, now],
+    )?;
+    *st.pending_totp.lock().unwrap() = None;
+    let _ = record_audit(db.conn(), "启用 TOTP 两步验证", Some(&session.device_id), Some(&ip), true);
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+pub async fn totp_disable(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        return Ok(step_up_required());
+    }
+    let now = Utc::now().timestamp_millis();
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    db.conn().execute(
+        "UPDATE auth_config SET totp_secret_enc = NULL, totp_enabled = 0, updated_at = ?1 WHERE id = 1",
+        params![now],
+    )?;
+    let _ = record_audit(db.conn(), "关闭 TOTP 两步验证", Some(&session.device_id), Some(&ip), true);
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PairStartReq {
+    pub device_name: Option<String>,
+}
+
+pub async fn pair_start(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PairStartReq>,
+) -> impl IntoResponse {
+    let name = infer_device_name(&headers, req.device_name);
+    let ip = client_ip(&headers);
+    Json(st.pairing.start(&name, &ip))
+}
+
+pub async fn pair_poll(
+    State(st): State<AppState>,
+    Path(pair_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match st.pairing.poll(&pair_id) {
+        PairPollResult::Pending { expires_in_secs } => {
+            Json(json!({ "status": "pending", "expires_in_secs": expires_in_secs })).into_response()
+        }
+        PairPollResult::Expired => Json(json!({ "status": "expired" })).into_response(),
+        PairPollResult::Approved { session_token } => {
+            let cookie = build_session_cookie(&session_token, &headers, SESSION_TTL_DAYS * 86_400);
+            with_cookie(StatusCode::OK, cookie, json!({ "status": "approved" }))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PairCodeReq {
+    pub code: String,
+}
+
+pub async fn pair_lookup(
+    State(st): State<AppState>,
+    Json(req): Json<PairCodeReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let info = st
+        .pairing
+        .lookup_by_code(&req.code)
+        .ok_or_else(|| CoreError::NotFound("配对码不存在或已过期".into()))?;
+    Ok(Json(info))
+}
+
+pub async fn pair_approve(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+    Json(req): Json<PairCodeReq>,
+) -> Result<Response, ApiError> {
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        return Ok(step_up_required());
+    }
+    let lookup = st
+        .pairing
+        .lookup_by_code(&req.code)
+        .ok_or_else(|| CoreError::NotFound("配对码不存在或已过期".into()))?;
+    let ip = client_ip(&headers);
+
+    let new_token = {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let (tok, new_dev_id) =
+            create_session(db.conn(), &lookup.device_name, "paired", SESSION_TTL_DAYS)
+                .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit(
+            db.conn(),
+            &format!("批准新设备配对：{} ({new_dev_id})", lookup.device_name),
+            Some(&session.device_id),
+            Some(&ip),
+            true,
+        );
+        tok
+    };
+
+    let approved = st
+        .pairing
+        .approve(&req.code, new_token)
+        .ok_or_else(|| CoreError::NotFound("配对请求已过期".into()))?;
+    Ok(Json(approved).into_response())
+}
+
+pub async fn get_devices(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let list = list_devices(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    Ok(Json(json!({
+        "current_device_id": session.device_id,
+        "devices": list,
+    })))
+}
+
+pub async fn remove_device(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Path(device_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if device_id == session.device_id {
+        return Err(CoreError::InvalidInput("不能吊销当前正在使用的设备".into()).into());
+    }
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        return Ok(step_up_required());
+    }
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    revoke_device(db.conn(), &device_id).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit(
+        db.conn(),
+        &format!("吊销设备：{device_id}"),
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn recovery_status(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let (remaining, total) =
+        remaining_recovery_codes(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    Ok(Json(json!({ "remaining": remaining, "total": total })))
+}
+
+pub async fn recovery_regenerate(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        return Ok(step_up_required());
+    }
+    let ip = client_ip(&headers);
+    let mut db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let tx = db.conn_mut().transaction()?;
+    let codes = generate_and_store_recovery_codes(&tx, 10)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit(&tx, "重新生成恢复码", Some(&session.device_id), Some(&ip), true);
+    tx.commit()?;
+    Ok(Json(json!({ "recovery_codes": codes })).into_response())
+}
+
+pub async fn get_capture_tokens(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let list = list_capture_tokens(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+pub struct CreateCaptureTokenReq {
+    pub name: String,
+}
+
+pub async fn add_capture_token(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCaptureTokenReq>,
+) -> Result<impl IntoResponse, ApiError> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(CoreError::InvalidInput("速记 Token 名称不能为空".into()).into());
+    }
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let (info, plain) = create_capture_token(db.conn(), name)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit(
+        db.conn(),
+        &format!("创建速记 Token：{name}"),
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
+    Ok((StatusCode::CREATED, Json(json!({ "info": info, "token": plain }))))
+}
+
+pub async fn remove_capture_token(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let deleted = delete_capture_token(db.conn(), &id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if !deleted {
+        return Err(CoreError::NotFound("Token 不存在".into()).into());
+    }
+    let _ = record_audit(db.conn(), "删除速记 Token", Some(&session.device_id), Some(&ip), true);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct CaptureNoteReq {
+    pub title: Option<String>,
+    pub body_md: String,
+}
+
+/// Append-only 速记接口：仅持 Capture Token 可写收件箱，无权读取任何数据
+pub async fn append_capture(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CaptureNoteReq>,
+) -> Result<Response, ApiError> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let ip = client_ip(&headers);
+    let tok_id = {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        verify_capture_token(db.conn(), &bearer).ok().flatten()
+    };
+
+    let Some(token_id) = tok_id else {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "速记 Token 无效" })),
+        )
+            .into_response());
+    };
+
+    let title = req
+        .title
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("速记 {}", Utc::now().format("%m-%d %H:%M")));
+
+    let note = st.core.create_note(CreateNoteInput {
+        notebook_id: Some("inbox".into()),
+        title,
+        body_md: req.body_md,
+        pinned: false,
+    })?;
+
+    if let Ok(db) = st.core.db().lock() {
+        let _ = record_audit(
+            db.conn(),
+            &format!("通过速记 Token 写入收件箱 ({token_id})"),
+            None,
+            Some(&ip),
+            true,
+        );
+    }
+
+    Ok((StatusCode::CREATED, Json(json!({ "id": note.id, "notebook_id": "inbox" }))).into_response())
+}
+
+pub async fn get_audit_log(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let list = list_audit(db.conn(), 50).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    Ok(Json(list))
+}
+
+pub type PendingTotp = Arc<Mutex<Option<String>>>;
