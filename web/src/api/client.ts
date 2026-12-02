@@ -16,6 +16,7 @@ export interface AttachmentMeta {
   mime: string;
   is_image: boolean;
   e2ee: boolean;
+  enc_nonce?: string | null;
   size: number;
   width?: number;
   height?: number;
@@ -42,12 +43,73 @@ export interface Note {
   title: string;
   body_md: string;
   is_locked: boolean;
+  enc_nonce?: string | null;
   pinned: boolean;
   version: number;
   created_at: number;
   updated_at: number;
   tags: string[];
   attachments: AttachmentMeta[];
+}
+
+export interface VaultWrappedKey {
+  id: string;
+  method: 'passphrase' | 'recovery' | 'prf' | 'keychain' | string;
+  credential_id: string | null;
+  kdf_params: string | null;
+  salt_hex: string | null;
+  wrapped_key_hex: string;
+}
+
+export interface VaultKeysResponse {
+  initialized: boolean;
+  keys: VaultWrappedKey[];
+  item_count: number;
+}
+
+export interface VaultItemRecord {
+  id: string;
+  ciphertext_hex: string;
+  nonce_hex: string;
+  version: number;
+  sync_seq: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
+export interface VaultRevisionRecord {
+  id: string;
+  item_id: string;
+  ciphertext_hex: string;
+  nonce_hex: string;
+  version: number;
+  created_at: number;
+}
+
+export type VaultItemType = 'login' | 'card' | 'wifi' | 'key' | 'apikey' | 'note';
+
+export interface VaultField {
+  k: string;
+  v: string;
+  secret?: boolean;
+}
+
+export interface VaultItemPayload {
+  type: VaultItemType;
+  title: string;
+  sub?: string;
+  url?: string;
+  fields: VaultField[];
+  totp_secret?: string;
+  notes?: string;
+}
+
+export interface DecryptedVaultItem {
+  id: string;
+  version: number;
+  updated_at: number;
+  deleted_at: number | null;
+  payload: VaultItemPayload;
 }
 
 export interface NoteRevision {
@@ -323,12 +385,31 @@ export const api = {
       notebook_id?: string;
       title?: string;
       body_md?: string;
+      enc_nonce?: string;
       pinned?: boolean;
       base_version: number;
     },
   ) =>
     req<Note>(`/api/notes/${encodeURIComponent(id)}`, {
       method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  lockNote: (
+    id: string,
+    payload: { title_placeholder?: string; ciphertext: string; enc_nonce: string; base_version: number },
+  ) =>
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/lock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  unlockNote: (
+    id: string,
+    payload: { title: string; body_md: string; base_version: number },
+  ) =>
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
@@ -345,9 +426,73 @@ export const api = {
       body: JSON.stringify({ base_version }),
     }),
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
+  attachmentMeta: (sha256: string) =>
+    req<AttachmentMeta>(`/api/attachments/${encodeURIComponent(sha256)}/meta`),
   uploadAttachment: async (file: File): Promise<AttachmentMeta> => {
     const fd = new FormData();
     fd.append('file', file);
     return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
   },
+  uploadE2eeAttachment: async (
+    origName: string,
+    origMime: string,
+    isImage: boolean,
+    encNonce: string,
+    cipherBytes: Uint8Array,
+  ): Promise<AttachmentMeta> => {
+    const fd = new FormData();
+    fd.append('e2ee', '1');
+    fd.append('enc_nonce', encNonce);
+    fd.append('orig_name', origName);
+    fd.append('orig_mime', origMime || 'application/octet-stream');
+    fd.append('orig_is_image', isImage ? '1' : '0');
+    const copy = new Uint8Array(cipherBytes.byteLength);
+    copy.set(cipherBytes);
+    fd.append('file', new Blob([copy.buffer], { type: 'application/octet-stream' }), `${origName}.enc`);
+    return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
+  },
+  fetchAttachmentBytes: async (sha256: string): Promise<ArrayBuffer> => {
+    const res = await fetch(`/a/${encodeURIComponent(sha256)}`);
+    if (!res.ok) throw new Error(`下载附件失败: HTTP ${res.status}`);
+    return res.arrayBuffer();
+  },
+
+  vaultKeys: () => req<VaultKeysResponse>('/api/vault/keys'),
+  vaultInit: (keys: VaultWrappedKey[]) =>
+    req<{ initialized: boolean; keys: VaultWrappedKey[] }>('/api/vault/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    }),
+  vaultUpdateKeys: (keys: VaultWrappedKey[]) =>
+    req<{ keys: VaultWrappedKey[] }>('/api/vault/keys', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    }),
+  vaultItems: (trash = false) =>
+    req<VaultItemRecord[]>(trash ? '/api/vault/items?trash=1' : '/api/vault/items'),
+  createVaultItem: (payload: { id?: string; ciphertext_hex: string; nonce_hex: string }) =>
+    req<VaultItemRecord>('/api/vault/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateVaultItem: (
+    id: string,
+    payload: { ciphertext_hex: string; nonce_hex: string; base_version: number },
+  ) =>
+    req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteVaultItem: (id: string) =>
+    req<void>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  restoreVaultItem: (id: string) =>
+    req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+  purgeVaultItem: (id: string) =>
+    req<void>(`/api/vault/items/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
+  vaultItemRevisions: (id: string) =>
+    req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
 };

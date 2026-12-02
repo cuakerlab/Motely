@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod db;
 pub mod model;
 pub mod search;
+pub mod vault;
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
@@ -19,8 +20,8 @@ use crate::blob::{compute_sha256_hex, validate_sha256, BlobStore, LocalEncrypted
 use crate::crypto::StorageKey;
 use crate::db::Database;
 use crate::model::{
-    AttachmentMeta, CoreError, CoreResult, CreateNoteInput, Note, NoteRevision, NoteSummary,
-    Notebook, SearchHit, TagCount, UpdateNoteInput,
+    AttachmentMeta, CoreError, CoreResult, CreateNoteInput, LockNoteInput, Note, NoteRevision,
+    NoteSummary, Notebook, SearchHit, TagCount, UnlockNoteInput, UpdateNoteInput,
 };
 use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
 
@@ -375,6 +376,11 @@ impl MotelyCore {
         let new_nb = input.notebook_id.unwrap_or(cur_nb);
         let new_title = input.title.unwrap_or(cur_title);
         let new_body = input.body_md.unwrap_or_else(|| cur_body.clone());
+        let new_nonce = if is_locked {
+            input.enc_nonce.or(enc_nonce)
+        } else {
+            None
+        };
         let new_pinned = input.pinned.unwrap_or(cur_pinned);
         let new_ver = cur_ver + 1;
         let next_seq: i64 = tx
@@ -393,12 +399,13 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET notebook_id = ?1, title = ?2, body_md = ?3, pinned = ?4, version = ?5, sync_seq = ?6, updated_at = ?7
-             WHERE id = ?8",
+             SET notebook_id = ?1, title = ?2, body_md = ?3, enc_nonce = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8
+             WHERE id = ?9",
             params![
                 &new_nb,
                 &new_title,
                 &new_body,
+                &new_nonce,
                 i64::from(new_pinned),
                 new_ver,
                 next_seq,
@@ -422,13 +429,150 @@ impl MotelyCore {
             title: new_title,
             body_md: new_body,
             is_locked,
-            enc_nonce,
+            enc_nonce: new_nonce,
             pinned: new_pinned,
             version: new_ver,
             sync_seq: next_seq,
             created_at,
             updated_at: now,
             tags,
+            attachments,
+        })
+    }
+
+    /// 将普通笔记转为客户端 E2EE 私密笔记：存储密文并立即抹除服务端索引、标签与明文历史
+    pub fn lock_note(&self, id: &str, input: LockNoteInput) -> CoreResult<Note> {
+        let nonce_bytes = hex::decode(input.enc_nonce.trim())
+            .map_err(|e| CoreError::InvalidInput(format!("enc_nonce 格式无效: {e}")))?;
+        if nonce_bytes.len() != 12 {
+            return Err(CoreError::InvalidInput("enc_nonce 必须为 12 字节 Hex".into()));
+        }
+        if input.ciphertext.trim().is_empty() {
+            return Err(CoreError::InvalidInput("密文不能为空".into()));
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let (notebook_id, cur_ver, pinned, created_at) = tx
+            .query_row(
+                "SELECT notebook_id, version, pinned, created_at
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("笔记不存在: {id}")),
+                other => CoreError::Db(other),
+            })?;
+
+        if cur_ver != input.base_version {
+            return Err(CoreError::VersionConflict { current: cur_ver });
+        }
+
+        let placeholder = input
+            .title_placeholder
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "🔒 私密笔记".to_string());
+        let new_ver = cur_ver + 1;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
+            .unwrap_or(1);
+
+        tx.execute(
+            "UPDATE notes
+             SET title = ?1, body_md = ?2, is_locked = 1, enc_nonce = ?3, version = ?4, sync_seq = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![&placeholder, &input.ciphertext, &input.enc_nonce, new_ver, next_seq, now, id],
+        )?;
+
+        // 抹除服务端残留明文快照、全文索引、标签与明文附件关联
+        tx.execute("DELETE FROM blocks_fts WHERE note_id = ?1", params![id])?;
+        tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![id])?;
+        tx.execute("DELETE FROM note_revisions WHERE note_id = ?1", params![id])?;
+        tx.execute("DELETE FROM note_attachments WHERE note_id = ?1", params![id])?;
+        tx.commit()?;
+
+        Ok(Note {
+            id: id.to_string(),
+            notebook_id,
+            title: placeholder,
+            body_md: input.ciphertext,
+            is_locked: true,
+            enc_nonce: Some(input.enc_nonce),
+            pinned,
+            version: new_ver,
+            sync_seq: next_seq,
+            created_at,
+            updated_at: now,
+            tags: Vec::new(),
+            attachments: Vec::new(),
+        })
+    }
+
+    /// 将私密笔记解除上锁恢复为普通笔记，并重建服务端全文索引与标签
+    pub fn unlock_note(&self, id: &str, input: UnlockNoteInput) -> CoreResult<Note> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let (notebook_id, is_locked, cur_ver, pinned, created_at) = tx
+            .query_row(
+                "SELECT notebook_id, is_locked, version, pinned, created_at
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)? != 0,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("笔记不存在: {id}")),
+                other => CoreError::Db(other),
+            })?;
+
+        if !is_locked {
+            return Err(CoreError::InvalidInput("该笔记未处于上锁状态".into()));
+        }
+        if cur_ver != input.base_version {
+            return Err(CoreError::VersionConflict { current: cur_ver });
+        }
+
+        let new_ver = cur_ver + 1;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
+            .unwrap_or(1);
+
+        tx.execute(
+            "UPDATE notes
+             SET title = ?1, body_md = ?2, is_locked = 0, enc_nonce = NULL, version = ?3, sync_seq = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![&input.title, &input.body_md, new_ver, next_seq, now, id],
+        )?;
+
+        sync_note_indexes(&tx, id, &input.title, &input.body_md, false)?;
+        let attachments = load_note_attachments(&tx, id)?;
+        tx.commit()?;
+
+        Ok(Note {
+            id: id.to_string(),
+            notebook_id,
+            title: input.title,
+            body_md: input.body_md.clone(),
+            is_locked: false,
+            enc_nonce: None,
+            pinned,
+            version: new_ver,
+            sync_seq: next_seq,
+            created_at,
+            updated_at: now,
+            tags: extract_tags(&input.body_md),
             attachments,
         })
     }
@@ -476,6 +620,7 @@ impl MotelyCore {
                 notebook_id: None,
                 title: None,
                 body_md: Some(target_body),
+                enc_nonce: None,
                 pinned: None,
                 base_version,
             },
@@ -683,6 +828,54 @@ impl MotelyCore {
         self.get_attachment_meta_inner(db.conn(), &sha256)
     }
 
+    /// 保存客户端 E2EE 加密后的私密笔记附件（不做服务端解码与缩略图生成，原样分桶落盘）
+    pub fn save_e2ee_attachment(
+        &self,
+        orig_name: &str,
+        declared_mime: &str,
+        is_image: bool,
+        enc_nonce: &str,
+        cipher_bytes: &[u8],
+    ) -> CoreResult<AttachmentMeta> {
+        if cipher_bytes.is_empty() {
+            return Err(CoreError::InvalidInput("不能上传空文件".into()));
+        }
+        let nonce_bytes = hex::decode(enc_nonce.trim())
+            .map_err(|e| CoreError::InvalidInput(format!("enc_nonce 格式无效: {e}")))?;
+        if nonce_bytes.len() != 12 {
+            return Err(CoreError::InvalidInput("enc_nonce 必须为 12 字节 Hex".into()));
+        }
+
+        let clean_name = sanitize_filename(orig_name);
+        let mime = if declared_mime.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            declared_mime.trim().to_string()
+        };
+        let safe_is_image = is_image && SAFE_INLINE_IMAGE_MIMES.contains(&mime.as_str());
+        let sha256 = compute_sha256_hex(cipher_bytes);
+        let now = Utc::now().timestamp_millis();
+
+        self.blobs.put(&sha256, cipher_bytes)?;
+
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachments (sha256, orig_name, mime, is_image, e2ee, enc_nonce, size, w, h, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, NULL, NULL, ?7)",
+            params![
+                &sha256,
+                &clean_name,
+                &mime,
+                i64::from(safe_is_image),
+                enc_nonce.trim(),
+                cipher_bytes.len() as i64,
+                now
+            ],
+        )?;
+
+        self.get_attachment_meta_inner(db.conn(), &sha256)
+    }
+
     pub fn get_attachment_meta(&self, sha256: &str) -> CoreResult<AttachmentMeta> {
         validate_sha256(sha256)?;
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
@@ -695,7 +888,7 @@ impl MotelyCore {
         width: Option<u32>,
     ) -> CoreResult<(AttachmentMeta, Vec<u8>, bool)> {
         let meta = self.get_attachment_meta(sha256)?;
-        if meta.is_image {
+        if meta.is_image && !meta.e2ee {
             if let Some(req_w) = width {
                 let bucket_w = if req_w <= 256 { 256 } else { 1200 };
                 if let Ok(thumb) = self.blobs.get_thumb(sha256, bucket_w) {
@@ -1084,6 +1277,7 @@ mod tests {
                     notebook_id: None,
                     title: Some("二稿".into()),
                     body_md: None,
+                    enc_nonce: None,
                     pinned: Some(true),
                     base_version: 1,
                 },
@@ -1099,6 +1293,7 @@ mod tests {
                     notebook_id: None,
                     title: Some("过期写入".into()),
                     body_md: None,
+                    enc_nonce: None,
                     pinned: None,
                     base_version: 1,
                 },
@@ -1167,6 +1362,7 @@ mod tests {
                     notebook_id: None,
                     title: None,
                     body_md: Some("#架构\n\n第二版正文".into()),
+                    enc_nonce: None,
                     pinned: None,
                     base_version: 1,
                 },

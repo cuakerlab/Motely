@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod vault;
 
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
@@ -222,29 +223,64 @@ pub async fn upload_attachment(
 ) -> Result<impl IntoResponse, ApiError> {
     let mut file_name: Option<String> = None;
     let mut file_bytes: Option<Vec<u8>> = None;
+    let mut is_e2ee = false;
+    let mut enc_nonce: Option<String> = None;
+    let mut orig_mime: Option<String> = None;
+    let mut orig_is_image = false;
+    let mut orig_name_field: Option<String> = None;
 
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| CoreError::InvalidInput(format!("解析上传表单失败: {e}")))?
     {
-        if field.name() == Some("file") || file_bytes.is_none() {
-            file_name = field.file_name().map(|s| s.to_string());
-            let data = field
-                .bytes()
-                .await
-                .map_err(|e| CoreError::InvalidInput(format!("读取上传文件失败: {e}")))?;
-            file_bytes = Some(data.to_vec());
-            break;
+        match field.name() {
+            Some("e2ee") => {
+                let v = field.text().await.unwrap_or_default();
+                is_e2ee = v == "1" || v == "true";
+            }
+            Some("enc_nonce") => {
+                enc_nonce = Some(field.text().await.unwrap_or_default());
+            }
+            Some("orig_mime") => {
+                orig_mime = Some(field.text().await.unwrap_or_default());
+            }
+            Some("orig_is_image") => {
+                let v = field.text().await.unwrap_or_default();
+                orig_is_image = v == "1" || v == "true";
+            }
+            Some("orig_name") => {
+                orig_name_field = Some(field.text().await.unwrap_or_default());
+            }
+            name if name == Some("file") || file_bytes.is_none() => {
+                file_name = field.file_name().map(|s| s.to_string());
+                let data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| CoreError::InvalidInput(format!("读取上传文件失败: {e}")))?;
+                file_bytes = Some(data.to_vec());
+            }
+            _ => {}
         }
     }
 
     let bytes = file_bytes.ok_or_else(|| CoreError::InvalidInput("缺少 file 字段".into()))?;
-    let name = file_name.unwrap_or_else(|| "upload.bin".to_string());
+    let name = orig_name_field
+        .filter(|s| !s.trim().is_empty())
+        .or(file_name)
+        .unwrap_or_else(|| "upload.bin".to_string());
     let core = st.core.clone();
-    let meta = tokio::task::spawn_blocking(move || core.save_attachment(&name, &bytes))
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let meta = tokio::task::spawn_blocking(move || {
+        if is_e2ee {
+            let nonce = enc_nonce.ok_or_else(|| CoreError::InvalidInput("E2EE 上传缺少 enc_nonce".into()))?;
+            let mime = orig_mime.unwrap_or_else(|| "application/octet-stream".into());
+            core.save_e2ee_attachment(&name, &mime, orig_is_image, &nonce, &bytes)
+        } else {
+            core.save_attachment(&name, &bytes)
+        }
+    })
+    .await
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
 
     Ok((StatusCode::CREATED, Json(meta)))
 }
@@ -275,7 +311,26 @@ pub async fn get_attachment(
         HeaderValue::from_static("nosniff"),
     );
 
-    if meta.is_image {
+    if meta.e2ee {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+        headers.insert("X-Motely-E2EE", HeaderValue::from_static("1"));
+        if let Some(nonce) = &meta.enc_nonce {
+            if let Ok(v) = HeaderValue::from_str(nonce) {
+                headers.insert("X-Motely-Nonce", v);
+            }
+        }
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+    } else if meta.is_image {
         let ct = if is_thumb {
             "image/webp"
         } else {

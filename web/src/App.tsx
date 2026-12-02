@@ -4,6 +4,8 @@ import {
   Clock,
   Download,
   Inbox,
+  KeyRound,
+  Lock,
   Moon,
   PanelLeft,
   Paperclip,
@@ -15,6 +17,7 @@ import {
   Shield,
   Sun,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -22,12 +25,19 @@ import {
   AttachmentMeta,
   AuthStatus,
   ConflictError,
+  DecryptedVaultItem,
   Note,
   Notebook,
   NoteSummary,
   setUnauthorizedHandler,
   TagCount,
+  VaultKeysResponse,
 } from './api/client';
+import {
+  decryptNotePayload,
+  encryptBinary,
+  encryptNotePayload,
+} from './crypto/vaultCrypto';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
 import { HistoryModal } from './components/HistoryModal';
@@ -36,6 +46,8 @@ import { MarkdownPreview } from './components/MarkdownPreview';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
 import { StepUpModal } from './components/StepUpModal';
+import { VaultUnlockModal } from './components/VaultUnlockModal';
+import { VaultView } from './components/VaultView';
 
 type FilterState =
   | { type: 'all' }
@@ -43,7 +55,16 @@ type FilterState =
   | { type: 'nb'; value: string }
   | { type: 'tag'; value: string }
   | { type: 'trash' }
+  | { type: 'vault' }
   | { type: 'settings' };
+
+const SAFE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
 
 function fmtTime(ms: number): string {
   const diff = Date.now() - ms;
@@ -55,6 +76,13 @@ function fmtTime(ms: number): string {
     return `今天 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function extractAttachmentShas(md: string): string[] {
+  const out = new Set<string>();
+  const re = /attachment:\/\/([a-f0-9]{64})/g;
+  for (const m of md.matchAll(re)) out.add(m[1]);
+  return [...out];
 }
 
 export function App() {
@@ -85,14 +113,83 @@ export function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
+  // M3: Vault 零知识内存状态
+  const [vaultMeta, setVaultMeta] = useState<VaultKeysResponse | null>(null);
+  const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
+  const [vaultItems, setVaultItems] = useState<DecryptedVaultItem[]>([]);
+  const [vaultIdleLeftSec, setVaultIdleLeftSec] = useState(300);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [vaultFocusItemId, setVaultFocusItemId] = useState<string | null>(null);
+  const [secretPickOpen, setSecretPickOpen] = useState(false);
+  const [lockedNoteDecryptErr, setLockedNoteDecryptErr] = useState<string | null>(null);
+
   const cmRef = useRef<CodeMirrorHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const clipboardTimerRef = useRef<number | null>(null);
+  const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 2600);
   }, []);
+
+  const copySecret = useCallback(
+    (value: string, label: string) => {
+      void navigator.clipboard?.writeText(value).catch(() => {});
+      toast(`已复制「${label}」（30 秒后自动清空剪贴板）`);
+      if (clipboardTimerRef.current) window.clearTimeout(clipboardTimerRef.current);
+      clipboardTimerRef.current = window.setTimeout(() => {
+        void navigator.clipboard?.writeText('').catch(() => {});
+      }, 30_000);
+    },
+    [toast],
+  );
+
+  const lockVault = useCallback(() => {
+    setVaultKey(null);
+    setVaultItems([]);
+    setSecretPickOpen(false);
+    setVaultIdleLeftSec(300);
+    setActiveNote((cur) => {
+      if (cur?.is_locked) {
+        setTitle(cur.title || '🔒 私密笔记');
+        setBody('');
+        setDirty(false);
+        setMode('preview');
+      }
+      return cur;
+    });
+  }, []);
+
+  const requestVaultUnlock = useCallback((thenRun?: (vk: CryptoKey, items: DecryptedVaultItem[]) => void) => {
+    pendingVaultActionRef.current = thenRun || null;
+    setVaultModalOpen(true);
+  }, []);
+
+  // 5 分钟无操作自动锁定保险库
+  useEffect(() => {
+    if (!vaultKey) return;
+    setVaultIdleLeftSec(300);
+    const resetIdle = () => setVaultIdleLeftSec(300);
+    window.addEventListener('keydown', resetIdle);
+    window.addEventListener('mousedown', resetIdle);
+    const timer = window.setInterval(() => {
+      setVaultIdleLeftSec((prev) => {
+        if (prev <= 1) {
+          lockVault();
+          toast('保险库已自动锁定');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => {
+      window.removeEventListener('keydown', resetIdle);
+      window.removeEventListener('mousedown', resetIdle);
+      window.clearInterval(timer);
+    };
+  }, [vaultKey, lockVault, toast]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -113,10 +210,11 @@ export function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      lockVault();
       setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
     });
     return () => setUnauthorizedHandler(null);
-  }, []);
+  }, [lockVault]);
 
   const loadSidebarAndList = useCallback(async (f: FilterState = filter) => {
     try {
@@ -127,7 +225,7 @@ export function App() {
 
       if (f.type === 'trash') {
         setTrashList(await api.trash());
-      } else if (f.type !== 'settings') {
+      } else if (f.type !== 'settings' && f.type !== 'vault') {
         const list = await api.notes(
           f.type === 'nb'
             ? { notebook: f.value }
@@ -146,26 +244,96 @@ export function App() {
     return [];
   }, [filter]);
 
-  const openNote = useCallback(async (id: string, lineNo: number | null = null) => {
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+  const hydrateE2eeAttachmentMetas = useCallback(async (md: string) => {
+    const shas = extractAttachmentShas(md);
+    if (!shas.length) return;
+    const fetched: Record<string, AttachmentMeta> = {};
+    await Promise.all(
+      shas.map(async (sha) => {
+        try {
+          fetched[sha] = await api.attachmentMeta(sha);
+        } catch {
+          /* ignore */
+        }
+      }),
+    );
+    if (Object.keys(fetched).length > 0) {
+      setLocalAtts((prev) => ({ ...prev, ...fetched }));
     }
-    const n = await api.getNote(id);
-    setActiveNote(n);
-    setTitle(n.title);
-    setBody(n.body_md);
-    setDirty(false);
-    setConflictVer(null);
-    setHighlightLine(lineNo);
-    setMode('preview');
-    setSaveState(`SAVED · v${n.version}`);
   }, []);
+
+  const applyOpenedNote = useCallback(
+    async (n: Note, vk: CryptoKey | null, lineNo: number | null) => {
+      setActiveNote(n);
+      setDirty(false);
+      setConflictVer(null);
+      setHighlightLine(lineNo);
+      setMode('preview');
+      setLockedNoteDecryptErr(null);
+
+      if (!n.is_locked) {
+        setTitle(n.title);
+        setBody(n.body_md);
+        setSaveState(`SAVED · v${n.version}`);
+        return;
+      }
+
+      if (!vk) {
+        setTitle(n.title || '🔒 私密笔记');
+        setBody('');
+        setSaveState(`LOCKED · v${n.version}`);
+        return;
+      }
+
+      if (!n.enc_nonce) {
+        setLockedNoteDecryptErr('缺少加密 Nonce');
+        setTitle(n.title || '🔒 私密笔记');
+        setBody('');
+        return;
+      }
+
+      try {
+        const plain = await decryptNotePayload(vk, n.id, n.version, n.body_md, n.enc_nonce);
+        setTitle(plain.title);
+        setBody(plain.body_md);
+        setSaveState(`E2EE · v${n.version}`);
+        void hydrateE2eeAttachmentMetas(plain.body_md);
+      } catch (e) {
+        setLockedNoteDecryptErr(e instanceof Error ? e.message : '私密笔记解密失败');
+        setTitle(n.title || '🔒 私密笔记');
+        setBody('');
+      }
+    },
+    [hydrateE2eeAttachmentMetas],
+  );
+
+  const openNote = useCallback(
+    async (id: string, lineNo: number | null = null) => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const n = await api.getNote(id);
+      await applyOpenedNote(n, vaultKey, lineNo);
+    },
+    [applyOpenedNote, vaultKey],
+  );
+
+  // 解锁保险库后，如果当前停留在一篇已上锁笔记上且正处于锁定预览态，则自动解密打开
+  useEffect(() => {
+    if (vaultKey && activeNote?.is_locked && !dirty && !body) {
+      void applyOpenedNote(activeNote, vaultKey, highlightLine);
+    }
+  }, [vaultKey, activeNote, dirty, body, highlightLine, applyOpenedNote]);
 
   const bootstrapWorkspace = useCallback(async () => {
     const st = await checkAuth();
     if (st?.initialized && st.authenticated) {
-      const list = await loadSidebarAndList({ type: 'all' });
+      const [list, vm] = await Promise.all([
+        loadSidebarAndList({ type: 'all' }),
+        api.vaultKeys().catch(() => null),
+      ]);
+      if (vm) setVaultMeta(vm);
       if (list[0]) void openNote(list[0].id);
     }
   }, [checkAuth, loadSidebarAndList, openNote]);
@@ -178,17 +346,36 @@ export function App() {
   const persistNote = useCallback(
     async (nextTitle: string, nextBody: string) => {
       if (!activeNote) return;
+      if (activeNote.is_locked && !vaultKey) {
+        toast('请先解锁保险库再保存私密笔记');
+        return;
+      }
       setSaveState('SAVING…');
       try {
-        const updated = await api.updateNote(activeNote.id, {
-          title: nextTitle,
-          body_md: nextBody,
-          base_version: activeNote.version,
-        });
+        let updated: Note;
+        if (activeNote.is_locked && vaultKey) {
+          const nextVer = activeNote.version + 1;
+          const enc = await encryptNotePayload(vaultKey, activeNote.id, nextVer, {
+            title: nextTitle,
+            body_md: nextBody,
+          });
+          updated = await api.updateNote(activeNote.id, {
+            title: '🔒 私密笔记',
+            body_md: enc.ciphertext,
+            enc_nonce: enc.enc_nonce,
+            base_version: activeNote.version,
+          });
+        } else {
+          updated = await api.updateNote(activeNote.id, {
+            title: nextTitle,
+            body_md: nextBody,
+            base_version: activeNote.version,
+          });
+        }
         setActiveNote(updated);
         setDirty(false);
         setConflictVer(null);
-        setSaveState(`SAVED · v${updated.version}`);
+        setSaveState(`${updated.is_locked ? 'E2EE' : 'SAVED'} · v${updated.version}`);
         await loadSidebarAndList(filter);
       } catch (err) {
         if (err instanceof ConflictError) {
@@ -201,12 +388,13 @@ export function App() {
         }
       }
     },
-    [activeNote, filter, loadSidebarAndList, toast],
+    [activeNote, filter, loadSidebarAndList, toast, vaultKey],
   );
 
   // 800ms 防抖自动保存
   useEffect(() => {
     if (!dirty || !activeNote || conflictVer !== null) return;
+    if (activeNote.is_locked && !vaultKey) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     setSaveState('UNSAVED');
     saveTimerRef.current = window.setTimeout(() => {
@@ -215,13 +403,15 @@ export function App() {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [dirty, title, body, activeNote, conflictVer, persistNote]);
+  }, [dirty, title, body, activeNote, conflictVer, persistNote, vaultKey]);
 
   const handleNewNote = useCallback(async () => {
     const nb = filter.type === 'nb' ? filter.value : 'inbox';
     const created = await api.createNote(nb, '', '');
     const nextFilter: FilterState =
-      filter.type === 'trash' || filter.type === 'settings' ? { type: 'all' } : filter;
+      filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault'
+        ? { type: 'all' }
+        : filter;
     setFilter(nextFilter);
     await loadSidebarAndList(nextFilter);
     setActiveNote(created);
@@ -229,6 +419,7 @@ export function App() {
     setBody('');
     setDirty(false);
     setConflictVer(null);
+    setLockedNoteDecryptErr(null);
     setMode('edit');
     setSaveState('CREATED · v1');
   }, [filter, loadSidebarAndList]);
@@ -236,22 +427,44 @@ export function App() {
   const handleUploadFiles = useCallback(
     async (files: File[]): Promise<string[]> => {
       const snippets: string[] = [];
+      const isLockedNote = Boolean(activeNote?.is_locked);
+      if (isLockedNote && !vaultKey) {
+        toast('请先解锁保险库再上传私密附件');
+        requestVaultUnlock();
+        return snippets;
+      }
+
       for (const file of files) {
         try {
-          const meta = await api.uploadAttachment(file);
+          let meta: AttachmentMeta;
+          if (isLockedNote && vaultKey) {
+            const buf = await file.arrayBuffer();
+            const { cipherBytes, enc_nonce } = await encryptBinary(vaultKey, buf);
+            const mime = file.type || 'application/octet-stream';
+            const isImg = SAFE_IMAGE_MIMES.has(mime);
+            meta = await api.uploadE2eeAttachment(file.name, mime, isImg, enc_nonce, cipherBytes);
+          } else {
+            meta = await api.uploadAttachment(file);
+          }
           setLocalAtts((prev) => ({ ...prev, [meta.sha256]: meta }));
           const md = meta.is_image
             ? `![${meta.orig_name}](attachment://${meta.sha256})`
             : `[${meta.orig_name}](attachment://${meta.sha256})`;
           snippets.push(md);
-          toast(meta.is_image ? `图片已上传：${meta.orig_name}` : `文件已上传（仅下载）：${meta.orig_name}`);
+          toast(
+            meta.e2ee
+              ? `私密附件已客户端加密上传：${meta.orig_name}`
+              : meta.is_image
+                ? `图片已上传：${meta.orig_name}`
+                : `文件已上传（仅下载）：${meta.orig_name}`,
+          );
         } catch (err) {
           toast(err instanceof Error ? err.message : '上传失败');
         }
       }
       return snippets;
     },
-    [toast],
+    [activeNote?.is_locked, requestVaultUnlock, toast, vaultKey],
   );
 
   const handleFileInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -267,6 +480,65 @@ export function App() {
       setBody(nextBody);
       setDirty(true);
     }
+  };
+
+  const performToggleNoteLock = async (vk: CryptoKey) => {
+    if (!activeNote) return;
+    if (!activeNote.is_locked) {
+      const nextVer = activeNote.version + 1;
+      const enc = await encryptNotePayload(vk, activeNote.id, nextVer, {
+        title,
+        body_md: body,
+      });
+      const locked = await api.lockNote(activeNote.id, {
+        title_placeholder: '🔒 私密笔记',
+        ciphertext: enc.ciphertext,
+        enc_nonce: enc.enc_nonce,
+        base_version: activeNote.version,
+      });
+      setActiveNote(locked);
+      setDirty(false);
+      setSaveState(`E2EE · v${locked.version}`);
+      await loadSidebarAndList(filter);
+      toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
+    } else {
+      if (!body && !title && activeNote.enc_nonce) {
+        toast('请先解密私密笔记后再解除上锁');
+        return;
+      }
+      const unlocked = await api.unlockNote(activeNote.id, {
+        title,
+        body_md: body,
+        base_version: activeNote.version,
+      });
+      setActiveNote(unlocked);
+      setDirty(false);
+      setSaveState(`SAVED · v${unlocked.version}`);
+      await loadSidebarAndList(filter);
+      toast('已解除上锁并重建全文检索索引');
+    }
+  };
+
+  const handleToggleLockButton = () => {
+    if (!activeNote) return;
+    if (!vaultKey) {
+      requestVaultUnlock((vk) => {
+        void performToggleNoteLock(vk);
+      });
+      return;
+    }
+    void performToggleNoteLock(vaultKey);
+  };
+
+  const handleInsertSecretButton = () => {
+    if (!activeNote) return;
+    if (!vaultKey) {
+      requestVaultUnlock(() => {
+        setSecretPickOpen(true);
+      });
+      return;
+    }
+    setSecretPickOpen(true);
   };
 
   const handleTogglePin = async () => {
@@ -314,8 +586,12 @@ export function App() {
 
   const handleExportMd = () => {
     if (!activeNote) return;
-    const blob = new Blob([`# ${title || '无标题'}\n\n${body}`], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
+    if (activeNote.is_locked && !vaultKey) {
+      toast('请先解锁保险库后再导出私密笔记');
+      return;
+    }
+    const mdBlob = new Blob([`# ${title || '无标题'}\n\n${body}`], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(mdBlob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`;
@@ -341,7 +617,13 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
-      if (mod && k === 'k') {
+      if (mod && e.shiftKey && k === 'l') {
+        e.preventDefault();
+        if (vaultKey) {
+          lockVault();
+          toast('已立即锁定密码保险库');
+        }
+      } else if (mod && k === 'k') {
         e.preventDefault();
         setCmdkOpen((v) => !v);
       } else if (mod && k === 'n') {
@@ -360,7 +642,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [auth?.authenticated, activeNote, body, handleNewNote, persistNote, title]);
+  }, [auth?.authenticated, activeNote, body, handleNewNote, lockVault, persistNote, title, toast, vaultKey]);
 
   const attachmentMap = useMemo(() => {
     const map: Record<string, AttachmentMeta> = { ...localAtts };
@@ -394,6 +676,8 @@ export function App() {
     );
   }
 
+  const isLockedNoteBlocked = Boolean(activeNote?.is_locked && !vaultKey);
+
   const filterTitle =
     filter.type === 'all'
       ? '全部笔记'
@@ -401,14 +685,16 @@ export function App() {
         ? '置顶'
         : filter.type === 'trash'
           ? '回收站'
-          : filter.type === 'settings'
-            ? '设置与安全'
-            : filter.type === 'tag'
-              ? `#${filter.value}`
-              : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
+          : filter.type === 'vault'
+            ? '密码保险库'
+            : filter.type === 'settings'
+              ? '设置与安全'
+              : filter.type === 'tag'
+                ? `#${filter.value}`
+                : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
 
   return (
-    <div className={`app-shell${zen && filter.type !== 'settings' ? ' zen' : ''}`}>
+    <div className={`app-shell${zen && filter.type !== 'settings' && filter.type !== 'vault' ? ' zen' : ''}`}>
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark">M</span>
@@ -445,6 +731,21 @@ export function App() {
         >
           <Pin size={15} />
           置顶
+        </button>
+
+        <button
+          className={`nav-item${filter.type === 'vault' ? ' on' : ''}`}
+          onClick={() => {
+            setFilter({ type: 'vault' });
+            void api.vaultKeys().then(setVaultMeta).catch(() => {});
+          }}
+        >
+          <KeyRound size={15} style={{ color: 'var(--red)' }} />
+          密码保险库
+          <span className="count">
+            {vaultKey ? vaultItems.length : (vaultMeta?.item_count ?? 0)}
+            {vaultKey ? ' 🔓' : ' 🔒'}
+          </span>
         </button>
 
         <div className="sb-label">// 笔记本</div>
@@ -512,12 +813,34 @@ export function App() {
       </aside>
 
       <main className="workspace">
-        {filter.type === 'settings' ? (
+        {filter.type === 'vault' ? (
+          <VaultView
+            vaultMeta={vaultMeta}
+            vaultKey={vaultKey}
+            items={vaultItems}
+            idleLeftSec={vaultIdleLeftSec}
+            focusItemId={vaultFocusItemId}
+            onOpenUnlockModal={() => requestVaultUnlock()}
+            onLock={() => {
+              lockVault();
+              toast('保险库已锁定');
+            }}
+            onItemsChanged={(next) => {
+              setVaultItems(next);
+              setVaultMeta((prev) => (prev ? { ...prev, item_count: next.length } : prev));
+            }}
+            onCopySecret={copySecret}
+            onToast={toast}
+          />
+        ) : filter.type === 'settings' ? (
           <SettingsView
             totpEnabled={auth.totp_enabled}
             publicDomain={auth.public_domain}
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
-            onLoggedOut={() => setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev))}
+            onLoggedOut={() => {
+              lockVault();
+              setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
+            }}
             onNeedStepUp={(retry) => setStepUpRetry(() => retry)}
             onToast={toast}
           />
@@ -592,12 +915,14 @@ export function App() {
                       onClick={() => void openNote(n.id)}
                     >
                       <h4>
+                        {n.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
                         {n.pinned && <Pin size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
                         <span>{n.title || '无标题'}</span>
                       </h4>
                       <p>{n.excerpt || '空白笔记'}</p>
                       <div className="nl-meta">
                         <span>{fmtTime(n.updated_at)}</span>
+                        {n.is_locked && <span>E2EE</span>}
                         {n.tags[0] && <span>#{n.tags[0]}</span>}
                         {n.has_image && <span>IMG</span>}
                         {n.has_file && <span>FILE</span>}
@@ -639,6 +964,7 @@ export function App() {
                     </button>
                     <button
                       className={mode === 'edit' ? 'on' : ''}
+                      disabled={isLockedNoteBlocked}
                       onClick={() => {
                         setMode('edit');
                         setTimeout(() => cmRef.current?.focus(), 0);
@@ -650,11 +976,27 @@ export function App() {
                   <input ref={fileRef} type="file" multiple hidden onChange={(e) => void handleFileInputChange(e)} />
                   <button
                     className="icon-btn"
-                    disabled={!activeNote}
+                    disabled={!activeNote || isLockedNoteBlocked}
                     onClick={() => fileRef.current?.click()}
                     title="上传图片或文件"
                   >
                     <Paperclip size={16} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    disabled={!activeNote || isLockedNoteBlocked}
+                    onClick={handleInsertSecretButton}
+                    title="插入保险库加密引用"
+                  >
+                    <KeyRound size={16} />
+                  </button>
+                  <button
+                    className={`icon-btn${activeNote?.is_locked ? ' active' : ''}`}
+                    disabled={!activeNote}
+                    onClick={handleToggleLockButton}
+                    title={activeNote?.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}
+                  >
+                    {activeNote?.is_locked ? <Unlock size={16} /> : <Lock size={16} />}
                   </button>
                   <button
                     className={`icon-btn${activeNote?.pinned ? ' active' : ''}`}
@@ -666,15 +1008,15 @@ export function App() {
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote}
+                    disabled={!activeNote || activeNote.is_locked}
                     onClick={() => setHistoryOpen(true)}
-                    title="版本历史"
+                    title={activeNote?.is_locked ? '私密笔记不保留明文历史' : '版本历史'}
                   >
                     <Clock size={16} />
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote}
+                    disabled={!activeNote || isLockedNoteBlocked}
                     onClick={handleExportMd}
                     title="导出 Markdown"
                   >
@@ -691,7 +1033,7 @@ export function App() {
                   <button
                     className="btn-red"
                     style={{ height: 30, marginLeft: 4 }}
-                    disabled={!activeNote || !dirty}
+                    disabled={!activeNote || !dirty || isLockedNoteBlocked}
                     onClick={() => void persistNote(title, body)}
                   >
                     <Save size={13} />
@@ -719,7 +1061,7 @@ export function App() {
               <div
                 className={`ed-scroll${dragOver ? ' drag' : ''}`}
                 onDragOver={(e) => {
-                  if (activeNote && [...e.dataTransfer.items].some((i) => i.kind === 'file')) {
+                  if (activeNote && !isLockedNoteBlocked && [...e.dataTransfer.items].some((i) => i.kind === 'file')) {
                     e.preventDefault();
                     setDragOver(true);
                   }
@@ -730,7 +1072,7 @@ export function App() {
                 onDrop={(e) => {
                   e.preventDefault();
                   setDragOver(false);
-                  if (!activeNote) return;
+                  if (!activeNote || isLockedNoteBlocked) return;
                   const files = [...e.dataTransfer.files];
                   if (!files.length) return;
                   void handleUploadFiles(files).then((snippets) => {
@@ -746,53 +1088,93 @@ export function App() {
               >
                 {activeNote ? (
                   <div className="ed-inner">
-                    <input
-                      className="ed-title"
-                      value={title}
-                      placeholder="无标题"
-                      onChange={(e) => {
-                        setTitle(e.target.value);
-                        setDirty(true);
-                      }}
-                    />
-                    <div className="ed-meta">
-                      <span>创建 {fmtTime(activeNote.created_at)}</span>
-                      <span>更新 {fmtTime(activeNote.updated_at)}</span>
-                      <span>{body.replace(/\s/g, '').length} 字</span>
-                      <span>v{activeNote.version}</span>
-                    </div>
-                    {mode === 'edit' ? (
-                      <CodeMirrorEditor
-                        ref={cmRef}
-                        noteId={activeNote.id}
-                        value={body}
-                        onChange={(val) => {
-                          setBody(val);
-                          setDirty(true);
-                        }}
-                        onUploadFiles={handleUploadFiles}
-                      />
+                    {activeNote.is_locked && !isLockedNoteBlocked && (
+                      <div className="locked-note-banner">
+                        <Lock size={14} style={{ color: 'var(--red)' }} />
+                        <span>此笔记已启用客户端 E2EE 上锁，服务端不保留索引、标签与明文历史版本。</span>
+                      </div>
+                    )}
+
+                    {isLockedNoteBlocked ? (
+                      <div className="locked-note-gate">
+                        <Lock size={34} style={{ color: 'var(--red)' }} />
+                        <h3>此私密笔记已加密上锁</h3>
+                        <p style={{ fontSize: 13, color: 'var(--muted)', maxWidth: 420 }}>
+                          标题、正文及附件均使用你的 Vault Key 在客户端 AES-256-GCM 加密。解锁密码保险库后即可在本地解密阅读与编辑。
+                        </p>
+                        <button
+                          className="btn-red"
+                          style={{ marginTop: 8 }}
+                          onClick={() => requestVaultUnlock()}
+                        >
+                          <Shield size={14} /> 解锁保险库查看
+                        </button>
+                      </div>
+                    ) : lockedNoteDecryptErr ? (
+                      <div className="locked-note-gate">
+                        <Lock size={34} style={{ color: 'var(--red)' }} />
+                        <h3>私密笔记解密失败</h3>
+                        <p style={{ fontSize: 13, color: 'var(--muted)' }}>{lockedNoteDecryptErr}</p>
+                      </div>
                     ) : (
-                      <MarkdownPreview
-                        bodyMd={body}
-                        attachments={attachmentMap}
-                        highlightLine={highlightLine}
-                        onToggleTask={handleToggleTask}
-                        onTagClick={(tag) => {
-                          const f: FilterState = { type: 'tag', value: tag };
-                          setFilter(f);
-                          void loadSidebarAndList(f);
-                        }}
-                        onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
-                        onDoubleClickEdit={() => {
-                          setMode('edit');
-                          setTimeout(() => cmRef.current?.focus(), 0);
-                        }}
-                        onCopy={(txt) => {
-                          void navigator.clipboard?.writeText(txt).catch(() => {});
-                          toast('已复制代码');
-                        }}
-                      />
+                      <>
+                        <input
+                          className="ed-title"
+                          value={title}
+                          placeholder="无标题"
+                          onChange={(e) => {
+                            setTitle(e.target.value);
+                            setDirty(true);
+                          }}
+                        />
+                        <div className="ed-meta">
+                          <span>创建 {fmtTime(activeNote.created_at)}</span>
+                          <span>更新 {fmtTime(activeNote.updated_at)}</span>
+                          <span>{body.replace(/\s/g, '').length} 字</span>
+                          <span>v{activeNote.version}</span>
+                        </div>
+                        {mode === 'edit' ? (
+                          <CodeMirrorEditor
+                            ref={cmRef}
+                            noteId={activeNote.id}
+                            value={body}
+                            onChange={(val) => {
+                              setBody(val);
+                              setDirty(true);
+                            }}
+                            onUploadFiles={handleUploadFiles}
+                          />
+                        ) : (
+                          <MarkdownPreview
+                            bodyMd={body}
+                            attachments={attachmentMap}
+                            highlightLine={highlightLine}
+                            vaultKey={vaultKey}
+                            vaultItems={vaultItems}
+                            onToggleTask={handleToggleTask}
+                            onTagClick={(tag) => {
+                              const f: FilterState = { type: 'tag', value: tag };
+                              setFilter(f);
+                              void loadSidebarAndList(f);
+                            }}
+                            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+                            onDoubleClickEdit={() => {
+                              setMode('edit');
+                              setTimeout(() => cmRef.current?.focus(), 0);
+                            }}
+                            onCopy={(txt) => {
+                              void navigator.clipboard?.writeText(txt).catch(() => {});
+                              toast('已复制代码');
+                            }}
+                            onCopySecret={copySecret}
+                            onRequestVaultUnlock={() => requestVaultUnlock()}
+                            onOpenVaultItem={(itemId) => {
+                              setVaultFocusItemId(itemId);
+                              setFilter({ type: 'vault' });
+                            }}
+                          />
+                        )}
+                      </>
                     )}
                   </div>
                 ) : (
@@ -821,7 +1203,7 @@ export function App() {
         dark={dark}
         onClose={() => setCmdkOpen(false)}
         onSelectNote={(id, lineNo) => {
-          if (filter.type === 'trash' || filter.type === 'settings') {
+          if (filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault') {
             setFilter({ type: 'all' });
             void loadSidebarAndList({ type: 'all' });
           }
@@ -854,6 +1236,69 @@ export function App() {
           toast(`已恢复至新版本 v${restored.version}`);
         }}
       />
+
+      <VaultUnlockModal
+        open={vaultModalOpen}
+        vaultMeta={vaultMeta}
+        onClose={() => {
+          pendingVaultActionRef.current = null;
+          setVaultModalOpen(false);
+        }}
+        onUnlocked={(vk, decItems, nextMeta) => {
+          setVaultKey(vk);
+          setVaultItems(decItems);
+          setVaultMeta(nextMeta);
+          setVaultModalOpen(false);
+          const fn = pendingVaultActionRef.current;
+          pendingVaultActionRef.current = null;
+          toast('密码保险库已解锁');
+          if (fn) fn(vk, decItems);
+        }}
+        onToast={toast}
+      />
+
+      {secretPickOpen && (
+        <div className="modal-bg" onClick={() => setSecretPickOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="k-label">// INSERT SECRET REFERENCE</div>
+              <button className="icon-btn" onClick={() => setSecretPickOpen(false)}><X size={16} /></button>
+            </div>
+            <h3 style={{ marginTop: 6 }}>插入保险库条目引用</h3>
+            <p className="modal-sub">笔记正文中只保存 <code>secret:&lt;id&gt;</code>，永不暴露明文密码。</p>
+            <div style={{ marginTop: 14, display: 'grid', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
+              {vaultItems.length === 0 ? (
+                <div className="nl-empty">保险库还没有条目，请先在「密码保险库」创建</div>
+              ) : (
+                vaultItems.map((v) => (
+                  <div
+                    key={v.id}
+                    className="pick-item"
+                    onClick={() => {
+                      const snippet = `\`\`\`secret:${v.id}\n\`\`\``;
+                      if (mode === 'edit' && cmRef.current) {
+                        cmRef.current.insertAtCursor(snippet);
+                      } else {
+                        setBody((prev) => `${prev.trimEnd()}\n\n${snippet}\n`.replace(/^\n+/, ''));
+                        setDirty(true);
+                      }
+                      setSecretPickOpen(false);
+                      toast(`已插入引用：${v.payload.title}`);
+                    }}
+                  >
+                    <KeyRound size={15} style={{ color: 'var(--red)' }} />
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontWeight: 650, fontSize: 13.5 }}>{v.payload.title}</div>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>{v.payload.sub || v.payload.type}</div>
+                    </div>
+                    <span className="mono" style={{ fontSize: 10, color: 'var(--faint)' }}>{v.payload.type.toUpperCase()}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <StepUpModal
         open={stepUpRetry !== null}

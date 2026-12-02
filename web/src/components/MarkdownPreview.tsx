@@ -1,17 +1,24 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
-import { Check, Copy, Download, File as FileIcon } from 'lucide-react';
-import { AttachmentMeta } from '../api/client';
+import { Check, Copy, Download, File as FileIcon, KeyRound, Lock, Shield } from 'lucide-react';
+import { api, AttachmentMeta, DecryptedVaultItem } from '../api/client';
+import { decryptBinary } from '../crypto/vaultCrypto';
+import { TotpLiveRow } from './TotpLiveRow';
 
 interface Props {
   bodyMd: string;
   attachments: Record<string, AttachmentMeta>;
   highlightLine: number | null;
+  vaultKey?: CryptoKey | null;
+  vaultItems?: DecryptedVaultItem[];
   onToggleTask: (lineIdx: number) => void;
   onTagClick: (tag: string) => void;
   onOpenLightbox: (url: string, alt: string) => void;
   onDoubleClickEdit: () => void;
   onCopy: (text: string) => void;
+  onCopySecret?: (value: string, label: string) => void;
+  onRequestVaultUnlock?: () => void;
+  onOpenVaultItem?: (itemId: string) => void;
 }
 
 function escapeHtml(s: string): string {
@@ -44,10 +51,231 @@ function sanitizeInline(raw: string): string {
   });
 }
 
+function E2eeAttachmentView({
+  sha,
+  meta,
+  alt,
+  vaultKey,
+  onOpenLightbox,
+  onRequestVaultUnlock,
+}: {
+  sha: string;
+  meta: AttachmentMeta;
+  alt?: string;
+  vaultKey?: CryptoKey | null;
+  onOpenLightbox: (url: string, alt: string) => void;
+  onRequestVaultUnlock?: () => void;
+}) {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!vaultKey || !meta.e2ee || !meta.is_image || !meta.enc_nonce) {
+      setBlobUrl(null);
+      return;
+    }
+    let alive = true;
+    let createdUrl: string | null = null;
+    setBusy(true);
+    setErr(null);
+
+    api
+      .fetchAttachmentBytes(sha)
+      .then((buf) => decryptBinary(vaultKey, buf, meta.enc_nonce!))
+      .then((plain) => {
+        if (!alive) return;
+        const copy = new Uint8Array(plain.byteLength);
+        copy.set(plain);
+        createdUrl = URL.createObjectURL(new Blob([copy.buffer], { type: meta.mime }));
+        setBlobUrl(createdUrl);
+      })
+      .catch((e) => {
+        if (alive) setErr(e instanceof Error ? e.message : '附件解密失败');
+      })
+      .finally(() => {
+        if (alive) setBusy(false);
+      });
+
+    return () => {
+      alive = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [sha, meta.e2ee, meta.is_image, meta.enc_nonce, meta.mime, vaultKey]);
+
+  const handleDownloadDecrypted = async () => {
+    if (!vaultKey) {
+      onRequestVaultUnlock?.();
+      return;
+    }
+    if (!meta.enc_nonce) return;
+    setBusy(true);
+    try {
+      const buf = await api.fetchAttachmentBytes(sha);
+      const plain = await decryptBinary(vaultKey, buf, meta.enc_nonce);
+      const copy = new Uint8Array(plain.byteLength);
+      copy.set(plain);
+      const url = URL.createObjectURL(new Blob([copy.buffer], { type: meta.mime }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = meta.orig_name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '附件解密下载失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!vaultKey) {
+    return (
+      <div className="file-card e2ee-locked">
+        <span className="f-ico"><Lock size={16} /></span>
+        <div className="f-meta">
+          <div className="f-name">{meta.orig_name}</div>
+          <div className="f-sub">E2EE 加密附件 · 解锁保险库后可解密{meta.is_image ? '预览' : '下载'}</div>
+        </div>
+        <button type="button" className="btn-ghost" onClick={onRequestVaultUnlock}>
+          解锁查看
+        </button>
+      </div>
+    );
+  }
+
+  if (meta.is_image) {
+    if (err) {
+      return <div className="file-card"><div className="f-meta"><div className="f-name">{meta.orig_name}</div><div className="f-sub">{err}</div></div></div>;
+    }
+    if (!blobUrl) {
+      return <div className="file-card"><div className="f-meta"><div className="f-name">{meta.orig_name}</div><div className="f-sub">{busy ? '客户端解密图片中…' : '准备解密…'}</div></div></div>;
+    }
+    return (
+      <figure>
+        <img
+          src={blobUrl}
+          alt={alt || meta.orig_name}
+          onClick={() => onOpenLightbox(blobUrl, alt || meta.orig_name)}
+        />
+        <figcaption>
+          <span>{alt || meta.orig_name} · E2EE</span>
+          <span>{formatBytes(meta.size)}</span>
+        </figcaption>
+      </figure>
+    );
+  }
+
+  return (
+    <div className="file-card">
+      <span className="f-ico"><FileIcon size={17} /></span>
+      <div className="f-meta">
+        <div className="f-name">{meta.orig_name}</div>
+        <div className="f-sub">{meta.mime} · {formatBytes(meta.size)} · E2EE</div>
+      </div>
+      <button type="button" className="f-dl" disabled={busy} onClick={() => void handleDownloadDecrypted()}>
+        <Download size={13} />
+        {busy ? '解密中…' : '解密下载'}
+      </button>
+    </div>
+  );
+}
+
+function SecretRefCard({
+  itemId,
+  lineNo,
+  vaultKey,
+  vaultItems,
+  onRequestVaultUnlock,
+  onOpenVaultItem,
+  onCopySecret,
+}: {
+  itemId: string;
+  lineNo: number;
+  vaultKey?: CryptoKey | null;
+  vaultItems?: DecryptedVaultItem[];
+  onRequestVaultUnlock?: () => void;
+  onOpenVaultItem?: (id: string) => void;
+  onCopySecret?: (value: string, label: string) => void;
+}) {
+  if (!vaultKey) {
+    return (
+      <div className="secret-card locked" data-line={lineNo}>
+        <span className="sc-ico"><Lock size={16} /></span>
+        <div className="sc-main">
+          <div className="sc-title">已加密引用 · secret:{itemId.slice(0, 8)}</div>
+          <div className="sc-sub">正文仅保存条目 ID，解锁保险库后在本地解密字段</div>
+        </div>
+        <button type="button" className="btn-red" style={{ height: 30 }} onClick={onRequestVaultUnlock}>
+          <Shield size={13} /> 解锁保险库
+        </button>
+      </div>
+    );
+  }
+
+  const item = vaultItems?.find((v) => v.id === itemId);
+  if (!item) {
+    return (
+      <div className="secret-card locked" data-line={lineNo}>
+        <span className="sc-ico"><KeyRound size={16} /></span>
+        <div className="sc-main">
+          <div className="sc-title">未找到引用条目 ({itemId})</div>
+          <div className="sc-sub">该条目可能已移入保险库回收站或被删除</div>
+        </div>
+      </div>
+    );
+  }
+
+  const secretField = item.payload.fields.find((f) => f.secret && f.v) || item.payload.fields[0];
+  const accountField = item.payload.fields.find((f) => !f.secret && f.v);
+
+  return (
+    <div className="secret-card" data-line={lineNo}>
+      <span className="sc-ico"><KeyRound size={16} /></span>
+      <div className="sc-main">
+        <div className="sc-title">
+          {item.payload.title}
+          <span className="sc-badge mono">{item.payload.type.toUpperCase()}</span>
+        </div>
+        <div className="sc-sub">
+          {accountField ? `${accountField.k}: ${accountField.v}` : (item.payload.sub || 'SECRET REFERENCE')}
+        </div>
+      </div>
+      <div className="sc-acts">
+        {item.payload.totp_secret && (
+          <TotpLiveRow
+            secret={item.payload.totp_secret}
+            compact
+            onCopy={(code) => onCopySecret?.(code, `${item.payload.title} TOTP`)}
+          />
+        )}
+        {secretField && (
+          <button
+            type="button"
+            className="sc-btn"
+            onClick={() => onCopySecret?.(secretField.v, `${item.payload.title} · ${secretField.k}`)}
+          >
+            <Copy size={12} /> 复制{secretField.k}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn-ghost"
+          onClick={() => onOpenVaultItem?.(item.id)}
+        >
+          打开保险库
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function renderInlineParagraphWithFiles(
   line: string,
   attachments: Record<string, AttachmentMeta>,
   keyPrefix: string,
+  vaultKey: CryptoKey | null | undefined,
+  onOpenLightbox: (url: string, alt: string) => void,
+  onRequestVaultUnlock?: () => void,
 ) {
   const attLinkRe = /\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)/g;
   const matches = [...line.matchAll(attLinkRe)];
@@ -55,10 +283,21 @@ function renderInlineParagraphWithFiles(
     return <span dangerouslySetInnerHTML={{ __html: sanitizeInline(line) }} />;
   }
 
-  // 如果整行主要是文件下载链接，直接渲染为精致文件下载卡片
   if (matches.length === 1 && line.trim() === matches[0][0]) {
     const [, label, sha] = matches[0];
     const meta = attachments[sha];
+    if (meta?.e2ee) {
+      return (
+        <E2eeAttachmentView
+          key={keyPrefix}
+          sha={sha}
+          meta={meta}
+          vaultKey={vaultKey}
+          onOpenLightbox={onOpenLightbox}
+          onRequestVaultUnlock={onRequestVaultUnlock}
+        />
+      );
+    }
     const name = meta?.orig_name || label;
     return (
       <div className="file-card" key={keyPrefix}>
@@ -84,11 +323,16 @@ export function MarkdownPreview({
   bodyMd,
   attachments,
   highlightLine,
+  vaultKey,
+  vaultItems,
   onToggleTask,
   onTagClick,
   onOpenLightbox,
   onDoubleClickEdit,
   onCopy,
+  onCopySecret,
+  onRequestVaultUnlock,
+  onOpenVaultItem,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -121,7 +365,7 @@ export function MarkdownPreview({
       continue;
     }
 
-    // Fenced code block
+    // Fenced code block or secret:<item-id> encrypted reference
     const fence = line.match(/^```\s*(\S*)/);
     if (fence) {
       const lang = fence[1];
@@ -133,18 +377,34 @@ export function MarkdownPreview({
         i++;
       }
       i++;
-      const code = buf.join('\n');
-      nodes.push(
-        <pre key={`pre-${startLine}`} data-line={startLine}>
-          <span className="pre-head">
-            {lang && <span>{lang}</span>}
-            <button type="button" onClick={() => onCopy(code)} title="复制代码">
-              <Copy size={12} />
-            </button>
-          </span>
-          <code>{code}</code>
-        </pre>,
-      );
+      if (lang.startsWith('secret:')) {
+        const itemId = lang.slice('secret:'.length).trim();
+        nodes.push(
+          <SecretRefCard
+            key={`sec-${startLine}`}
+            itemId={itemId}
+            lineNo={startLine}
+            vaultKey={vaultKey}
+            vaultItems={vaultItems}
+            onRequestVaultUnlock={onRequestVaultUnlock}
+            onOpenVaultItem={onOpenVaultItem}
+            onCopySecret={onCopySecret}
+          />,
+        );
+      } else {
+        const code = buf.join('\n');
+        nodes.push(
+          <pre key={`pre-${startLine}`} data-line={startLine}>
+            <span className="pre-head">
+              {lang && <span>{lang}</span>}
+              <button type="button" onClick={() => onCopy(code)} title="复制代码">
+                <Copy size={12} />
+              </button>
+            </span>
+            <code>{code}</code>
+          </pre>,
+        );
+      }
       continue;
     }
 
@@ -178,8 +438,20 @@ export function MarkdownPreview({
       if (src.startsWith('attachment://')) {
         const sha = src.slice('attachment://'.length);
         const meta = attachments[sha];
-        // 严格策略：只有确定为安全白名单位图 (is_image === true) 才内联预览；其余一律强制文件下载卡片
-        if (meta && !meta.is_image) {
+        if (meta?.e2ee) {
+          nodes.push(
+            <div key={`e2ee-${lineNo}`} data-line={lineNo}>
+              <E2eeAttachmentView
+                sha={sha}
+                meta={meta}
+                alt={alt}
+                vaultKey={vaultKey}
+                onOpenLightbox={onOpenLightbox}
+                onRequestVaultUnlock={onRequestVaultUnlock}
+              />
+            </div>,
+          );
+        } else if (meta && !meta.is_image) {
           nodes.push(
             <div className="file-card" key={`fc-${lineNo}`} data-line={lineNo}>
               <span className="f-ico"><FileIcon size={17} /></span>
@@ -341,7 +613,7 @@ export function MarkdownPreview({
     if (pLines.length === 1 && /^\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)\s*$/.test(pLines[0].trim())) {
       nodes.push(
         <div key={`p-${start}`} data-line={start}>
-          {renderInlineParagraphWithFiles(pLines[0], attachments, `fc-${start}`)}
+          {renderInlineParagraphWithFiles(pLines[0], attachments, `fc-${start}`, vaultKey, onOpenLightbox, onRequestVaultUnlock)}
         </div>,
       );
     } else {
@@ -349,7 +621,7 @@ export function MarkdownPreview({
         <p key={`p-${start}`} data-line={start}>
           {pLines.map((pl, idx) => (
             <span key={idx}>
-              {renderInlineParagraphWithFiles(pl, attachments, `p-${start}-${idx}`)}
+              {renderInlineParagraphWithFiles(pl, attachments, `p-${start}-${idx}`, vaultKey, onOpenLightbox, onRequestVaultUnlock)}
               {idx < pLines.length - 1 && <br />}
             </span>
           ))}
@@ -370,7 +642,7 @@ export function MarkdownPreview({
         }
       }}
       onDoubleClick={(e) => {
-        if (!(e.target as HTMLElement).closest('a, button, .task, .tag, .file-card, img')) {
+        if (!(e.target as HTMLElement).closest('a, button, .task, .tag, .file-card, .secret-card, img')) {
           onDoubleClickEdit();
         }
       }}

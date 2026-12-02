@@ -31,10 +31,10 @@ use motely_core::model::{CoreError, CreateNoteInput};
 use crate::middleware::{build_session_cookie, extract_session_cookie, AuthedSession};
 use crate::routes::{ApiError, AppState};
 
-const STEP_UP_WINDOW_SECS: i64 = 300;
+pub(crate) const STEP_UP_WINDOW_SECS: i64 = 300;
 const SESSION_TTL_DAYS: i64 = 30;
 
-fn client_ip(headers: &HeaderMap) -> String {
+pub(crate) fn client_ip(headers: &HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -67,7 +67,7 @@ fn infer_device_name(headers: &HeaderMap, explicit: Option<String>) -> String {
     }
 }
 
-fn step_up_required() -> Response {
+pub(crate) fn step_up_required() -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(json!({

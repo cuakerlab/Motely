@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::DefaultBodyLimit;
 use axum::middleware as axum_mw;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -15,7 +15,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, AppState};
+use crate::routes::{self, auth, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -78,6 +78,8 @@ pub fn build_router(
                 .patch(routes::update_note)
                 .delete(routes::delete_note),
         )
+        .route("/api/notes/:id/lock", post(vault::lock_note))
+        .route("/api/notes/:id/unlock", post(vault::unlock_note))
         .route("/api/notes/:id/restore", post(routes::restore_note))
         .route("/api/notes/:id/purge", delete(routes::purge_note))
         .route("/api/notes/:id/revisions", get(routes::list_revisions))
@@ -85,11 +87,25 @@ pub fn build_router(
             "/api/notes/:id/revisions/:rev_id/restore",
             post(routes::restore_revision),
         )
+        .route("/api/vault/keys", get(vault::get_vault_keys).put(vault::update_vault_keys))
+        .route("/api/vault/init", post(vault::init_vault))
+        .route(
+            "/api/vault/items",
+            get(vault::list_vault_items).post(vault::create_vault_item),
+        )
+        .route(
+            "/api/vault/items/:id",
+            put(vault::update_vault_item).delete(vault::delete_vault_item),
+        )
+        .route("/api/vault/items/:id/restore", post(vault::restore_vault_item))
+        .route("/api/vault/items/:id/purge", delete(vault::purge_vault_item))
+        .route("/api/vault/items/:id/revisions", get(vault::list_vault_revisions))
         .route("/api/search", get(routes::search_notes))
         .route(
             "/api/attachments",
             post(routes::upload_attachment).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+        .route("/api/attachments/:sha256/meta", get(vault::get_attachment_meta))
         .route("/a/:sha256", get(routes::get_attachment))
         .layer(axum_mw::from_fn_with_state(state.clone(), require_auth))
         .with_state(state);

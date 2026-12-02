@@ -106,8 +106,73 @@ pub struct UpdateNoteInput {
     pub notebook_id: Option<String>,
     pub title: Option<String>,
     pub body_md: Option<String>,
+    pub enc_nonce: Option<String>,
     pub pinned: Option<bool>,
     pub base_version: i64,
+}
+
+/// 单篇笔记 E2EE 上锁入参
+#[derive(Debug, Clone, Deserialize)]
+pub struct LockNoteInput {
+    pub title_placeholder: Option<String>,
+    pub ciphertext: String,
+    pub enc_nonce: String,
+    pub base_version: i64,
+}
+
+/// 单篇笔记解除上锁入参
+#[derive(Debug, Clone, Deserialize)]
+pub struct UnlockNoteInput {
+    pub title: String,
+    pub body_md: String,
+    pub base_version: i64,
+}
+
+/// 保险库密钥封装条目（服务端只存 KEK 包裹后的密文）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultWrappedKey {
+    pub id: String,
+    pub method: String,
+    pub credential_id: Option<String>,
+    pub kdf_params: Option<String>,
+    pub salt_hex: Option<String>,
+    pub wrapped_key_hex: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct VaultInitInput {
+    pub keys: Vec<VaultWrappedKey>,
+}
+
+/// 保险库密文条目（服务端零知识，仅保存密文与版本）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultItemRecord {
+    pub id: String,
+    pub ciphertext_hex: String,
+    pub nonce_hex: String,
+    pub version: i64,
+    pub sync_seq: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertVaultItemInput {
+    pub id: Option<String>,
+    pub ciphertext_hex: String,
+    pub nonce_hex: String,
+    pub base_version: Option<i64>,
+}
+
+/// 保险库条目密文历史版本（每条保留最近 5 次）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultRevisionRecord {
+    pub id: String,
+    pub item_id: String,
+    pub ciphertext_hex: String,
+    pub nonce_hex: String,
+    pub version: i64,
+    pub created_at: i64,
 }
 
 /// 附件元数据
