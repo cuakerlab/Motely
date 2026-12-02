@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
 import { api, DecryptedVaultItem, VaultKeysResponse } from '../api/client';
 import {
@@ -7,6 +7,9 @@ import {
   decryptVaultRecord,
   unwrapVaultKey,
 } from '../crypto/vaultCrypto';
+import { isDesktopApp, keychainGet, keychainSet } from '../desktop/bridge';
+
+const KEYCHAIN_ACCOUNT = 'vault-master';
 
 interface Props {
   open: boolean;
@@ -30,6 +33,17 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const desktop = isDesktopApp();
+  const [saveKeychain, setSaveKeychain] = useState(false);
+  const [hasKeychainSecret, setHasKeychainSecret] = useState(false);
+
+  useEffect(() => {
+    if (!open || !desktop || !vaultMeta?.initialized) {
+      setHasKeychainSecret(false);
+      return;
+    }
+    void keychainGet(KEYCHAIN_ACCOUNT).then((v) => setHasKeychainSecret(Boolean(v)));
+  }, [open, desktop, vaultMeta?.initialized]);
 
   if (!open) return null;
 
@@ -44,6 +58,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     setRecoveryKeyShown(null);
     setPendingState(null);
     setSavedConfirmed(false);
+    setSaveKeychain(false);
     onClose();
   };
 
@@ -73,11 +88,14 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     }
   };
 
-  const handleUnlock = async () => {
+  const handleUnlock = async (explicitPass?: string) => {
     if (!vaultMeta) return;
     setErr(null);
-    const method = useRecovery ? 'recovery' : 'passphrase';
-    const secret = (useRecovery ? recoveryInput : masterPass).trim();
+    const useExplicit = explicitPass !== undefined;
+    const method = !useExplicit && useRecovery ? 'recovery' : 'passphrase';
+    const secret = useExplicit
+      ? explicitPass.trim()
+      : (useRecovery ? recoveryInput : masterPass).trim();
     if (!secret) {
       setErr(useRecovery ? '请输入恢复密钥' : '请输入保险库主密语');
       return;
@@ -90,6 +108,13 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     setBusy(true);
     try {
       const vk = await unwrapVaultKey(secret, wrapped);
+      if (desktop && !useRecovery && saveKeychain && !useExplicit) {
+        try {
+          await keychainSet(KEYCHAIN_ACCOUNT, secret);
+        } catch {
+          /* ignore keychain write failure */
+        }
+      }
       const records = await api.vaultItems(false);
       const decrypted: DecryptedVaultItem[] = [];
       for (const rec of records) {
@@ -120,6 +145,17 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleKeychainUnlock = async () => {
+    setErr(null);
+    const saved = await keychainGet(KEYCHAIN_ACCOUNT);
+    if (!saved) {
+      setErr('系统钥匙串中未找到已保存的保险库主密语');
+      setHasKeychainSecret(false);
+      return;
+    }
+    await handleUnlock(saved);
   };
 
   return (
@@ -255,6 +291,28 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
               </label>
             )}
             {err && <div className="auth-err" style={{ marginTop: 10 }}>{err}</div>}
+            {desktop && !useRecovery && (
+              <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <label className="chk-row">
+                  <input
+                    type="checkbox"
+                    checked={saveKeychain}
+                    onChange={(e) => setSaveKeychain(e.target.checked)}
+                  />
+                  <span>保存主密语到系统钥匙串</span>
+                </label>
+                {hasKeychainSecret && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={busy}
+                    onClick={() => void handleKeychainUnlock()}
+                  >
+                    <ShieldCheck size={13} /> 钥匙串快速解锁
+                  </button>
+                )}
+              </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
               <button
                 type="button"

@@ -38,8 +38,10 @@ Motely/
 │   ├── motely-core/           # SQLCipher 存储、AES-GCM 附件分块加密、CJK FTS5 检索、笔记 CRUD
 │   ├── motely-auth/           # 初始化令牌、Argon2id 口令、TOTP、会话、限速、配对、恢复码、审计
 │   ├── motely-server/         # Axum HTTP 服务、认证中间件与静态前端托管
-│   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / auth reset）
-├── web/                       # React 19 + Vite + CodeMirror 6 前端工程
+│   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / backup / auth reset）
+├── apps/
+│   └── desktop/src-tauri/     # Tauri 2 桌面客户端（系统钥匙串、⌥Space 全局速记）
+├── web/                       # React 19 + Vite + CodeMirror 6 前端（含离线缓存与待发队列）
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）
 └── design/                    # 视觉参考与设计素材
 ```
@@ -142,6 +144,9 @@ cargo build --bin motely
 
 # 前端类型检查与打包
 cd web && npm run build
+
+# Tauri 2 桌面端校验与单元测试
+cd apps/desktop/src-tauri && cargo test
 ```
 
 ---
@@ -153,4 +158,5 @@ cd web && npm run build
 - **M2 身份 ✅**：`SETUP TOKEN` 初始化、Argon2id 访问口令 + 限速、TOTP、设备配对、一次性恢复码、Append-only 速记、审计日志
 - **M3 保险库与私密笔记 ✅**：零知识密码保险库（PBKDF2 + AES-256-GCM + AAD + 5 次密文历史 + 回收站）、`secret:` 安全引用、单篇私密笔记及附件客户端上锁（WebAuthn Passkey 实时签名待 HTTPS 部署环境验证）
 - **M4 打磨 ✅**：一致性热备（`VACUUM INTO` + `age` / Argon2id+AES-GCM 备份封装）、Obsidian 兼容 ZIP 在线/离线导出、存储自检面板、PWA 离线外壳与移动端响应式布局（注：系统 `age` CLI 加密分支依赖宿主机安装 `age`）
-- **M5 / M6**：Tauri 桌面客户端与多端增量同步
+- **M5 桌面端 ✅**：Tauri 2 轻客户端（系统钥匙串保存/快速解锁主密语、`⌥Space` 全局速记、断网只读缓存 + 离线待发队列；未做 macOS `.dmg` 公证打包）
+- **M6 同步与移动**：基于 `sync_seq` 的增量双向同步 + Tauri 移动端

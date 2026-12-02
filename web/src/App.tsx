@@ -14,10 +14,12 @@ import {
   RotateCcw,
   Save,
   Search,
+  Send,
   Shield,
   Sun,
   Trash2,
   Unlock,
+  WifiOff,
   X,
 } from 'lucide-react';
 import {
@@ -38,11 +40,24 @@ import {
   encryptBinary,
   encryptNotePayload,
 } from './crypto/vaultCrypto';
+import {
+  cachePlainNote,
+  clearAllOfflineCache,
+  enqueueOutbox,
+  listOutbox,
+  loadCachedNote,
+  loadNotebooksCache,
+  loadNotesListCache,
+  removeOutboxItem,
+  saveNotebooksCache,
+  saveNotesListCache,
+} from './offline/offlineCache';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
 import { HistoryModal } from './components/HistoryModal';
 import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
+import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
 import { StepUpModal } from './components/StepUpModal';
@@ -123,11 +138,16 @@ export function App() {
   const [secretPickOpen, setSecretPickOpen] = useState(false);
   const [lockedNoteDecryptErr, setLockedNoteDecryptErr] = useState<string | null>(null);
 
+  // M5: 快速速记弹窗 & 离线待发队列
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [outboxCount, setOutboxCount] = useState(0);
+
   const cmRef = useRef<CodeMirrorHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const clipboardTimerRef = useRef<number | null>(null);
   const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
+  const isFlushingRef = useRef(false);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -196,6 +216,12 @@ export function App() {
     localStorage.setItem('motely-theme', dark ? 'dark' : 'light');
   }, [dark]);
 
+  const refreshOutboxCount = useCallback(async () => {
+    const items = await listOutbox();
+    setOutboxCount(items.length);
+    return items.length;
+  }, []);
+
   const checkAuth = useCallback(async () => {
     try {
       const st = await api.authStatus();
@@ -204,6 +230,21 @@ export function App() {
       return st;
     } catch {
       setOnline(false);
+      const [cachedNotes, cachedNbs] = await Promise.all([
+        loadNotesListCache(),
+        loadNotebooksCache(),
+      ]);
+      if (cachedNotes.length > 0 || cachedNbs.length > 0) {
+        const offlineAuth: AuthStatus = {
+          initialized: true,
+          authenticated: true,
+          totp_enabled: false,
+          device_id: null,
+          public_domain: null,
+        };
+        setAuth((prev) => prev || offlineAuth);
+        return offlineAuth;
+      }
       return null;
     }
   }, []);
@@ -211,6 +252,7 @@ export function App() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       lockVault();
+      void clearAllOfflineCache();
       setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
     });
     return () => setUnauthorizedHandler(null);
@@ -222,6 +264,7 @@ export function App() {
       setOnline(h.ok);
       setNotebooks(nbs);
       setTags(tagList);
+      void saveNotebooksCache(nbs);
 
       if (f.type === 'trash') {
         setTrashList(await api.trash());
@@ -236,13 +279,91 @@ export function App() {
                 : undefined,
         );
         setNotes(list);
+        if (f.type === 'all') {
+          void saveNotesListCache(list);
+        }
         return list;
       }
     } catch {
       setOnline(false);
+      const [cachedNbs, cachedList] = await Promise.all([
+        loadNotebooksCache(),
+        loadNotesListCache(),
+      ]);
+      setNotebooks(cachedNbs);
+      if (f.type !== 'trash' && f.type !== 'settings' && f.type !== 'vault') {
+        const filtered = cachedList.filter((n) => {
+          if (f.type === 'nb') return n.notebook_id === f.value;
+          if (f.type === 'pinned') return n.pinned;
+          if (f.type === 'tag') return n.tags.includes(f.value);
+          return true;
+        });
+        setNotes(filtered);
+        return filtered;
+      }
     }
     return [];
   }, [filter]);
+
+  const flushOutbox = useCallback(async () => {
+    if (isFlushingRef.current) return;
+    isFlushingRef.current = true;
+    try {
+      const pending = await listOutbox();
+      if (!pending.length) {
+        setOutboxCount(0);
+        return;
+      }
+      let synced = 0;
+      for (const item of pending) {
+        try {
+          const titleText =
+            item.title ||
+            `速记 ${new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+          await api.createNote('inbox', titleText, item.body_md);
+          await removeOutboxItem(item.id);
+          synced++;
+        } catch {
+          setOnline(false);
+          break;
+        }
+      }
+      const rem = await refreshOutboxCount();
+      if (synced > 0) {
+        setOnline(true);
+        await loadSidebarAndList(filter);
+        toast(`已同步 ${synced} 条离线速记${rem > 0 ? `（剩余 ${rem} 条）` : ''}`);
+      }
+    } finally {
+      isFlushingRef.current = false;
+    }
+  }, [filter, loadSidebarAndList, refreshOutboxCount, toast]);
+
+  const handleQuickCaptureSubmit = useCallback(
+    async (qcTitle: string, qcBody: string) => {
+      const now = Date.now();
+      const titleText =
+        qcTitle ||
+        `速记 ${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      try {
+        await api.createNote('inbox', titleText, qcBody);
+        setOnline(true);
+        await loadSidebarAndList(filter);
+        toast('速记已写入收件箱');
+      } catch {
+        setOnline(false);
+        await enqueueOutbox({
+          id: crypto.randomUUID(),
+          title: titleText,
+          body_md: qcBody,
+          created_at: now,
+        });
+        await refreshOutboxCount();
+        toast('离线模式：速记已存入待发队列');
+      }
+    },
+    [filter, loadSidebarAndList, refreshOutboxCount, toast],
+  );
 
   const hydrateE2eeAttachmentMetas = useCallback(async (md: string) => {
     const shas = extractAttachmentShas(md);
@@ -263,7 +384,7 @@ export function App() {
   }, []);
 
   const applyOpenedNote = useCallback(
-    async (n: Note, vk: CryptoKey | null, lineNo: number | null) => {
+    async (n: Note, vk: CryptoKey | null, lineNo: number | null, offlineReadOnly = false) => {
       setActiveNote(n);
       setDirty(false);
       setConflictVer(null);
@@ -274,7 +395,7 @@ export function App() {
       if (!n.is_locked) {
         setTitle(n.title);
         setBody(n.body_md);
-        setSaveState(`SAVED · v${n.version}`);
+        setSaveState(offlineReadOnly ? 'OFFLINE · READ ONLY' : `SAVED · v${n.version}`);
         return;
       }
 
@@ -313,10 +434,24 @@ export function App() {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      const n = await api.getNote(id);
-      await applyOpenedNote(n, vaultKey, lineNo);
+      try {
+        const n = await api.getNote(id);
+        setOnline(true);
+        if (!n.is_locked) {
+          void cachePlainNote(n);
+        }
+        await applyOpenedNote(n, vaultKey, lineNo, false);
+      } catch {
+        setOnline(false);
+        const cached = await loadCachedNote(id);
+        if (cached) {
+          await applyOpenedNote(cached, null, lineNo, true);
+        } else {
+          toast('离线模式：该笔记尚未缓存或已上锁');
+        }
+      }
     },
-    [applyOpenedNote, vaultKey],
+    [applyOpenedNote, toast, vaultKey],
   );
 
   // 解锁保险库后，如果当前停留在一篇已上锁笔记上且正处于锁定预览态，则自动解密打开
@@ -328,6 +463,7 @@ export function App() {
 
   const bootstrapWorkspace = useCallback(async () => {
     const st = await checkAuth();
+    await refreshOutboxCount();
     if (st?.initialized && st.authenticated) {
       const [list, vm] = await Promise.all([
         loadSidebarAndList({ type: 'all' }),
@@ -335,8 +471,9 @@ export function App() {
       ]);
       if (vm) setVaultMeta(vm);
       if (list[0]) void openNote(list[0].id);
+      void flushOutbox();
     }
-  }, [checkAuth, loadSidebarAndList, openNote]);
+  }, [checkAuth, flushOutbox, loadSidebarAndList, openNote, refreshOutboxCount]);
 
   useEffect(() => {
     void bootstrapWorkspace();
@@ -614,10 +751,24 @@ export function App() {
 
   useEffect(() => {
     if (!auth?.authenticated) return;
+    const onQuickCapture = () => setQuickCaptureOpen(true);
+    const onOnline = () => {
+      setOnline(true);
+      void flushOutbox();
+    };
+    const onOffline = () => setOnline(false);
+
+    window.addEventListener('motely:quick-capture', onQuickCapture);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
-      if (mod && e.shiftKey && k === 'l') {
+      if (e.altKey && (e.code === 'Space' || (e.shiftKey && k === 'n'))) {
+        e.preventDefault();
+        setQuickCaptureOpen(true);
+      } else if (mod && e.shiftKey && k === 'l') {
         e.preventDefault();
         if (vaultKey) {
           lockVault();
@@ -637,12 +788,33 @@ export function App() {
         setZen((z) => !z);
       } else if (mod && k === 's') {
         e.preventDefault();
-        if (activeNote) void persistNote(title, body);
+        if (activeNote && online) void persistNote(title, body);
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [auth?.authenticated, activeNote, body, handleNewNote, lockVault, persistNote, title, toast, vaultKey]);
+
+    const reconnectTimer = window.setInterval(() => {
+      if (!online || outboxCount > 0) {
+        void api
+          .health()
+          .then((h) => {
+            if (h.ok) {
+              setOnline(true);
+              void flushOutbox();
+            }
+          })
+          .catch(() => setOnline(false));
+      }
+    }, 10_000);
+
+    return () => {
+      window.removeEventListener('motely:quick-capture', onQuickCapture);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('keydown', onKey);
+      window.clearInterval(reconnectTimer);
+    };
+  }, [auth?.authenticated, activeNote, body, flushOutbox, handleNewNote, lockVault, online, outboxCount, persistNote, title, toast, vaultKey]);
 
   const attachmentMap = useMemo(() => {
     const map: Record<string, AttachmentMeta> = { ...localAtts };
@@ -748,6 +920,20 @@ export function App() {
           </span>
         </button>
 
+        <button
+          className="nav-item"
+          onClick={() => setQuickCaptureOpen(true)}
+          title="快速速记（支持断网队列）"
+        >
+          <Send size={15} />
+          快速速记
+          {outboxCount > 0 ? (
+            <span className="outbox-badge" style={{ marginLeft: 'auto' }}>{outboxCount}</span>
+          ) : (
+            <span className="count">⌥Space</span>
+          )}
+        </button>
+
         <div className="sb-label">// 笔记本</div>
         {notebooks.map((nb) => (
           <button
@@ -813,6 +999,23 @@ export function App() {
       </aside>
 
       <main className="workspace">
+        {(!online || outboxCount > 0) && (
+          <div className="offline-banner">
+            <WifiOff size={14} style={{ color: online ? 'var(--green)' : 'var(--red)' }} />
+            <span style={{ flex: 1 }}>
+              {online
+                ? `已恢复连接，本地待发队列中仍有 ${outboxCount} 条速记等待同步。`
+                : `离线只读模式：仅可阅读已缓存的未上锁笔记（私密笔记与保险库不上盘）；可使用「快速速记」暂存到待发队列${outboxCount > 0 ? `（待发 ${outboxCount} 条）` : ''}。`}
+            </span>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => void flushOutbox().then(() => loadSidebarAndList(filter))}
+            >
+              重连并同步
+            </button>
+          </div>
+        )}
         {filter.type === 'vault' ? (
           <VaultView
             vaultMeta={vaultMeta}
@@ -839,6 +1042,7 @@ export function App() {
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
             onLoggedOut={() => {
               lockVault();
+              void clearAllOfflineCache();
               setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
             }}
             onNeedStepUp={(retry) => setStepUpRetry(() => retry)}
@@ -964,7 +1168,7 @@ export function App() {
                     </button>
                     <button
                       className={mode === 'edit' ? 'on' : ''}
-                      disabled={isLockedNoteBlocked}
+                      disabled={isLockedNoteBlocked || !online}
                       onClick={() => {
                         setMode('edit');
                         setTimeout(() => cmRef.current?.focus(), 0);
@@ -976,7 +1180,7 @@ export function App() {
                   <input ref={fileRef} type="file" multiple hidden onChange={(e) => void handleFileInputChange(e)} />
                   <button
                     className="icon-btn"
-                    disabled={!activeNote || isLockedNoteBlocked}
+                    disabled={!activeNote || isLockedNoteBlocked || !online}
                     onClick={() => fileRef.current?.click()}
                     title="上传图片或文件"
                   >
@@ -984,7 +1188,7 @@ export function App() {
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote || isLockedNoteBlocked}
+                    disabled={!activeNote || isLockedNoteBlocked || !online}
                     onClick={handleInsertSecretButton}
                     title="插入保险库加密引用"
                   >
@@ -992,7 +1196,7 @@ export function App() {
                   </button>
                   <button
                     className={`icon-btn${activeNote?.is_locked ? ' active' : ''}`}
-                    disabled={!activeNote}
+                    disabled={!activeNote || !online}
                     onClick={handleToggleLockButton}
                     title={activeNote?.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}
                   >
@@ -1000,7 +1204,7 @@ export function App() {
                   </button>
                   <button
                     className={`icon-btn${activeNote?.pinned ? ' active' : ''}`}
-                    disabled={!activeNote}
+                    disabled={!activeNote || !online}
                     onClick={() => void handleTogglePin()}
                     title="置顶"
                   >
@@ -1008,7 +1212,7 @@ export function App() {
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote || activeNote.is_locked}
+                    disabled={!activeNote || activeNote.is_locked || !online}
                     onClick={() => setHistoryOpen(true)}
                     title={activeNote?.is_locked ? '私密笔记不保留明文历史' : '版本历史'}
                   >
@@ -1024,7 +1228,7 @@ export function App() {
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote}
+                    disabled={!activeNote || !online}
                     onClick={() => void handleDeleteNote()}
                     title="移入回收站"
                   >
@@ -1033,7 +1237,7 @@ export function App() {
                   <button
                     className="btn-red"
                     style={{ height: 30, marginLeft: 4 }}
-                    disabled={!activeNote || !dirty || isLockedNoteBlocked}
+                    disabled={!activeNote || !dirty || isLockedNoteBlocked || !online}
                     onClick={() => void persistNote(title, body)}
                   >
                     <Save size={13} />
@@ -1223,11 +1427,21 @@ export function App() {
           toast('已立即锁定密码保险库');
         }}
         onOpenSettings={() => setFilter({ type: 'settings' })}
+        onQuickCapture={() => setQuickCaptureOpen(true)}
         onOpenTrash={() => {
           const f: FilterState = { type: 'trash' };
           setFilter(f);
           void loadSidebarAndList(f);
         }}
+      />
+
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        online={online}
+        outboxCount={outboxCount}
+        onClose={() => setQuickCaptureOpen(false)}
+        onSubmit={handleQuickCaptureSubmit}
+        onFlushOutbox={() => flushOutbox()}
       />
 
       <HistoryModal
