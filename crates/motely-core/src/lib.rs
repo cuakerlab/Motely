@@ -2,6 +2,7 @@ pub mod blob;
 pub mod crypto;
 pub mod db;
 pub mod model;
+pub mod ops;
 pub mod search;
 pub mod vault;
 
@@ -910,23 +911,49 @@ impl MotelyCore {
             [],
             |r| r.get(0),
         )?;
+        let locked_notes_count: i64 = db.conn().query_row(
+            "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND is_locked = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let vault_items_count: i64 = db.conn().query_row(
+            "SELECT count(*) FROM vault_items WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let revisions_count: i64 = db.conn().query_row(
+            "SELECT count(*) FROM note_revisions",
+            [],
+            |r| r.get(0),
+        )?;
         let fts_blocks: i64 =
             db.conn()
                 .query_row("SELECT count(*) FROM blocks_fts", [], |r| r.get(0))?;
         let attachments_count: i64 =
             db.conn()
                 .query_row("SELECT count(*) FROM attachments", [], |r| r.get(0))?;
+        let orphan_attachments_count: i64 = db.conn().query_row(
+            "SELECT count(*) FROM attachments a
+             WHERE a.e2ee = 0
+               AND NOT EXISTS (SELECT 1 FROM note_attachments na WHERE na.sha256 = a.sha256)",
+            [],
+            |r| r.get(0),
+        )?;
         Ok(DoctorReport {
             sqlcipher_ok: true,
             integrity,
             notes_count,
+            locked_notes_count,
+            vault_items_count,
+            revisions_count,
             fts_blocks,
             attachments_count,
+            orphan_attachments_count,
             attachments_dir_ok: self.blobs.attachments_dir().exists(),
         })
     }
 
-    fn get_attachment_meta_inner(
+    pub(crate) fn get_attachment_meta_inner(
         &self,
         conn: &rusqlite::Connection,
         sha256: &str,
@@ -958,7 +985,7 @@ impl MotelyCore {
         })
     }
 
-    fn process_inline_image(&self, sha256: &str, bytes: &[u8]) -> CoreResult<(u32, u32)> {
+    pub(crate) fn process_inline_image(&self, sha256: &str, bytes: &[u8]) -> CoreResult<(u32, u32)> {
         let reader = ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|e| CoreError::InvalidInput(format!("无法识别图片格式: {e}")))?;
@@ -997,8 +1024,12 @@ pub struct DoctorReport {
     pub sqlcipher_ok: bool,
     pub integrity: String,
     pub notes_count: i64,
+    pub locked_notes_count: i64,
+    pub vault_items_count: i64,
+    pub revisions_count: i64,
     pub fts_blocks: i64,
     pub attachments_count: i64,
+    pub orphan_attachments_count: i64,
     pub attachments_dir_ok: bool,
 }
 

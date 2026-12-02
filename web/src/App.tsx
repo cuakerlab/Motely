@@ -1201,6 +1201,7 @@ export function App() {
         open={cmdkOpen}
         notebooks={notebooks}
         dark={dark}
+        vaultUnlocked={Boolean(vaultKey)}
         onClose={() => setCmdkOpen(false)}
         onSelectNote={(id, lineNo) => {
           if (filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault') {
@@ -1213,6 +1214,15 @@ export function App() {
         onToggleMode={() => setMode((m) => (m === 'preview' ? 'edit' : 'preview'))}
         onToggleZen={() => setZen((z) => !z)}
         onToggleTheme={() => setDark((d) => !d)}
+        onOpenVault={() => {
+          setFilter({ type: 'vault' });
+          void api.vaultKeys().then(setVaultMeta).catch(() => {});
+        }}
+        onLockVault={() => {
+          lockVault();
+          toast('已立即锁定密码保险库');
+        }}
+        onOpenSettings={() => setFilter({ type: 'settings' })}
         onOpenTrash={() => {
           const f: FilterState = { type: 'trash' };
           setFilter(f);

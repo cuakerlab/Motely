@@ -25,6 +25,10 @@ impl StorageKey {
         Self(key)
     }
 
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     pub fn from_hex(s: &str) -> CoreResult<Self> {
         let bytes = hex::decode(s.trim())
             .map_err(|e| CoreError::Crypto(format!("存储密钥 hex 格式无效: {e}")))?;

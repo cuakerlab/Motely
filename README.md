@@ -100,8 +100,9 @@ python3 -m http.server 5174
 | 命令 | 说明 |
 |---|---|
 | `motely serve` | 启动 HTTP 服务与静态前端托管 |
-| `motely doctor` | 自检 SQLCipher 加密、数据库完整性、FTS 索引与附件目录状态 |
-| `motely export --offline --out ./motely-export` | 不启动服务，直接离线导出所有未上锁笔记为 Markdown 文件 |
+| `motely doctor [--rebuild-thumbs] [--prune-revisions-days 30]` | 自检 SQLCipher 加密、数据库完整性、FTS 索引与附件目录状态；可选重建缩略图或清理旧历史版本 |
+| `motely export --offline --out ./motely-export` | 不启动服务，直接离线导出未上锁笔记（含 YAML frontmatter 与 `attachments/`，兼容 Obsidian） |
+| `motely backup [--out ./backups] [--age-recipient <pubkey> \| --passphrase <pass>]` | 使用 `VACUUM INTO` 生成一致性热备快照，支持系统 `age` 公钥加密或 Argon2id + AES-256-GCM 独立口令加密（`.motelybak`） |
 | `motely auth reset` | 重置认证凭证（保留全部笔记、附件及密文），下次启动会生成新 `SETUP TOKEN` |
 
 ### `motely serve` 参数与环境变量
@@ -151,5 +152,5 @@ cd web && npm run build
 - **M1 核心 ✅**：SQLCipher 存储、分块 AES-GCM 附件仓库、仅位图预览/其余下载、CJK FTS5 检索、乐观锁与离线导出
 - **M2 身份 ✅**：`SETUP TOKEN` 初始化、Argon2id 访问口令 + 限速、TOTP、设备配对、一次性恢复码、Append-only 速记、审计日志
 - **M3 保险库与私密笔记 ✅**：零知识密码保险库（PBKDF2 + AES-256-GCM + AAD + 5 次密文历史 + 回收站）、`secret:` 安全引用、单篇私密笔记及附件客户端上锁（WebAuthn Passkey 实时签名待 HTTPS 部署环境验证）
-- **M4 打磨**：`age` 加密一致性备份快照、PWA 与细节体验完善
+- **M4 打磨 ✅**：一致性热备（`VACUUM INTO` + `age` / Argon2id+AES-GCM 备份封装）、Obsidian 兼容 ZIP 在线/离线导出、存储自检面板、PWA 离线外壳与移动端响应式布局（注：系统 `age` CLI 加密分支依赖宿主机安装 `age`）
 - **M5 / M6**：Tauri 桌面客户端与多端增量同步

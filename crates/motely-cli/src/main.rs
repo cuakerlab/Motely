@@ -40,8 +40,15 @@ enum Command {
         web_dir: Option<PathBuf>,
     },
     /// 自检数据库加密、完整性、FTS 索引与附件目录
-    Doctor,
-    /// 不启动服务，直接离线导出所有未上锁笔记为 Markdown 文件
+    Doctor {
+        /// 重建所有非 E2EE 图片缩略图缓存
+        #[arg(long)]
+        rebuild_thumbs: bool,
+        /// 清理超过指定天数的明文历史版本快照
+        #[arg(long)]
+        prune_revisions_days: Option<i64>,
+    },
+    /// 不启动服务，离线导出全部未上锁笔记与附件（兼容 Obsidian 目录结构）
     Export {
         #[arg(long)]
         offline: bool,
@@ -53,10 +60,17 @@ enum Command {
         #[command(subcommand)]
         action: AuthAction,
     },
-    /// 生成一致性加密备份快照（M4 完善）
+    /// 生成一致性加密备份快照（支持 SQLCipher 快照、age 公钥或独立口令加密）
     Backup {
+        /// 备份输出目录（默认 <data_dir>/backups）
         #[arg(long)]
         out: Option<PathBuf>,
+        /// 使用系统 `age` 工具以公钥封装快照
+        #[arg(long, env = "MOTELY_AGE_RECIPIENT")]
+        age_recipient: Option<String>,
+        /// 使用 Argon2id + AES-256-GCM 独立口令封装快照（生成 .motelybak）
+        #[arg(long, env = "MOTELY_BACKUP_PASSPHRASE")]
+        passphrase: Option<String>,
     },
 }
 
@@ -125,35 +139,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             motely_server::serve(listener, core, resolved_web, setup_tokens, clean_domain).await?;
         }
-        Command::Doctor => {
+        Command::Doctor {
+            rebuild_thumbs,
+            prune_revisions_days,
+        } => {
             let core = MotelyCore::open(&cli.data_dir, key_override)?;
+            if rebuild_thumbs {
+                let rebuilt = core.rebuild_thumbnails()?;
+                eprintln!("[motely] rebuilt thumbnails for {rebuilt} inline images");
+            }
+            if let Some(days) = prune_revisions_days {
+                let pruned = core.prune_old_revisions(days)?;
+                eprintln!("[motely] pruned {pruned} note revisions older than {days} days");
+            }
             let report = core.doctor()?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::Export { offline: _, out } => {
             let core = MotelyCore::open(&cli.data_dir, key_override)?;
-            std::fs::create_dir_all(&out)?;
-            let notes = core.list_notes(None, None, false)?;
-            let mut exported = 0usize;
-            for sum in notes {
-                if sum.is_locked {
-                    continue;
-                }
-                let note = core.get_note(&sum.id)?;
-                let safe_title: String = note
-                    .title
-                    .chars()
-                    .map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c })
-                    .collect();
-                let filename = format!(
-                    "{}_{}.md",
-                    if safe_title.is_empty() { "untitled" } else { &safe_title },
-                    &note.id[..8]
-                );
-                std::fs::write(out.join(filename), note.body_md)?;
-                exported += 1;
-            }
-            println!("exported {exported} notes to {}", out.display());
+            let summary = core.export_obsidian_dir(&out)?;
+            println!(
+                "exported {} notes, {} attachments (skipped {} locked notes) to {}",
+                summary.notes_exported,
+                summary.attachments_exported,
+                summary.skipped_locked,
+                out.display()
+            );
         }
         Command::Auth { action: AuthAction::Reset } => {
             let core = MotelyCore::open(&cli.data_dir, key_override)?;
@@ -164,9 +175,80 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("已清除全部登录口令、会话、Passkey 绑定与恢复码（笔记、附件和保险库密文完好保留）。");
             println!("请重新运行 `motely serve` 获取新的一次性 SETUP TOKEN 完成初始化。");
         }
-        Command::Backup { out } => {
-            let dest = out.unwrap_or_else(|| cli.data_dir.join("backups"));
-            println!("motely backup: 目标目录 {}（age 非对称加密备份将在 M4 启用）", dest.display());
+        Command::Backup {
+            out,
+            age_recipient,
+            passphrase,
+        } => {
+            if age_recipient.is_some() && passphrase.is_some() {
+                return Err("请勿同时指定 --age-recipient 与 --passphrase".into());
+            }
+            let core = MotelyCore::open(&cli.data_dir, key_override)?;
+            let dest_dir = out.unwrap_or_else(|| cli.data_dir.join("backups"));
+            let (snap_path, manifest) = core.backup_database(&dest_dir)?;
+
+            if let Some(recipient) = age_recipient {
+                let age_path = PathBuf::from(format!("{}.age", snap_path.display()));
+                let status = std::process::Command::new("age")
+                    .args([
+                        "-r",
+                        recipient.trim(),
+                        "-o",
+                        &age_path.to_string_lossy(),
+                        &snap_path.to_string_lossy(),
+                    ])
+                    .status();
+                match status {
+                    Ok(st) if st.success() => {
+                        let _ = std::fs::remove_file(&snap_path);
+                        println!(
+                            "backup complete (age encrypted): {} (notes: {}, locked: {}, vault: {})",
+                            age_path.display(),
+                            manifest.notes_count,
+                            manifest.locked_notes_count,
+                            manifest.vault_items_count
+                        );
+                    }
+                    Ok(st) => {
+                        let _ = std::fs::remove_file(&snap_path);
+                        return Err(format!("age 加密失败，退出码: {st}").into());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let _ = std::fs::remove_file(&snap_path);
+                        return Err("未检测到系统 `age` 命令；请先安装 age（如 brew install age）或改用 --passphrase 加密备份".into());
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&snap_path);
+                        return Err(e.into());
+                    }
+                }
+            } else if let Some(pass) = passphrase {
+                if pass.trim().is_empty() {
+                    let _ = std::fs::remove_file(&snap_path);
+                    return Err("备份口令不能为空".into());
+                }
+                let salt = motely_auth::passphrase::random_salt_16();
+                let key_32 = motely_auth::passphrase::derive_backup_key_32(pass.trim(), &salt)?;
+                let bak_path = PathBuf::from(format!("{}.motelybak", snap_path.display()));
+                motely_core::ops::encrypt_backup_file(&snap_path, &bak_path, &key_32, &salt)?;
+                let _ = std::fs::remove_file(&snap_path);
+                println!(
+                    "backup complete (Argon2id + AES-256-GCM): {} (notes: {}, locked: {}, vault: {})",
+                    bak_path.display(),
+                    manifest.notes_count,
+                    manifest.locked_notes_count,
+                    manifest.vault_items_count
+                );
+            } else {
+                println!(
+                    "backup complete (SQLCipher snapshot): {} (notes: {}, locked: {}, vault: {})",
+                    snap_path.display(),
+                    manifest.notes_count,
+                    manifest.locked_notes_count,
+                    manifest.vault_items_count
+                );
+            }
+            println!("[motely] note: storage.key is NOT included in backups; store your storage key separately.");
         }
     }
 

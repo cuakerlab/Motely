@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Moon, PanelLeft, Plus, Search, Sun, Trash2 } from 'lucide-react';
+import { FileText, KeyRound, Lock, Moon, PanelLeft, Plus, Search, Shield, Sun, Trash2 } from 'lucide-react';
 import { api, Notebook, SearchHit } from '../api/client';
 
 interface CommandItem {
@@ -14,6 +14,7 @@ interface Props {
   open: boolean;
   notebooks: Notebook[];
   dark: boolean;
+  vaultUnlocked?: boolean;
   onClose: () => void;
   onSelectNote: (noteId: string, lineNo: number) => void;
   onNewNote: () => void;
@@ -21,6 +22,9 @@ interface Props {
   onToggleZen: () => void;
   onToggleTheme: () => void;
   onOpenTrash: () => void;
+  onOpenVault?: () => void;
+  onLockVault?: () => void;
+  onOpenSettings?: () => void;
 }
 
 function renderSnippet(snippet: string) {
@@ -38,6 +42,7 @@ export function CommandPalette({
   open,
   notebooks,
   dark,
+  vaultUnlocked,
   onClose,
   onSelectNote,
   onNewNote,
@@ -45,6 +50,9 @@ export function CommandPalette({
   onToggleZen,
   onToggleTheme,
   onOpenTrash,
+  onOpenVault,
+  onLockVault,
+  onOpenSettings,
 }: Props) {
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -52,16 +60,25 @@ export function CommandPalette({
   const [latency, setLatency] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const commands: CommandItem[] = useMemo(
-    () => [
+  const commands: CommandItem[] = useMemo(() => {
+    const base: CommandItem[] = [
       { id: 'cmd-new', label: '新建笔记', kbd: '⌘N', icon: <Plus size={15} />, run: onNewNote },
       { id: 'cmd-mode', label: '切换预览 / 编辑模式', kbd: '⌘/', icon: <FileText size={15} />, run: onToggleMode },
       { id: 'cmd-zen', label: '切换专注模式', kbd: '⌘\\', icon: <PanelLeft size={15} />, run: onToggleZen },
       { id: 'cmd-theme', label: dark ? '切换到浅色模式' : '切换到深色模式', icon: dark ? <Sun size={15} /> : <Moon size={15} />, run: onToggleTheme },
-      { id: 'cmd-trash', label: '打开回收站', icon: <Trash2 size={15} />, run: onOpenTrash },
-    ],
-    [dark, onNewNote, onToggleMode, onToggleZen, onToggleTheme, onOpenTrash],
-  );
+    ];
+    if (onOpenVault) {
+      base.push({ id: 'cmd-vault', label: '打开密码保险库', icon: <KeyRound size={15} />, run: onOpenVault });
+    }
+    if (vaultUnlocked && onLockVault) {
+      base.push({ id: 'cmd-lock-vault', label: '立即锁定密码保险库', kbd: '⌘⇧L', icon: <Lock size={15} />, run: onLockVault });
+    }
+    if (onOpenSettings) {
+      base.push({ id: 'cmd-settings', label: '打开设置与安全', icon: <Shield size={15} />, run: onOpenSettings });
+    }
+    base.push({ id: 'cmd-trash', label: '打开回收站', icon: <Trash2 size={15} />, run: onOpenTrash });
+    return base;
+  }, [dark, vaultUnlocked, onNewNote, onToggleMode, onToggleZen, onToggleTheme, onOpenVault, onLockVault, onOpenSettings, onOpenTrash]);
 
   const isCommandMode = query.trim().startsWith('>');
   const filteredCommands = useMemo(() => {

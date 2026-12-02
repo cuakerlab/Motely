@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Copy,
+  Download,
   Key,
   Laptop,
   LogOut,
@@ -17,6 +19,7 @@ import {
   AuditEntry,
   CaptureTokenInfo,
   DeviceInfo,
+  DoctorReport,
   PairLookupInfo,
   StepUpRequiredError,
 } from '../api/client';
@@ -42,6 +45,8 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
   const [recStatus, setRecStatus] = useState<{ remaining: number; total: number }>({ remaining: 0, total: 10 });
   const [captureTokens, setCaptureTokens] = useState<CaptureTokenInfo[]>([]);
   const [auditList, setAuditList] = useState<AuditEntry[]>([]);
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   const [newPass, setNewPass] = useState('');
   const [totpDraft, setTotpDraft] = useState<{ secret: string; otpauth_uri: string } | null>(null);
@@ -55,17 +60,19 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
 
   const loadAll = useCallback(async () => {
     try {
-      const [devs, rec, caps, audits] = await Promise.all([
+      const [devs, rec, caps, audits, doc] = await Promise.all([
         api.devices(),
         api.recoveryStatus(),
         api.captureTokens(),
         api.audit(),
+        api.doctor(),
       ]);
       setCurDevId(devs.current_device_id);
       setDevices(devs.devices);
       setRecStatus(rec);
       setCaptureTokens(caps);
       setAuditList(audits);
+      setDoctor(doc);
     } catch (e) {
       onToast(e instanceof Error ? e.message : '加载设置失败');
     }
@@ -441,6 +448,100 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                 </div>
               ))
             )}
+          </div>
+        </div>
+        {/* 05 数据自检与导出 */}
+        <div className="st-sec">
+          <div className="st-head"><span>// 05</span> 数据自检与离线导出</div>
+          <div className="st-card">
+            <div className="st-row">
+              <span className="st-ico"><Activity size={16} /></span>
+              <div className="st-main">
+                <h4>
+                  存储健康自检（<code>motely doctor</code>）
+                  {doctor && (
+                    <span className={`st-badge ${doctor.sqlcipher_ok && doctor.integrity === 'ok' ? 'green' : 'red'}`}>
+                      {doctor.sqlcipher_ok && doctor.integrity === 'ok' ? 'HEALTHY' : doctor.integrity}
+                    </span>
+                  )}
+                </h4>
+                <p>SQLCipher 数据库完整性、全文索引块与加密附件分桶实时检查。</p>
+              </div>
+              <div className="st-acts">
+                <button
+                  className="btn-ghost"
+                  onClick={async () => {
+                    const doc = await api.doctor();
+                    setDoctor(doc);
+                    onToast('已完成存储健康自检');
+                  }}
+                >
+                  <RefreshCw size={13} /> 刷新自检
+                </button>
+              </div>
+            </div>
+
+            {doctor && (
+              <div className="doc-grid">
+                <div className="doc-cell">
+                  <span>ACTIVE NOTES</span>
+                  <b>{doctor.notes_count - doctor.locked_notes_count}</b>
+                </div>
+                <div className="doc-cell">
+                  <span>LOCKED NOTES</span>
+                  <b>{doctor.locked_notes_count}</b>
+                </div>
+                <div className="doc-cell">
+                  <span>VAULT ITEMS</span>
+                  <b>{doctor.vault_items_count}</b>
+                </div>
+                <div className="doc-cell">
+                  <span>FTS5 BLOCKS</span>
+                  <b>{doctor.fts_blocks}</b>
+                </div>
+                <div className="doc-cell">
+                  <span>ATTACHMENTS</span>
+                  <b>{doctor.attachments_count}</b>
+                </div>
+                <div className="doc-cell">
+                  <span>REVISIONS</span>
+                  <b>{doctor.revisions_count}</b>
+                </div>
+              </div>
+            )}
+
+            <div className="st-row">
+              <span className="st-ico"><Download size={16} /></span>
+              <div className="st-main">
+                <h4>导出 Obsidian 兼容压缩包（.zip）</h4>
+                <p>包含全部未上锁笔记的 YAML Frontmatter、Markdown 及 <code>attachments/</code> 文件；已上锁私密笔记与保险库密文默认跳过，绝不明文导出。</p>
+              </div>
+              <div className="st-acts">
+                <button
+                  className="btn-red"
+                  disabled={exporting}
+                  onClick={() =>
+                    void runSensitive(async () => {
+                      setExporting(true);
+                      try {
+                        const { blob, filename } = await api.downloadExportZip();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = filename;
+                        a.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        onToast(`已导出 ${filename}`);
+                      } finally {
+                        setExporting(false);
+                      }
+                    })
+                  }
+                >
+                  <Download size={13} /> {exporting ? '打包中…' : '导出 ZIP'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

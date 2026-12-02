@@ -1,8 +1,8 @@
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::Argon2;
+use argon2::{Algorithm, Argon2, Params, Version};
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::{Rng, RngCore};
 
 use crate::AuthError;
 
@@ -40,4 +40,23 @@ pub fn verify_passphrase(passphrase: &str, hash: &str) -> Result<bool, AuthError
     Ok(Argon2::default()
         .verify_password(passphrase.as_bytes(), &parsed)
         .is_ok())
+}
+
+/// 生成 16 字节随机 Salt
+pub fn random_salt_16() -> [u8; 16] {
+    let mut salt = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut salt);
+    salt
+}
+
+/// 使用 Argon2id (m=64MB, t=3, p=1) 派生 32 字节备份加密密钥
+pub fn derive_backup_key_32(passphrase: &str, salt: &[u8; 16]) -> Result<[u8; 32], AuthError> {
+    let params = Params::new(65_536, 3, 1, Some(32))
+        .map_err(|e| AuthError::Hash(format!("Argon2 参数错误: {e}")))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon2
+        .hash_password_into(passphrase.as_bytes(), salt, &mut out)
+        .map_err(|e| AuthError::Hash(format!("派生备份密钥失败: {e}")))?;
+    Ok(out)
 }

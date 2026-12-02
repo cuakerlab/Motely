@@ -15,7 +15,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, vault, AppState};
+use crate::routes::{self, auth, ops, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -68,6 +68,8 @@ pub fn build_router(
         )
         .route("/api/capture-tokens/:id", delete(auth::remove_capture_token))
         .route("/api/audit", get(auth::get_audit_log))
+        .route("/api/system/doctor", get(ops::system_doctor))
+        .route("/api/export", get(ops::export_zip))
         .route("/api/notebooks", get(routes::list_notebooks))
         .route("/api/tags", get(routes::list_tags))
         .route("/api/trash", get(routes::list_trash))

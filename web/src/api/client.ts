@@ -86,6 +86,19 @@ export interface VaultRevisionRecord {
   created_at: number;
 }
 
+export interface DoctorReport {
+  sqlcipher_ok: boolean;
+  integrity: string;
+  notes_count: number;
+  locked_notes_count: number;
+  vault_items_count: number;
+  revisions_count: number;
+  fts_blocks: number;
+  attachments_count: number;
+  orphan_attachments_count: number;
+  attachments_dir_ok: boolean;
+}
+
 export type VaultItemType = 'login' | 'card' | 'wifi' | 'key' | 'apikey' | 'note';
 
 export interface VaultField {
@@ -495,4 +508,32 @@ export const api = {
     req<void>(`/api/vault/items/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
   vaultItemRevisions: (id: string) =>
     req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
+
+  doctor: () => req<DoctorReport>('/api/system/doctor'),
+  downloadExportZip: async (): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch('/api/export');
+    if (!res.ok) {
+      const text = await res.text();
+      let msg = text || `HTTP ${res.status}`;
+      let code: string | undefined;
+      try {
+        const json = JSON.parse(text) as { error?: string; code?: string };
+        if (json.error) msg = json.error;
+        code = json.code;
+      } catch {
+        /* raw */
+      }
+      if (res.status === 403 && code === 'STEP_UP_REQUIRED') {
+        throw new StepUpRequiredError(msg);
+      }
+      if (res.status === 401) {
+        throw new UnauthorizedError(msg);
+      }
+      throw new Error(msg);
+    }
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : 'motely-export.zip';
+    return { blob: await res.blob(), filename };
+  },
 };
