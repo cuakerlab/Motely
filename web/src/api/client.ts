@@ -189,6 +189,113 @@ export interface PairLookupInfo {
   emojis: string[];
 }
 
+export interface SyncNoteDelta extends Note {
+  sync_seq: number;
+  deleted_at: number | null;
+}
+
+export interface SyncPullResponse {
+  note_cursor: number;
+  vault_cursor: number;
+  latest_note_seq: number;
+  latest_vault_seq: number;
+  has_more: boolean;
+  notes: SyncNoteDelta[];
+  vault_items: VaultItemRecord[];
+  server_time: number;
+}
+
+export type SyncNoteOp =
+  | {
+      op: 'create';
+      client_op_id?: string;
+      id?: string;
+      notebook_id?: string;
+      title: string;
+      body_md: string;
+      pinned?: boolean;
+    }
+  | {
+      op: 'update';
+      client_op_id?: string;
+      id: string;
+      base_version: number;
+      notebook_id?: string;
+      title?: string;
+      body_md?: string;
+      pinned?: boolean;
+    }
+  | {
+      op: 'delete';
+      client_op_id?: string;
+      id: string;
+      base_version?: number;
+    }
+  | {
+      op: 'restore';
+      client_op_id?: string;
+      id: string;
+    };
+
+export type SyncVaultOp =
+  | {
+      op: 'create';
+      client_op_id?: string;
+      id?: string;
+      ciphertext_hex: string;
+      nonce_hex: string;
+    }
+  | {
+      op: 'update';
+      client_op_id?: string;
+      id: string;
+      base_version: number;
+      ciphertext_hex: string;
+      nonce_hex: string;
+    }
+  | {
+      op: 'delete';
+      client_op_id?: string;
+      id: string;
+      base_version?: number;
+    }
+  | {
+      op: 'restore';
+      client_op_id?: string;
+      id: string;
+    };
+
+export interface SyncPushRequest {
+  notes?: SyncNoteOp[];
+  vault_items?: SyncVaultOp[];
+}
+
+export interface SyncAppliedItem {
+  entity: string;
+  id: string;
+  op: string;
+  client_op_id: string | null;
+  version: number;
+  sync_seq: number;
+}
+
+export interface SyncConflict {
+  entity: string;
+  id: string;
+  client_op_id: string | null;
+  reason: string;
+  server_version: number | null;
+  server_updated_at: number | null;
+}
+
+export interface SyncPushResponse {
+  applied: SyncAppliedItem[];
+  conflicts: SyncConflict[];
+  latest_note_seq: number;
+  latest_vault_seq: number;
+  server_time: number;
+}
+
 export class UnauthorizedError extends Error {
   constructor(message = '未登录或会话已失效') {
     super(message);
@@ -510,6 +617,16 @@ export const api = {
     req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
 
   doctor: () => req<DoctorReport>('/api/system/doctor'),
+  syncPull: (noteSince: number, vaultSince: number, limit = 200) =>
+    req<SyncPullResponse>(
+      `/api/sync/pull?note_since=${encodeURIComponent(String(noteSince))}&vault_since=${encodeURIComponent(String(vaultSince))}&limit=${encodeURIComponent(String(limit))}`,
+    ),
+  syncPush: (payload: SyncPushRequest) =>
+    req<SyncPushResponse>('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   downloadExportZip: async (): Promise<{ blob: Blob; filename: string }> => {
     const res = await fetch('/api/export');
     if (!res.ok) {

@@ -1,4 +1,4 @@
-import type { Note, Notebook, NoteSummary } from '../api/client';
+import type { Note, Notebook, NoteSummary, SyncNoteDelta } from '../api/client';
 
 const DB_NAME = 'motely-offline-v1';
 const DB_VERSION = 1;
@@ -12,6 +12,18 @@ export interface OutboxCaptureItem {
   body_md: string;
   created_at: number;
 }
+
+export interface SyncCursorState {
+  noteCursor: number;
+  vaultCursor: number;
+  lastSyncedAt: number;
+}
+
+const DEFAULT_CURSOR: SyncCursorState = {
+  noteCursor: 0,
+  vaultCursor: 0,
+  lastSyncedAt: 0,
+};
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -142,4 +154,105 @@ export async function listOutbox(): Promise<OutboxCaptureItem[]> {
 
 export async function removeOutboxItem(id: string): Promise<void> {
   await withStore(STORE_OUTBOX, 'readwrite', (s) => s.delete(id));
+}
+
+export async function loadSyncCursor(): Promise<SyncCursorState> {
+  try {
+    const res = await withStore<SyncCursorState | undefined>(STORE_META, 'readonly', (s) =>
+      s.get('sync_cursor'),
+    );
+    if (res && typeof res.noteCursor === 'number' && typeof res.vaultCursor === 'number') {
+      return res;
+    }
+    return { ...DEFAULT_CURSOR };
+  } catch {
+    return { ...DEFAULT_CURSOR };
+  }
+}
+
+export async function saveSyncCursor(cursor: SyncCursorState): Promise<void> {
+  try {
+    await withStore(STORE_META, 'readwrite', (s) => s.put(cursor, 'sync_cursor'));
+  } catch {
+    /* ignore cache error */
+  }
+}
+
+function deltaToSummary(delta: SyncNoteDelta): NoteSummary {
+  const excerpt = delta.is_locked
+    ? '🔒 已使用保险库密钥加密'
+    : delta.body_md
+        .replace(/[#>*`\-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+  const hasImage = !delta.is_locked && delta.attachments.some((a) => a.is_image);
+  const hasFile = !delta.is_locked && delta.attachments.some((a) => !a.is_image);
+  return {
+    id: delta.id,
+    notebook_id: delta.notebook_id,
+    title: delta.title,
+    excerpt,
+    is_locked: delta.is_locked,
+    pinned: delta.pinned,
+    version: delta.version,
+    updated_at: delta.updated_at,
+    tags: delta.is_locked ? [] : delta.tags,
+    has_image: hasImage,
+    has_file: hasFile,
+  };
+}
+
+/// 将服务端增量变更同步到 IndexedDB 离线缓存；已删除或上锁的笔记立即移出明文缓存
+export async function applyNoteDeltasToCache(deltas: SyncNoteDelta[]): Promise<void> {
+  if (!deltas.length) return;
+  try {
+    const currentList = await loadNotesListCache();
+    const listMap = new Map<string, NoteSummary>(currentList.map((n) => [n.id, n]));
+    const db = await openDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction([STORE_NOTES, STORE_META], 'readwrite');
+      const noteStore = tx.objectStore(STORE_NOTES);
+      const metaStore = tx.objectStore(STORE_META);
+
+      for (const d of deltas) {
+        if (d.deleted_at !== null) {
+          noteStore.delete(d.id);
+          listMap.delete(d.id);
+          continue;
+        }
+        listMap.set(d.id, deltaToSummary(d));
+        if (d.is_locked) {
+          noteStore.delete(d.id);
+        } else {
+          const plainNote: Note = {
+            id: d.id,
+            notebook_id: d.notebook_id,
+            title: d.title,
+            body_md: d.body_md,
+            is_locked: false,
+            enc_nonce: d.enc_nonce,
+            pinned: d.pinned,
+            version: d.version,
+            created_at: d.created_at,
+            updated_at: d.updated_at,
+            tags: d.tags,
+            attachments: d.attachments,
+          };
+          noteStore.put(plainNote);
+        }
+      }
+
+      const sortedList = [...listMap.values()].sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updated_at - a.updated_at;
+      });
+      metaStore.put(sortedList, 'notes_list');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    /* ignore cache error */
+  }
 }

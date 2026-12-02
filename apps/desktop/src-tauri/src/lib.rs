@@ -1,10 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use keyring::{Entry, Error as KeyringError};
 use serde::Serialize;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{AppHandle, Manager};
 
 const KEYCHAIN_SERVICE: &str = "motely.desktop";
@@ -70,6 +73,7 @@ fn get_desktop_info(state: tauri::State<'_, DesktopState>) -> DesktopInfo {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn trigger_quick_capture(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -79,6 +83,7 @@ fn trigger_quick_capture(app: &AppHandle) {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shortcut_flag = Arc::new(AtomicBool::new(false));
     let setup_flag = shortcut_flag.clone();
@@ -88,24 +93,28 @@ pub fn run() {
             shortcut_registered: shortcut_flag,
         })
         .setup(move |app| {
-            // 注册全局快捷键 Alt+Space（macOS 上对应 ⌥Space）；若冲突被系统占用则降级为普通窗口运行
-            if let Ok(manager) = GlobalHotKeyManager::new() {
-                let hotkey = HotKey::new(Some(Modifiers::ALT), Code::Space);
-                let hk_id = hotkey.id();
-                if manager.register(hotkey).is_ok() {
-                    setup_flag.store(true, Ordering::Relaxed);
-                    // 保持管理器存活直至应用退出，避免析构注销热键
-                    app.manage(manager);
+            let _ = (&app, &setup_flag);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                // 仅在桌面端注册全局快捷键 Alt+Space（macOS 上对应 ⌥Space）；若冲突被系统占用则降级为普通窗口运行
+                if let Ok(manager) = GlobalHotKeyManager::new() {
+                    let hotkey = HotKey::new(Some(Modifiers::ALT), Code::Space);
+                    let hk_id = hotkey.id();
+                    if manager.register(hotkey).is_ok() {
+                        setup_flag.store(true, Ordering::Relaxed);
+                        // 保持管理器存活直至应用退出，避免析构注销热键
+                        app.manage(manager);
 
-                    let handle = app.handle().clone();
-                    let rx = GlobalHotKeyEvent::receiver().clone();
-                    std::thread::spawn(move || {
-                        while let Ok(ev) = rx.recv() {
-                            if ev.id == hk_id && ev.state == HotKeyState::Pressed {
-                                trigger_quick_capture(&handle);
+                        let handle = app.handle().clone();
+                        let rx = GlobalHotKeyEvent::receiver().clone();
+                        std::thread::spawn(move || {
+                            while let Ok(ev) = rx.recv() {
+                                if ev.id == hk_id && ev.state == HotKeyState::Pressed {
+                                    trigger_quick_capture(&handle);
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 }
             }
             Ok(())

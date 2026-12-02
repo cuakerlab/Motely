@@ -40,8 +40,8 @@ Motely/
 │   ├── motely-server/         # Axum HTTP 服务、认证中间件与静态前端托管
 │   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / backup / auth reset）
 ├── apps/
-│   └── desktop/src-tauri/     # Tauri 2 桌面客户端（系统钥匙串、⌥Space 全局速记）
-├── web/                       # React 19 + Vite + CodeMirror 6 前端（含离线缓存与待发队列）
+│   └── desktop/src-tauri/     # Tauri 2 轻客户端（桌面钥匙串与全局快捷键；含 staticlib/cdylib 移动端入口配置）
+├── web/                       # React 19 + Vite + CodeMirror 6 前端（含离线缓存、待发队列与增量同步）
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）
 └── design/                    # 视觉参考与设计素材
 ```
@@ -145,9 +145,14 @@ cargo build --bin motely
 # 前端类型检查与打包
 cd web && npm run build
 
-# Tauri 2 桌面端校验与单元测试
+# Tauri 2 桌面与移动端配置校验及单元测试（桌面环境）
 cd apps/desktop/src-tauri && cargo test
 ```
+
+### 增量双向同步接口
+
+- `GET /api/sync/pull?note_since=<seq>&vault_since=<seq>&limit=200`：按单调递增 `sync_seq` 游标分页拉取笔记（含软删除墓碑与恢复状态，私密笔记仅返回密文元数据）及密码保险库密文条目增量变更。
+- `POST /api/sync/push`：批量提交离线队列或跨设备变更（支持 `create` / `update` / `delete` / `restore`），按条目校验乐观锁 `base_version`，冲突项写入 `conflicts` 且不中断同批次其余合法操作。
 
 ---
 
@@ -159,4 +164,4 @@ cd apps/desktop/src-tauri && cargo test
 - **M3 保险库与私密笔记 ✅**：零知识密码保险库（PBKDF2 + AES-256-GCM + AAD + 5 次密文历史 + 回收站）、`secret:` 安全引用、单篇私密笔记及附件客户端上锁（WebAuthn Passkey 实时签名待 HTTPS 部署环境验证）
 - **M4 打磨 ✅**：一致性热备（`VACUUM INTO` + `age` / Argon2id+AES-GCM 备份封装）、Obsidian 兼容 ZIP 在线/离线导出、存储自检面板、PWA 离线外壳与移动端响应式布局（注：系统 `age` CLI 加密分支依赖宿主机安装 `age`）
 - **M5 桌面端 ✅**：Tauri 2 轻客户端（系统钥匙串保存/快速解锁主密语、`⌥Space` 全局速记、断网只读缓存 + 离线待发队列；未做 macOS `.dmg` 公证打包）
-- **M6 同步与移动**：基于 `sync_seq` 的增量双向同步 + Tauri 移动端
+- **M6 同步与移动 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`、乐观锁冲突检测、批量离线重连推送与界面 `SYNC #N` 状态）+ Tauri 2 移动端入口配置就绪（未在真实 iOS/Android 移动端交叉编译运行 `cargo tauri ios/android build`）

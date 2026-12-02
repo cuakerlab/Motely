@@ -279,35 +279,44 @@ impl MotelyCore {
     /// 软删除保险库条目（移入回收站）
     pub fn delete_vault_item(&self, id: &str) -> CoreResult<()> {
         let now = Utc::now().timestamp_millis();
-        let db = self
+        let mut db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let affected = db.conn().execute(
-            "UPDATE vault_items SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
-            params![now, id],
+        let tx = db.conn_mut().transaction()?;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM vault_items", [], |r| r.get(0))
+            .unwrap_or(1);
+        let affected = tx.execute(
+            "UPDATE vault_items SET deleted_at = ?1, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+            params![now, next_seq, id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("保险库条目不存在: {id}")));
         }
+        tx.commit()?;
         Ok(())
     }
 
     /// 从回收站恢复保险库条目
     pub fn restore_vault_item(&self, id: &str) -> CoreResult<VaultItemRecord> {
         let now = Utc::now().timestamp_millis();
-        let db = self
+        let mut db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let affected = db.conn().execute(
-            "UPDATE vault_items SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NOT NULL",
-            params![now, id],
+        let tx = db.conn_mut().transaction()?;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM vault_items", [], |r| r.get(0))
+            .unwrap_or(1);
+        let affected = tx.execute(
+            "UPDATE vault_items SET deleted_at = NULL, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NOT NULL",
+            params![now, next_seq, id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("回收站中未找到保险库条目: {id}")));
         }
-        let rec = db.conn().query_row(
+        let rec = tx.query_row(
             "SELECT id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at
              FROM vault_items WHERE id = ?1",
             params![id],
@@ -325,6 +334,7 @@ impl MotelyCore {
                 })
             },
         )?;
+        tx.commit()?;
         Ok(rec)
     }
 

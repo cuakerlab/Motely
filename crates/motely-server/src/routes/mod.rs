@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod ops;
+pub mod sync;
 pub mod vault;
 
 use axum::body::Body;

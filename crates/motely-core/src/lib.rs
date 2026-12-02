@@ -4,6 +4,7 @@ pub mod db;
 pub mod model;
 pub mod ops;
 pub mod search;
+pub mod sync;
 pub mod vault;
 
 use std::collections::{BTreeSet, HashMap};
@@ -632,9 +633,12 @@ impl MotelyCore {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
+            .unwrap_or(1);
         let affected = tx.execute(
-            "UPDATE notes SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
-            params![now, id],
+            "UPDATE notes SET deleted_at = ?1, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+            params![now, next_seq, id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
@@ -662,9 +666,12 @@ impl MotelyCore {
                     other => CoreError::Db(other),
                 })?;
 
+            let next_seq: i64 = tx
+                .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
+                .unwrap_or(1);
             tx.execute(
-                "UPDATE notes SET deleted_at = NULL, updated_at = ?1 WHERE id = ?2",
-                params![now, id],
+                "UPDATE notes SET deleted_at = NULL, updated_at = ?1, sync_seq = ?2 WHERE id = ?3",
+                params![now, next_seq, id],
             )?;
             sync_note_indexes(&tx, id, &title, &body_md, is_locked)?;
             tx.commit()?;
@@ -1033,7 +1040,7 @@ pub struct DoctorReport {
     pub attachments_dir_ok: bool,
 }
 
-fn load_note_attachments(
+pub(crate) fn load_note_attachments(
     conn: &rusqlite::Connection,
     note_id: &str,
 ) -> CoreResult<Vec<AttachmentMeta>> {
@@ -1065,7 +1072,7 @@ fn load_note_attachments(
     Ok(out)
 }
 
-fn sync_note_indexes(
+pub(crate) fn sync_note_indexes(
     tx: &rusqlite::Transaction<'_>,
     note_id: &str,
     title: &str,

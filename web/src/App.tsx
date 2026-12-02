@@ -11,6 +11,7 @@ import {
   Paperclip,
   Pin,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -33,10 +34,12 @@ import {
   NoteSummary,
   setUnauthorizedHandler,
   TagCount,
+  UnauthorizedError,
   VaultKeysResponse,
 } from './api/client';
 import {
   decryptNotePayload,
+  decryptVaultRecord,
   encryptBinary,
   encryptNotePayload,
 } from './crypto/vaultCrypto';
@@ -48,10 +51,12 @@ import {
   loadCachedNote,
   loadNotebooksCache,
   loadNotesListCache,
-  removeOutboxItem,
+  loadSyncCursor,
   saveNotebooksCache,
   saveNotesListCache,
+  SyncCursorState,
 } from './offline/offlineCache';
+import { runIncrementalSync } from './offline/syncEngine';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
 import { HistoryModal } from './components/HistoryModal';
@@ -138,9 +143,15 @@ export function App() {
   const [secretPickOpen, setSecretPickOpen] = useState(false);
   const [lockedNoteDecryptErr, setLockedNoteDecryptErr] = useState<string | null>(null);
 
-  // M5: 快速速记弹窗 & 离线待发队列
+  // M5/M6: 快速速记弹窗、离线待发队列与增量同步状态
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [outboxCount, setOutboxCount] = useState(0);
+  const [syncCursor, setSyncCursor] = useState<SyncCursorState>({
+    noteCursor: 0,
+    vaultCursor: 0,
+    lastSyncedAt: 0,
+  });
+  const [syncing, setSyncing] = useState(false);
 
   const cmRef = useRef<CodeMirrorHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -148,6 +159,7 @@ export function App() {
   const clipboardTimerRef = useRef<number | null>(null);
   const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
   const isFlushingRef = useRef(false);
+  const syncNowRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -305,40 +317,6 @@ export function App() {
     return [];
   }, [filter]);
 
-  const flushOutbox = useCallback(async () => {
-    if (isFlushingRef.current) return;
-    isFlushingRef.current = true;
-    try {
-      const pending = await listOutbox();
-      if (!pending.length) {
-        setOutboxCount(0);
-        return;
-      }
-      let synced = 0;
-      for (const item of pending) {
-        try {
-          const titleText =
-            item.title ||
-            `速记 ${new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-          await api.createNote('inbox', titleText, item.body_md);
-          await removeOutboxItem(item.id);
-          synced++;
-        } catch {
-          setOnline(false);
-          break;
-        }
-      }
-      const rem = await refreshOutboxCount();
-      if (synced > 0) {
-        setOnline(true);
-        await loadSidebarAndList(filter);
-        toast(`已同步 ${synced} 条离线速记${rem > 0 ? `（剩余 ${rem} 条）` : ''}`);
-      }
-    } finally {
-      isFlushingRef.current = false;
-    }
-  }, [filter, loadSidebarAndList, refreshOutboxCount, toast]);
-
   const handleQuickCaptureSubmit = useCallback(
     async (qcTitle: string, qcBody: string) => {
       const now = Date.now();
@@ -461,9 +439,90 @@ export function App() {
     }
   }, [vaultKey, activeNote, dirty, body, highlightLine, applyOpenedNote]);
 
+  const syncNow = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (isFlushingRef.current) return;
+      isFlushingRef.current = true;
+      setSyncing(true);
+      try {
+        const res = await runIncrementalSync();
+        setOnline(true);
+        setSyncCursor(res.cursor);
+        setOutboxCount(res.remainingOutbox);
+
+        if (res.pulledNotes.length > 0 || res.pushedCount > 0) {
+          await loadSidebarAndList(filter);
+          if (activeNote && !dirty) {
+            const matched = res.pulledNotes.find((d) => d.id === activeNote.id);
+            if (matched) {
+              if (matched.deleted_at !== null) {
+                setActiveNote(null);
+                setTitle('');
+                setBody('');
+                setSaveState('READY');
+                toast('当前打开的笔记已在其他端删除');
+              } else if (
+                matched.version !== activeNote.version ||
+                matched.updated_at !== activeNote.updated_at
+              ) {
+                void openNote(activeNote.id, highlightLine);
+              }
+            }
+          }
+        }
+
+        if (res.pulledVaultItems.length > 0 && vaultKey) {
+          try {
+            const rawItems = await api.vaultItems();
+            const decrypted: DecryptedVaultItem[] = await Promise.all(
+              rawItems.map(async (rec) => ({
+                id: rec.id,
+                version: rec.version,
+                updated_at: rec.updated_at,
+                deleted_at: rec.deleted_at,
+                payload: await decryptVaultRecord(vaultKey, rec),
+              })),
+            );
+            setVaultItems(decrypted);
+            setVaultMeta((prev) => (prev ? { ...prev, item_count: decrypted.length } : prev));
+          } catch {
+            /* 保险库重新解密失败时等待用户重新解锁 */
+          }
+        }
+
+        if (res.conflictCount > 0) {
+          toast(`同步完成，另有 ${res.conflictCount} 项版本冲突已保留服务端版本`);
+        } else if (res.pushedCount > 0) {
+          toast(
+            `已同步 ${res.pushedCount} 条离线速记${res.remainingOutbox > 0 ? `（剩余 ${res.remainingOutbox} 条）` : ''}`,
+          );
+        } else if (!opts?.silent && res.pulledNotes.length > 0) {
+          toast(`已增量同步 ${res.pulledNotes.length} 项变更`);
+        } else if (!opts?.silent) {
+          toast(`已是最新状态（游标 #${res.cursor.noteCursor}）`);
+        }
+      } catch (err) {
+        if (err instanceof UnauthorizedError) {
+          return;
+        }
+        setOnline(false);
+        if (!opts?.silent) {
+          toast('同步失败：当前处于离线状态');
+        }
+      } finally {
+        setSyncing(false);
+        isFlushingRef.current = false;
+      }
+    },
+    [activeNote, dirty, filter, highlightLine, loadSidebarAndList, openNote, toast, vaultKey],
+  );
+
+  const flushOutbox = useCallback(() => syncNow({ silent: true }), [syncNow]);
+
   const bootstrapWorkspace = useCallback(async () => {
     const st = await checkAuth();
     await refreshOutboxCount();
+    void loadSyncCursor().then(setSyncCursor);
     if (st?.initialized && st.authenticated) {
       const [list, vm] = await Promise.all([
         loadSidebarAndList({ type: 'all' }),
@@ -471,9 +530,9 @@ export function App() {
       ]);
       if (vm) setVaultMeta(vm);
       if (list[0]) void openNote(list[0].id);
-      void flushOutbox();
+      void syncNowRef.current({ silent: true });
     }
-  }, [checkAuth, flushOutbox, loadSidebarAndList, openNote, refreshOutboxCount]);
+  }, [checkAuth, loadSidebarAndList, openNote, refreshOutboxCount]);
 
   useEffect(() => {
     void bootstrapWorkspace();
@@ -750,17 +809,25 @@ export function App() {
   };
 
   useEffect(() => {
+    syncNowRef.current = syncNow;
+  }, [syncNow]);
+
+  useEffect(() => {
     if (!auth?.authenticated) return;
     const onQuickCapture = () => setQuickCaptureOpen(true);
     const onOnline = () => {
       setOnline(true);
-      void flushOutbox();
+      void syncNowRef.current({ silent: true });
     };
     const onOffline = () => setOnline(false);
+    const onFocus = () => {
+      void syncNowRef.current({ silent: true });
+    };
 
     window.addEventListener('motely:quick-capture', onQuickCapture);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('focus', onFocus);
 
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -800,21 +867,29 @@ export function App() {
           .then((h) => {
             if (h.ok) {
               setOnline(true);
-              void flushOutbox();
+              void syncNowRef.current({ silent: true });
             }
           })
           .catch(() => setOnline(false));
       }
     }, 10_000);
 
+    const syncPollTimer = window.setInterval(() => {
+      if (online) {
+        void syncNowRef.current({ silent: true });
+      }
+    }, 30_000);
+
     return () => {
       window.removeEventListener('motely:quick-capture', onQuickCapture);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKey);
       window.clearInterval(reconnectTimer);
+      window.clearInterval(syncPollTimer);
     };
-  }, [auth?.authenticated, activeNote, body, flushOutbox, handleNewNote, lockVault, online, outboxCount, persistNote, title, toast, vaultKey]);
+  }, [auth?.authenticated, activeNote, body, handleNewNote, lockVault, online, outboxCount, persistNote, title, toast, vaultKey]);
 
   const attachmentMap = useMemo(() => {
     const map: Record<string, AttachmentMeta> = { ...localAtts };
@@ -1394,6 +1469,16 @@ export function App() {
                   {saveState}
                 </span>
                 <span>SQLCIPHER · AES-GCM</span>
+                <button
+                  type="button"
+                  className="sync-pill"
+                  onClick={() => void syncNow({ silent: false })}
+                  disabled={syncing || !online}
+                  title="点击立即执行增量双向同步"
+                >
+                  <RefreshCw size={10} className={syncing ? 'spin' : undefined} />
+                  SYNC #{syncCursor.noteCursor}
+                </button>
                 <span className="r">⌘K 检索 · ⌘/ 切换预览 · ⌘\ 专注</span>
               </div>
             </section>

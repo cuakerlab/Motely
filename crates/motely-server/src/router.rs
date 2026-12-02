@@ -89,6 +89,8 @@ pub fn build_router(
             "/api/notes/:id/revisions/:rev_id/restore",
             post(routes::restore_revision),
         )
+        .route("/api/sync/pull", get(routes::sync::sync_pull))
+        .route("/api/sync/push", post(routes::sync::sync_push))
         .route("/api/vault/keys", get(vault::get_vault_keys).put(vault::update_vault_keys))
         .route("/api/vault/init", post(vault::init_vault))
         .route(
