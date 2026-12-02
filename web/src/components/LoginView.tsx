@@ -4,12 +4,12 @@ import { api, PairStartInfo, TotpRequiredError } from '../api/client';
 
 interface Props {
   totpEnabled: boolean;
-  publicDomain?: string;
+  publicDomain?: string | null;
   onSuccess: () => void;
 }
 
 export function LoginView({ totpEnabled, publicDomain, onSuccess }: Props) {
-  const domain = publicDomain || 'motely.aiepoch.space';
+  const domain = publicDomain || window.location.host;
   const [mode, setMode] = useState<'passphrase' | 'pair' | 'recovery'>('passphrase');
   const [passphrase, setPassphrase] = useState('');
   const [totpCode, setTotpCode] = useState('');

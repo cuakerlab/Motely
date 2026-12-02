@@ -13,7 +13,7 @@ pub async fn serve(
     core: MotelyCore,
     web_dir: Option<PathBuf>,
     setup_tokens: SetupTokenManager,
-    public_domain: String,
+    public_domain: Option<String>,
 ) -> std::io::Result<()> {
     let app = build_router(core, web_dir, setup_tokens, public_domain);
     axum::serve(listener, app).await

@@ -21,7 +21,7 @@ pub struct AppState {
     pub rate_limiter: LoginRateLimiter,
     pub pairing: PairingManager,
     pub pending_totp: auth::PendingTotp,
-    pub public_domain: String,
+    pub public_domain: Option<String>,
 }
 
 pub struct ApiError(pub CoreError);

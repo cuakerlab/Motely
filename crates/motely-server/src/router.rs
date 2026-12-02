@@ -24,7 +24,7 @@ pub fn build_router(
     core: MotelyCore,
     web_dir: Option<PathBuf>,
     setup_tokens: SetupTokenManager,
-    public_domain: String,
+    public_domain: Option<String>,
 ) -> Router {
     let state = AppState {
         core,

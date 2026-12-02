@@ -86,6 +86,42 @@ fn with_cookie(status: StatusCode, cookie: String, body: serde_json::Value) -> R
     (status, headers, Json(body)).into_response()
 }
 
+fn is_valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+pub fn resolve_public_domain(configured: Option<&str>, headers: &HeaderMap) -> Option<String> {
+    if let Some(d) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(d.to_string());
+    }
+    if let Some(xfh) = headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = xfh.split(',').next().map(str::trim) {
+            if is_valid_host(first) {
+                return Some(first.to_string());
+            }
+        }
+    }
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        let host = host.trim();
+        if is_valid_host(host) {
+            return Some(host.to_string());
+        }
+    }
+    None
+}
+
+fn strip_port(host: &str) -> &str {
+    if host.starts_with('[') {
+        host
+    } else {
+        host.split(':').next().unwrap_or(host)
+    }
+}
+
 pub async fn auth_status(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -118,12 +154,14 @@ pub async fn auth_status(
         None => None,
     };
 
+    let public_domain = resolve_public_domain(st.public_domain.as_deref(), &headers);
+
     Ok(Json(json!({
         "initialized": initialized,
         "authenticated": initialized && device_id.is_some(),
         "totp_enabled": totp_enabled,
         "device_id": device_id,
-        "public_domain": st.public_domain,
+        "public_domain": public_domain,
     })))
 }
 
@@ -473,9 +511,15 @@ pub async fn change_passphrase(
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
-pub async fn totp_setup(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn totp_setup(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
     let secret = generate_secret_base32();
-    let uri = otpauth_uri(&secret, "Motely", &st.public_domain);
+    let account = resolve_public_domain(st.public_domain.as_deref(), &headers)
+        .map(|h| strip_port(&h).to_string())
+        .unwrap_or_else(|| "Motely".into());
+    let uri = otpauth_uri(&secret, "Motely", &account);
     *st.pending_totp.lock().unwrap() = Some(secret.clone());
     Ok(Json(json!({ "secret": secret, "otpauth_uri": uri })))
 }
@@ -850,3 +894,44 @@ pub async fn get_audit_log(State(st): State<AppState>) -> Result<impl IntoRespon
 }
 
 pub type PendingTotp = Arc<Mutex<Option<String>>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_public_domain_prefers_configured_then_forwarded_then_host() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-host", HeaderValue::from_static("proxy.example.com, internal.local"));
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8080"));
+
+        assert_eq!(
+            resolve_public_domain(Some("custom.domain.tld"), &h).as_deref(),
+            Some("custom.domain.tld")
+        );
+        assert_eq!(
+            resolve_public_domain(None, &h).as_deref(),
+            Some("proxy.example.com")
+        );
+
+        h.remove("x-forwarded-host");
+        assert_eq!(
+            resolve_public_domain(None, &h).as_deref(),
+            Some("127.0.0.1:8080")
+        );
+    }
+
+    #[test]
+    fn resolve_public_domain_rejects_invalid_hosts_and_strips_port() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-host", HeaderValue::from_static("bad host/<script>"));
+        h.insert(header::HOST, HeaderValue::from_static("notes.example.com:8443"));
+
+        assert_eq!(
+            resolve_public_domain(None, &h).as_deref(),
+            Some("notes.example.com:8443")
+        );
+        assert_eq!(strip_port("notes.example.com:8443"), "notes.example.com");
+        assert_eq!(strip_port("[::1]:8080"), "[::1]:8080");
+    }
+}

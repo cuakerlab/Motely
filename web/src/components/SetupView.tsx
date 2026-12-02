@@ -3,12 +3,12 @@ import { ArrowRight, Check, Copy } from 'lucide-react';
 import { api } from '../api/client';
 
 interface Props {
-  publicDomain?: string;
+  publicDomain?: string | null;
   onDone: () => void;
 }
 
 export function SetupView({ publicDomain, onDone }: Props) {
-  const domain = publicDomain || 'motely.aiepoch.space';
+  const domain = publicDomain || window.location.host;
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [token, setToken] = useState('');
   const [passphrase, setPassphrase] = useState('');

@@ -72,7 +72,7 @@ export interface AuthStatus {
   authenticated: boolean;
   totp_enabled: boolean;
   device_id: string | null;
-  public_domain: string;
+  public_domain: string | null;
 }
 
 export interface DeviceInfo {

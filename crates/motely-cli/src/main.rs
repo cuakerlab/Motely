@@ -31,9 +31,9 @@ enum Command {
         #[arg(long, env = "MOTELY_ADDR", default_value = "127.0.0.1:8080")]
         addr: SocketAddr,
 
-        /// 对外访问域名（用于展示与后续 Passkey RP ID）
-        #[arg(long, env = "MOTELY_DOMAIN", default_value = "motely.aiepoch.space")]
-        domain: String,
+        /// 对外访问域名（可选；未设置时自动从请求 Host 推断）
+        #[arg(long, env = "MOTELY_DOMAIN")]
+        domain: Option<String>,
 
         /// 前端构建产物目录（如 ./web/dist）
         #[arg(long, env = "MOTELY_WEB_DIR")]
@@ -81,6 +81,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Serve { addr, domain, web_dir } => {
             let core = MotelyCore::open(&cli.data_dir, key_override)?;
             let setup_tokens = SetupTokenManager::new();
+            let clean_domain = domain.and_then(|d| {
+                let trimmed = d
+                    .trim()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            });
 
             let initialized = {
                 let db = core.db().lock().unwrap();
@@ -92,7 +101,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[motely] ┌──────────────────────────────────────────────┐");
                 eprintln!("[motely] │ SETUP TOKEN  {token}   (15 min) │");
                 eprintln!("[motely] └──────────────────────────────────────────────┘");
-                eprintln!("[motely] open https://{domain}/ (or http://{addr}/) to complete setup");
+                match &clean_domain {
+                    Some(d) => eprintln!("[motely] open https://{d}/ (or http://{addr}/) to complete setup"),
+                    None => eprintln!("[motely] open http://{addr}/ to complete setup"),
+                }
                 eprintln!();
             }
 
@@ -101,11 +113,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 d.exists().then_some(d)
             });
             let listener = tokio::net::TcpListener::bind(addr).await?;
-            tracing::info!(
-                "motely listening on http://{addr} (domain: https://{domain}, data: {})",
-                cli.data_dir.display()
-            );
-            motely_server::serve(listener, core, resolved_web, setup_tokens, domain).await?;
+            match &clean_domain {
+                Some(d) => tracing::info!(
+                    "motely listening on http://{addr} (domain: https://{d}, data: {})",
+                    cli.data_dir.display()
+                ),
+                None => tracing::info!(
+                    "motely listening on http://{addr} (data: {})",
+                    cli.data_dir.display()
+                ),
+            }
+            motely_server::serve(listener, core, resolved_web, setup_tokens, clean_domain).await?;
         }
         Command::Doctor => {
             let core = MotelyCore::open(&cli.data_dir, key_override)?;

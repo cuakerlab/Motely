@@ -23,7 +23,7 @@ import {
 
 interface Props {
   totpEnabled: boolean;
-  publicDomain?: string;
+  publicDomain?: string | null;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
   onNeedStepUp: (retry: () => Promise<void>) => void;
@@ -31,7 +31,12 @@ interface Props {
 }
 
 export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLoggedOut, onNeedStepUp, onToast }: Props) {
-  const domain = publicDomain || 'motely.aiepoch.space';
+  const domain = publicDomain || window.location.host;
+  const rpId = domain.replace(/:\d+$/, '');
+  const captureUrl =
+    publicDomain && publicDomain !== window.location.host
+      ? `https://${publicDomain}/api/capture`
+      : `${window.location.origin}/api/capture`;
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [curDevId, setCurDevId] = useState('');
   const [recStatus, setRecStatus] = useState<{ remaining: number; total: number }>({ remaining: 0, total: 10 });
@@ -234,7 +239,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
               <span className="st-ico"><Laptop size={16} /></span>
               <div className="st-main">
                 <h4>本机 Passkey 快捷登录 <span className="st-badge">HTTPS 后启用</span></h4>
-                <p>当前为基础通道（零硬件口令）；将 <code>https://{domain}</code> 接入 HTTPS 反代（如 Caddy / Cloudflare Tunnel）后，可在此以 RP ID <code>{domain}</code> 叠加本机 Touch ID / Face ID / Windows PIN 快捷登录。</p>
+                <p>当前为基础通道（零硬件口令）；将 <code>https://{rpId}</code> 接入 HTTPS 反代（如 Caddy / Cloudflare Tunnel）后，可在此以 RP ID <code>{rpId}</code> 叠加本机 Touch ID / Face ID / Windows PIN 快捷登录。</p>
               </div>
             </div>
           </div>
@@ -357,7 +362,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
               <span className="st-ico"><Terminal size={16} /></span>
               <div className="st-main">
                 <h4>Append-only 速记 Token</h4>
-                <p>仅允许向收件箱写入速记（<code>POST https://{domain}/api/capture</code>），完全无权读取任何笔记或附件。</p>
+                <p>仅允许向收件箱写入速记（<code>POST {captureUrl}</code>），完全无权读取任何笔记或附件。</p>
               </div>
               <div className="st-acts">
                 <input
