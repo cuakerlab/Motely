@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-amd64:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust & musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools linux-libc-dev perl make pkg-config file
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build static Linux amd64 binary
+        run: |
+          export CC_x86_64_unknown_linux_musl=musl-gcc
+          export CFLAGS_x86_64_unknown_linux_musl="-idirafter /usr/include/x86_64-linux-gnu"
+          export RUSTFLAGS="-C target-feature=+crt-static"
+          cargo build --release --locked --target x86_64-unknown-linux-musl --bin motely
+          strip target/x86_64_unknown_linux_musl/release/motely
+          file target/x86_64_unknown_linux_musl/release/motely | grep -qE "statically linked|static-pie linked"
+
+      - name: Package release archive & checksum
+        run: |
+          TAG="${GITHUB_REF_NAME:-v$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)}"
+          VER="${TAG#v}"
+          NAME="motely-${VER}-linux-amd64"
+          mkdir -p "dist/${NAME}/bin" "dist/${NAME}/web" "dist/${NAME}/deploy"
+          cp target/x86_64_unknown_linux_musl/release/motely "dist/${NAME}/bin/motely"
+          cp deploy/motely-backup.sh "dist/${NAME}/bin/motely-backup.sh"
+          chmod 755 "dist/${NAME}/bin/motely" "dist/${NAME}/bin/motely-backup.sh"
+          cp -R web/dist "dist/${NAME}/web/dist"
+          for f in install.sh motely.service motely-backup.service motely-backup.timer Caddyfile.example nginx.conf.example docker-compose.yml; do
+            cp "deploy/${f}" "dist/${NAME}/deploy/${f}"
+          done
+          chmod 755 "dist/${NAME}/deploy/install.sh"
+          cd dist
+          tar -czf "${NAME}.tar.gz" "${NAME}"
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-linux-amd64
+          path: dist/*.tar.gz*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          generate_release_notes: true

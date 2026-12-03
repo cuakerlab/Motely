@@ -1,0 +1,51 @@
+services:
+  motely:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: motely:latest
+    container_name: motely
+    restart: unless-stopped
+    ports:
+      - "${MOTELY_BIND_PORT:-127.0.0.1:8080}:8080"
+    environment:
+      MOTELY_ADDR: "0.0.0.0:8080"
+      MOTELY_DATA_DIR: "/data"
+      MOTELY_WEB_DIR: "/app/web/dist"
+      MOTELY_DOMAIN: "${MOTELY_DOMAIN:-}"
+      MOTELY_STORAGE_KEY: "${MOTELY_STORAGE_KEY:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - ./data:/data
+    mem_limit: 512m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: motely-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      motely:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

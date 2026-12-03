@@ -1,0 +1,14 @@
+.git
+.github
+target
+dist
+data
+apps
+prototype
+design
+web/node_modules
+web/dist
+*.key
+*.age
+*.tsbuildinfo
+.DS_Store

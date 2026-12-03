@@ -1,0 +1,16 @@
+# Motely Caddyfile 反向代理参考配置
+# 将 example.com 替换为你的实际域名后使用；Caddy 会自动申请并续期 HTTPS 证书
+
+example.com {
+	encode gzip zstd
+
+	request_body {
+		max_size 55MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+}

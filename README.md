@@ -119,6 +119,69 @@ python3 -m http.server 5174
 
 ---
 
+## 生产部署与一键分发
+
+仓库内置 [deploy/](file:///Users/lishiguang/aiworkspace/Motely/deploy) 部署脚本与容器化模板，所有脚本均通过命令行参数或环境变量配置域名与地址，无硬编码私人信息，适合自用及对外分发。
+
+### 方式一：本地交叉打包并一键部署到远程 Linux 服务器（推荐低配 VPS）
+
+目标服务器无需安装 Rust、Node.js 或 Docker，本机通过 Docker 编译纯静态 `musl` 二进制并安全配置 `systemd` 与反向代理：
+
+```bash
+# 1a. 若远端使用 Caddy：一键打包并安全追加 Caddyfile（自动备份+校验）
+./deploy/deploy-remote.sh \
+  --host user@your-server \
+  --domain notes.example.com \
+  --with-caddy
+
+# 1b. 若远端使用 Nginx + certbot：一键生成独立站点配置并自动签发 HTTPS 证书
+./deploy/deploy-remote.sh \
+  --host user@your-server \
+  --domain notes.example.com \
+  --with-nginx --with-certbot
+
+# 如果只想在本地生成发布包与 SHA256 校验（产物在 dist/）：
+./deploy/build-release.sh --arch amd64
+```
+
+- `--with-caddy` 会备份原 `/etc/caddy/Caddyfile` 并运行 `caddy validate`；`--with-nginx` 仅新增独立站点文件并运行 `nginx -t`，均不会影响服务器上的已有站点或服务。
+- 首次初始化时会在终端打印一次性 `SETUP TOKEN`。
+
+### 方式二：目标服务器直接运行单机安装/升级脚本
+
+```bash
+# 1) 从 GitHub Releases 自动下载对应架构静态包并部署（需先发布 tag）
+sudo ./deploy/install.sh --domain notes.example.com --with-caddy
+
+# 2) 或使用离线发布包直接安装 / 升级（保留现有 /var/lib/motely 与 storage.key）
+sudo ./deploy/install.sh --package ./motely-0.1.0-linux-amd64.tar.gz --domain notes.example.com --with-caddy
+```
+
+### 方式三：Docker Compose 部署
+
+```bash
+cd deploy
+# 启动 Motely（默认仅监听 127.0.0.1:8080，数据持久化在 ./data）
+MOTELY_DOMAIN=notes.example.com docker compose up -d --build
+
+# 如需同时启动内置 Caddy 自动签发 HTTPS 证书（先将 Caddyfile.example 复制并修改为 ./Caddyfile）：
+cp Caddyfile.example Caddyfile
+docker compose --profile caddy up -d --build
+```
+
+### 每日自动加密热备（systemd timer）
+
+`install.sh` 默认会启用 `motely-backup.timer`（每日 03:30 触发）。为避免明文落盘，仅当您在 `/etc/motely/backup.env` 配置了以下任一项时才会生成备份到 `/var/lib/motely/backups`（默认保留 14 天）：
+
+```env
+# 推荐：age 公钥（需宿主机安装 age，私钥离线保管）
+MOTELY_BACKUP_AGE_RECIPIENT=age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# 或：独立高强度加密口令（使用 Argon2id + AES-256-GCM 封装为 .motelybak）
+# MOTELY_BACKUP_PASSPHRASE=your-strong-backup-passphrase
+```
+
+---
+
 ## HTTPS 反向代理部署示例（Caddy）
 
 生产环境建议监听 `127.0.0.1:8080`，并通过 Caddy / Cloudflare Tunnel 等反代开启 HTTPS。当检测到 `X-Forwarded-Proto: https` 时，服务端会话 Cookie 会自动附加 `Secure` 属性：

@@ -1,0 +1,32 @@
+[Unit]
+Description=Motely Personal Encrypted Markdown Note Server
+Documentation=https://github.com/ChuakerLab/Motely
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=motely
+Group=motely
+WorkingDirectory=/opt/motely
+EnvironmentFile=-/etc/motely/motely.env
+ExecStart=/opt/motely/bin/motely serve
+Restart=on-failure
+RestartSec=3s
+
+# 低配服务器内存保护（926MB/1GB VPS 友好）
+MemoryHigh=384M
+MemoryMax=512M
+
+# 最小权限与文件系统隔离
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/motely
+
+[Install]
+WantedBy=multi-user.target
