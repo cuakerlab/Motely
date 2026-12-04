@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -14,11 +14,21 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
-use crate::{keychain_delete_internal, keychain_get_internal, keychain_set_internal, ClientState};
+use crate::ClientState;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClientConfig {
     pub server_url: Option<String>,
+    #[serde(default)]
+    pub close_behavior: Option<String>,
+}
+
+pub fn normalize_close_behavior(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some("background") => "background".to_string(),
+        Some("quit") => "quit".to_string(),
+        _ => "ask".to_string(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -185,9 +195,38 @@ pub fn save_client_config(app: &AppHandle, cfg: &ClientConfig) -> Result<(), Str
     std::fs::write(path, json).map_err(|e| format!("写入配置文件失败: {e}"))
 }
 
-pub fn preload_session_for_server(server_url: &str, session_lock: &Arc<RwLock<Option<String>>>) {
+pub(crate) fn session_store_path(dir: &Path) -> PathBuf {
+    dir.join("session-store.json")
+}
+
+pub(crate) fn load_session_store(dir: &Path) -> HashMap<String, String> {
+    let path = session_store_path(dir);
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub(crate) fn save_session_store(dir: &Path, store: &HashMap<String, String>) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
+    let path = session_store_path(dir);
+    let json = serde_json::to_string_pretty(store).map_err(|e| format!("序列化会话失败: {e}"))?;
+    std::fs::write(&path, json).map_err(|e| format!("写入会话文件失败: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn preload_session_for_server(
+    config_dir: Option<&Path>,
+    server_url: &str,
+    session_lock: &Arc<RwLock<Option<String>>>,
+) {
     let acc = session_account_for(server_url);
-    let saved = keychain_get_internal(&acc).ok().flatten();
+    let saved = config_dir.and_then(|dir| load_session_store(dir).remove(&acc));
     if let Ok(mut guard) = session_lock.write() {
         *guard = saved;
     }
@@ -197,8 +236,13 @@ fn store_session(state: &ClientState, server_url: &str, token: &str) {
     if let Ok(mut guard) = state.session_token.write() {
         *guard = Some(token.to_string());
     }
-    let acc = session_account_for(server_url);
-    let _ = keychain_set_internal(&acc, token);
+    let dir = state.config_dir.read().ok().and_then(|g| g.clone());
+    if let Some(dir) = dir {
+        let acc = session_account_for(server_url);
+        let mut store = load_session_store(&dir);
+        store.insert(acc, token.to_string());
+        let _ = save_session_store(&dir, &store);
+    }
 }
 
 fn clear_session_for(state: &ClientState, server_url: Option<&str>) {
@@ -206,8 +250,14 @@ fn clear_session_for(state: &ClientState, server_url: Option<&str>) {
         *guard = None;
     }
     if let Some(url) = server_url {
-        let acc = session_account_for(url);
-        let _ = keychain_delete_internal(&acc);
+        let dir = state.config_dir.read().ok().and_then(|g| g.clone());
+        if let Some(dir) = dir {
+            let acc = session_account_for(url);
+            let mut store = load_session_store(&dir);
+            if store.remove(&acc).is_some() {
+                let _ = save_session_store(&dir, &store);
+            }
+        }
     }
 }
 
@@ -316,16 +366,30 @@ pub fn set_server_url(
     url: String,
 ) -> Result<String, String> {
     let normalized = normalize_server_url(&url)?;
-    save_client_config(
-        &app,
-        &ClientConfig {
-            server_url: Some(normalized.clone()),
-        },
-    )?;
+    let mut cfg = load_client_config(&app);
+    cfg.server_url = Some(normalized.clone());
+    save_client_config(&app, &cfg)?;
     if let Ok(mut guard) = state.server_url.write() {
         *guard = Some(normalized.clone());
     }
-    preload_session_for_server(&normalized, &state.session_token);
+    let cfg_dir = state.config_dir.read().ok().and_then(|g| g.clone());
+    preload_session_for_server(cfg_dir.as_deref(), &normalized, &state.session_token);
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn set_close_behavior(
+    app: AppHandle,
+    state: tauri::State<'_, ClientState>,
+    behavior: String,
+) -> Result<String, String> {
+    let normalized = normalize_close_behavior(Some(behavior.as_str()));
+    let mut cfg = load_client_config(&app);
+    cfg.close_behavior = Some(normalized.clone());
+    save_client_config(&app, &cfg)?;
+    if let Ok(mut guard) = state.close_behavior.write() {
+        *guard = normalized.clone();
+    }
     Ok(normalized)
 }
 

@@ -1,4 +1,5 @@
 export type ClientRuntime = 'web' | 'tauri' | 'harmony';
+export type CloseBehavior = 'ask' | 'background' | 'quit';
 
 export interface PlatformInfo {
   runtime: ClientRuntime;
@@ -11,6 +12,7 @@ export interface PlatformInfo {
   asset_origin: string;
   server_url: string | null;
   has_session: boolean;
+  close_behavior?: CloseBehavior;
 }
 
 export interface DesktopInfo {
@@ -175,6 +177,7 @@ export async function getPlatformInfo(): Promise<PlatformInfo> {
     asset_origin: '',
     server_url: window.location.origin,
     has_session: false,
+    close_behavior: 'ask',
   };
   cachedPlatformInfo = webInfo;
   return webInfo;
@@ -362,6 +365,33 @@ export async function toggleWindowMaximize(): Promise<void> {
   if (getRuntime() !== 'tauri' || cachedPlatformInfo?.is_mobile) return;
   try {
     await desktopInvoke<void>('toggle_window_maximize');
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function setCloseBehavior(behavior: CloseBehavior): Promise<CloseBehavior> {
+  if (getRuntime() !== 'tauri') return behavior;
+  const saved = await desktopInvoke<CloseBehavior>('set_close_behavior', { behavior });
+  if (cachedPlatformInfo) {
+    cachedPlatformInfo = { ...cachedPlatformInfo, close_behavior: saved };
+  }
+  return saved;
+}
+
+export async function hideMainWindow(): Promise<void> {
+  if (getRuntime() !== 'tauri' || cachedPlatformInfo?.is_mobile) return;
+  try {
+    await desktopInvoke<void>('hide_main_window');
+  } catch {
+    /* ignore */
+  }
+}
+
+export async function quitNativeApp(): Promise<void> {
+  if (getRuntime() !== 'tauri') return;
+  try {
+    await desktopInvoke<void>('quit_app');
   } catch {
     /* ignore */
   }

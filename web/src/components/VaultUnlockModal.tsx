@@ -10,6 +10,7 @@ import {
 import { isNativeApp, keychainGet, keychainSet } from '../platform/bridge';
 
 const KEYCHAIN_ACCOUNT = 'vault-master';
+const VAULT_KEYCHAIN_FLAG = 'motely_vault_keychain_enrolled';
 
 interface Props {
   open: boolean;
@@ -42,7 +43,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
       setHasKeychainSecret(false);
       return;
     }
-    void keychainGet(KEYCHAIN_ACCOUNT).then((v) => setHasKeychainSecret(Boolean(v)));
+    setHasKeychainSecret(localStorage.getItem(VAULT_KEYCHAIN_FLAG) === '1');
   }, [open, native, vaultMeta?.initialized]);
 
   if (!open) return null;
@@ -111,6 +112,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
       if (native && !useRecovery && saveKeychain && !useExplicit) {
         try {
           await keychainSet(KEYCHAIN_ACCOUNT, secret);
+          localStorage.setItem(VAULT_KEYCHAIN_FLAG, '1');
         } catch {
           /* ignore keychain write failure */
         }
@@ -151,6 +153,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     setErr(null);
     const saved = await keychainGet(KEYCHAIN_ACCOUNT);
     if (!saved) {
+      localStorage.removeItem(VAULT_KEYCHAIN_FLAG);
       setErr('系统钥匙串中未找到已保存的保险库主密语');
       setHasKeychainSecret(false);
       return;

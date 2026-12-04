@@ -28,7 +28,7 @@ import {
   RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
-import { isNativeApp, PlatformInfo, saveFile } from '../platform/bridge';
+import { CloseBehavior, isNativeApp, PlatformInfo, saveFile } from '../platform/bridge';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -56,6 +56,8 @@ interface Props {
   publicDomain?: string | null;
   serverUrl?: string | null;
   platformInfo?: PlatformInfo | null;
+  closeBehavior?: CloseBehavior;
+  onCloseBehaviorChange?: (next: CloseBehavior) => void | Promise<void>;
   onSwitchServer?: () => void;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
@@ -68,6 +70,8 @@ export function SettingsView({
   publicDomain,
   serverUrl,
   platformInfo,
+  closeBehavior = 'ask',
+  onCloseBehaviorChange,
   onSwitchServer,
   onTotpChanged,
   onLoggedOut,
@@ -277,6 +281,35 @@ export function SettingsView({
                   </div>
                 )}
               </div>
+              {!platformInfo?.is_mobile && onCloseBehaviorChange && (
+                <div className="st-row">
+                  <span className="st-ico"><Activity size={16} /></span>
+                  <div className="st-main">
+                    <h4>关闭主窗口时</h4>
+                    <p>后台运行可从菜单栏托盘或 Dock 一键唤起，支持 ⌥Space 全局速记。</p>
+                  </div>
+                  <div className="st-acts">
+                    <div className="seg" role="group" aria-label="关闭主窗口行为">
+                      {(
+                        [
+                          { id: 'ask', label: '每次询问' },
+                          { id: 'background', label: '后台运行' },
+                          { id: 'quit', label: '直接退出' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={closeBehavior === opt.id ? 'on' : ''}
+                          onClick={() => void onCloseBehaviorChange(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}

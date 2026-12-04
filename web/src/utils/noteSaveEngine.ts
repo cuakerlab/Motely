@@ -190,3 +190,174 @@ export class NoteSaveCoordinator {
     return 'started';
   }
 }
+
+export const DRAFT_NOTE_PREFIX = 'draft:';
+
+export function isDraftNoteId(id: string | null | undefined): boolean {
+  return typeof id === 'string' && id.startsWith(DRAFT_NOTE_PREFIX);
+}
+
+export function createDraftNoteId(): string {
+  const uid =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${DRAFT_NOTE_PREFIX}${uid}`;
+}
+
+export interface DraftEntry<
+  TNote extends { id: string; notebook_id: string },
+  TSummary extends { id: string; notebook_id: string; title: string; pinned: boolean; tags: string[]; updated_at: number },
+> {
+  draftId: string;
+  notebookId: string;
+  note: TNote;
+  summary: TSummary;
+  promise: Promise<TNote | null> | null;
+  realNote: TNote | null;
+  failed: boolean;
+  deleted: boolean;
+  pendingDraft: { title: string; bodyMd: string } | null;
+}
+
+/**
+ * 乐观新建笔记生命周期注册表：支持 0ms 打开空白页、后台创建、草稿追随与 draftId -> realId 无感转正
+ */
+export class DraftNoteRegistry<
+  TNote extends { id: string; notebook_id: string; title: string; body_md: string },
+  TSummary extends { id: string; notebook_id: string; title: string; pinned: boolean; tags: string[]; updated_at: number },
+> {
+  private entries = new Map<string, DraftEntry<TNote, TSummary>>();
+  private draftToReal = new Map<string, string>();
+  private realToEntry = new Map<string, DraftEntry<TNote, TSummary>>();
+
+  register(
+    draftId: string,
+    note: TNote,
+    summary: TSummary,
+    promise: Promise<TNote | null>,
+  ): DraftEntry<TNote, TSummary> {
+    const existing = this.entries.get(draftId);
+    if (existing) {
+      existing.promise = promise;
+      existing.failed = false;
+      existing.note = note;
+      existing.summary = summary;
+      return existing;
+    }
+    const entry: DraftEntry<TNote, TSummary> = {
+      draftId,
+      notebookId: note.notebook_id,
+      note,
+      summary,
+      promise,
+      realNote: null,
+      failed: false,
+      deleted: false,
+      pendingDraft: null,
+    };
+    this.entries.set(draftId, entry);
+    return entry;
+  }
+
+  updateDraftContent(draftId: string, title: string, bodyMd: string): void {
+    const entry = this.entries.get(draftId);
+    if (!entry) return;
+    entry.pendingDraft = { title, bodyMd };
+    entry.note = { ...entry.note, title, body_md: bodyMd };
+    entry.summary = {
+      ...entry.summary,
+      title,
+      updated_at: Date.now(),
+    };
+  }
+
+  markResolved(draftId: string, realNote: TNote): void {
+    const entry = this.entries.get(draftId);
+    if (!entry) return;
+    entry.realNote = realNote;
+    entry.promise = null;
+    entry.failed = false;
+    this.draftToReal.set(draftId, realNote.id);
+    this.realToEntry.set(realNote.id, entry);
+  }
+
+  markFailed(draftId: string): void {
+    const entry = this.entries.get(draftId);
+    if (!entry) return;
+    entry.failed = true;
+    entry.promise = null;
+  }
+
+  markDeleted(draftId: string): void {
+    const entry = this.entries.get(draftId);
+    if (!entry) return;
+    entry.deleted = true;
+  }
+
+  getEntry(id: string): DraftEntry<TNote, TSummary> | undefined {
+    return this.entries.get(id) ?? this.realToEntry.get(id);
+  }
+
+  getRealNote(id: string): TNote | null {
+    return this.getEntry(id)?.realNote ?? null;
+  }
+
+  getRealId(id: string): string {
+    return this.draftToReal.get(id) ?? id;
+  }
+
+  isCreating(id: string): boolean {
+    const entry = this.entries.get(id);
+    return Boolean(entry && entry.promise && !entry.realNote && !entry.deleted);
+  }
+
+  isFailed(id: string): boolean {
+    const entry = this.entries.get(id);
+    return Boolean(entry && entry.failed && !entry.realNote && !entry.deleted);
+  }
+
+  async resolveNote(id: string): Promise<TNote | null> {
+    const entry = this.getEntry(id);
+    if (!entry) return null;
+    if (entry.deleted) return null;
+    if (entry.realNote) return entry.realNote;
+    if (entry.promise) {
+      return await entry.promise;
+    }
+    return null;
+  }
+
+  mergeIntoList(serverList: TSummary[], filter: { type: string; value?: string }): TSummary[] {
+    const deletedRealIds = new Set<string>();
+    const pendingItems: TSummary[] = [];
+
+    for (const entry of this.entries.values()) {
+      if (entry.deleted && entry.realNote) {
+        deletedRealIds.add(entry.realNote.id);
+      }
+      if (entry.realNote || entry.deleted) continue;
+      const matches =
+        filter.type === 'all' ||
+        (filter.type === 'nb' && entry.notebookId === filter.value);
+      if (matches) {
+        pendingItems.push(entry.summary);
+      }
+    }
+
+    const seen = new Set<string>();
+    const merged: TSummary[] = [];
+    for (const item of pendingItems) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    for (const item of serverList) {
+      if (deletedRealIds.has(item.id) || seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+    return merged;
+  }
+}

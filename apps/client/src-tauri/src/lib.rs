@@ -40,11 +40,14 @@ pub struct PlatformInfo {
     pub asset_origin: String,
     pub server_url: Option<String>,
     pub has_session: bool,
+    pub close_behavior: String,
 }
 
 pub struct ClientState {
     pub shortcut_registered: Arc<AtomicBool>,
     pub quitting: Arc<AtomicBool>,
+    pub config_dir: Arc<RwLock<Option<std::path::PathBuf>>>,
+    pub close_behavior: Arc<RwLock<String>>,
     pub server_url: Arc<RwLock<Option<String>>>,
     pub session_token: Arc<RwLock<Option<String>>>,
     pub http: reqwest::Client,
@@ -144,6 +147,12 @@ fn get_platform_info(state: tauri::State<'_, ClientState>) -> PlatformInfo {
         .ok()
         .map(|g| g.is_some())
         .unwrap_or(false);
+    let close_behavior = state
+        .close_behavior
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_else(|| "ask".to_string());
     PlatformInfo {
         runtime: "tauri".to_string(),
         os: std::env::consts::OS.to_string(),
@@ -159,6 +168,7 @@ fn get_platform_info(state: tauri::State<'_, ClientState>) -> PlatformInfo {
         asset_origin: asset_origin_for_current_os().to_string(),
         server_url,
         has_session,
+        close_behavior,
     }
 }
 
@@ -225,11 +235,30 @@ fn toggle_window_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn hide_main_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        window
+            .hide()
+            .map_err(|e| format!("隐藏主窗口失败: {e}"))?;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = window;
+    Ok(())
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, state: tauri::State<'_, ClientState>) {
+    state.quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
         let _ = win.unminimize();
+        let _ = win.show();
         let _ = win.set_focus();
     }
 }
@@ -351,8 +380,12 @@ pub fn run() {
     let shortcut_flag = Arc::new(AtomicBool::new(false));
     let setup_flag = shortcut_flag.clone();
     let quitting_flag = Arc::new(AtomicBool::new(false));
+    let config_dir_lock = Arc::new(RwLock::new(None));
+    let close_behavior_lock = Arc::new(RwLock::new("ask".to_string()));
     let server_url_lock = Arc::new(RwLock::new(None));
     let session_lock = Arc::new(RwLock::new(None));
+    let setup_config_dir = config_dir_lock.clone();
+    let setup_close_behavior = close_behavior_lock.clone();
     let setup_server_lock = server_url_lock.clone();
     let setup_session_lock = session_lock.clone();
 
@@ -366,6 +399,8 @@ pub fn run() {
         .manage(ClientState {
             shortcut_registered: shortcut_flag,
             quitting: quitting_flag,
+            config_dir: config_dir_lock,
+            close_behavior: close_behavior_lock,
             server_url: server_url_lock,
             session_token: session_lock,
             http: http_client,
@@ -383,20 +418,51 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.app_handle().state::<ClientState>();
                 if !state.quitting.load(Ordering::SeqCst) && window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    let behavior = state
+                        .close_behavior
+                        .read()
+                        .ok()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|| "ask".to_string());
+                    match behavior.as_str() {
+                        "background" => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                        "quit" => {
+                            state.quitting.store(true, Ordering::SeqCst);
+                            window.app_handle().exit(0);
+                        }
+                        _ => {
+                            api.prevent_close();
+                            if let Some(win) = window.app_handle().get_webview_window("main") {
+                                let _ = win.eval(
+                                    "window.dispatchEvent(new CustomEvent('motely:close-requested'))",
+                                );
+                            }
+                        }
+                    }
                 }
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = (window, event);
         })
         .setup(move |app| {
+            let cfg_dir = app.path().app_config_dir().ok();
+            if let Ok(mut g) = setup_config_dir.write() {
+                *g = cfg_dir.clone();
+            }
+
             let cfg = net::load_client_config(app.handle());
+            let initial_close = net::normalize_close_behavior(cfg.close_behavior.as_deref());
+            if let Ok(mut g) = setup_close_behavior.write() {
+                *g = initial_close;
+            }
             if let Some(url) = cfg.server_url.as_deref() {
                 if let Ok(mut g) = setup_server_lock.write() {
                     *g = Some(url.to_string());
                 }
-                net::preload_session_for_server(url, &setup_session_lock);
+                net::preload_session_for_server(cfg_dir.as_deref(), url, &setup_session_lock);
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -434,8 +500,11 @@ pub fn run() {
             copy_secret_with_ttl,
             start_window_drag,
             toggle_window_maximize,
+            hide_main_window,
+            quit_app,
             net::get_server_url,
             net::set_server_url,
+            net::set_close_behavior,
             net::clear_session,
             net::probe_server,
             net::native_http_request,
@@ -509,10 +578,52 @@ mod tests {
             asset_origin: asset_origin_for_current_os().into(),
             server_url: Some("https://notes.example.com".into()),
             has_session: true,
+            close_behavior: "background".into(),
         };
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"runtime\":\"tauri\""));
         assert!(json.contains("motely-asset://"));
+        assert!(json.contains("\"close_behavior\":\"background\""));
+    }
+
+    #[test]
+    fn close_behavior_and_session_store_persist_with_restricted_mode() {
+        assert_eq!(net::normalize_close_behavior(None), "ask");
+        assert_eq!(net::normalize_close_behavior(Some("background")), "background");
+        assert_eq!(net::normalize_close_behavior(Some("quit")), "quit");
+        assert_eq!(net::normalize_close_behavior(Some("invalid")), "ask");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "motely_session_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let srv = "https://motely.aiepoch.space";
+        let acc = net::session_account_for(srv);
+
+        let mut store = std::collections::HashMap::new();
+        store.insert(acc.clone(), "tok_secret_123".to_string());
+        net::save_session_store(&tmp, &store).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(net::session_store_path(&tmp))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let lock = Arc::new(RwLock::new(None));
+        net::preload_session_for_server(Some(&tmp), srv, &lock);
+        assert_eq!(lock.read().unwrap().as_deref(), Some("tok_secret_123"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
