@@ -1,0 +1,25 @@
+# Motely 家庭内网客户端 frpc 参考配置（frp v0.60+ TOML 格式）
+# 由 install-frp.sh --role client 自动生成；手工部署时请替换 serverAddr 与 auth.token
+serverAddr = "YOUR_VPS_IP_OR_DOMAIN"
+serverPort = 7000
+
+# 断网或 VPS 重启后持续重试，不退出进程
+loginFailExit = false
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_STRONG_RANDOM_TOKEN"
+
+transport.tls.enable = true
+transport.heartbeatInterval = 30
+transport.heartbeatTimeout = 90
+
+log.to = "console"
+log.level = "info"
+
+[[proxies]]
+name = "motely-http"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 18080
+transport.useCompression = true

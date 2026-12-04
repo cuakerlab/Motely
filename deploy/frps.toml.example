@@ -1,0 +1,22 @@
+# Motely 公网 VPS 端 frps 参考配置（frp v0.60+ TOML 格式）
+# 由 install-frp.sh --role server 自动生成；手工部署时请先替换 auth.token 与端口
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+# 仅绑定 VPS 本地回环地址：公网用户必须经 Caddy/Nginx HTTPS 反代访问，禁止绕过 TLS 直连
+proxyBindAddr = "127.0.0.1"
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_STRONG_RANDOM_TOKEN"
+
+# 强制使用 TLS 加密隧道通信，防止家庭与 VPS 之间传输明文流量
+transport.tls.force = true
+transport.heartbeatTimeout = 90
+
+# 仅允许客户端映射指定的内部转发端口
+allowPorts = [
+  { single = 18080 },
+]
+
+log.to = "console"
+log.level = "info"

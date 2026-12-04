@@ -121,57 +121,92 @@ python3 -m http.server 5174
 
 ## 生产部署与一键分发
 
-仓库内置 [deploy/](file:///Users/lishiguang/aiworkspace/Motely/deploy) 部署脚本与容器化模板，所有脚本均通过命令行参数或环境变量配置域名与地址，无硬编码私人信息，适合自用及对外分发。
+仓库内置 [deploy/](deploy/) 部署脚本与容器化模板，所有配置均在安装向导中引导填写或通过参数 / 环境变量传入，无硬编码私人信息，适合低配 Linux VPS 自用及对外分发。
 
-### 方式一：本地交叉打包并一键部署到远程 Linux 服务器（推荐低配 VPS）
+### 方式一（推荐）：单条命令在线一键安装 / 升级 / 管理
 
-目标服务器无需安装 Rust、Node.js 或 Docker，本机通过 Docker 编译纯静态 `musl` 二进制并安全配置 `systemd` 与反向代理：
+目标 Linux 服务器（Debian / Ubuntu / RHEL / AlmaLinux / Rocky / Fedora / openSUSE，支持 `x86_64` 与 `arm64`）无需安装 Rust、Node.js 或 Docker，直接运行：
 
 ```bash
-# 1a. 若远端使用 Caddy：一键打包并安全追加 Caddyfile（自动备份+校验）
-./deploy/deploy-remote.sh \
-  --host user@your-server \
-  --domain notes.example.com \
-  --with-caddy
-
-# 1b. 若远端使用 Nginx + certbot：一键生成独立站点配置并自动签发 HTTPS 证书
-./deploy/deploy-remote.sh \
-  --host user@your-server \
-  --domain notes.example.com \
-  --with-nginx --with-certbot
-
-# 如果只想在本地生成发布包与 SHA256 校验（产物在 dist/）：
-./deploy/build-release.sh --arch amd64
+# 交互式安装向导（逐项引导配置域名、Caddy/Nginx 自动 HTTPS、监听地址、防火墙与加密备份）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh
 ```
 
-- `--with-caddy` 会备份原 `/etc/caddy/Caddyfile` 并运行 `caddy validate`；`--with-nginx` 仅新增独立站点文件并运行 `nginx -t`，均不会影响服务器上的已有站点或服务。
-- 首次初始化时会在终端打印一次性 `SETUP TOKEN`。
-
-### 方式二：目标服务器直接运行单机安装/升级脚本
+常用操作与无人值守参数（通过 `sh -s --` 传入）：
 
 ```bash
-# 1) 从 GitHub Releases 自动下载对应架构静态包并部署（需先发布 tag）
-sudo ./deploy/install.sh --domain notes.example.com --with-caddy
+# 国内服务器可加 GitHub 下载加速前缀
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- --github-proxy https://ghfast.top/
 
-# 2) 或使用离线发布包直接安装 / 升级（保留现有 /var/lib/motely 与 storage.key）
-sudo ./deploy/install.sh --package ./motely-0.1.0-linux-amd64.tar.gz --domain notes.example.com --with-caddy
+# 无人值守部署（自动配置域名、安装并配置 Caddy 签发 HTTPS 证书、放行防火墙）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- \
+  --domain notes.example.com --proxy caddy -y
+
+# 查看状态 / 沿用配置一键升级 / 重新配置 / 卸载（卸载默认保留数据与 storage.key）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- status
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- upgrade
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- reconfigure
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- uninstall
+
+# 使用离线发布包安装 / 升级
+sudo sh ./deploy/install.sh --package ./motely-0.1.0-linux-amd64.tar.gz
+```
+
+- 选择 Caddy 时自动备份原 `Caddyfile` 并执行 `caddy validate`；选择 Nginx 时仅新增独立站点配置并执行 `nginx -t`（可选配合 `certbot` 申请证书），均不会覆盖服务器上的其他站点。
+- 若服务器尚未安装所选反代或 `age`，向导会询问是否通过系统包管理器自动安装。
+- 首次初始化时会在终端打印一次性 `SETUP TOKEN`。
+
+### 方式二：本地打包并一键远程部署（离线 / 部署未发布本地代码）
+
+适合目标服务器无法直接访问 GitHub，或需要把本地尚未发 tag 的改动直接部署到服务器：
+
+```bash
+# 交互模式：询问服务器 SSH 地址，在本地通过 Docker 编译静态包后上传，并在远端弹出同样的引导向导
+./deploy/deploy-remote.sh
+
+# 传参直通模式（支持 --skip-build 复用 dist/ 已有包）
+./deploy/deploy-remote.sh --host user@your-server --domain notes.example.com --proxy caddy -y
+
+# 仅在本地生成发布包与 SHA256 校验（产物在 dist/）：
+./deploy/build-release.sh --arch amd64
 ```
 
 ### 方式三：Docker Compose 部署
 
 ```bash
 cd deploy
-# 启动 Motely（默认仅监听 127.0.0.1:8080，数据持久化在 ./data）
+# 启动 Motely（默认仅监听 127.0.0.1:8080，数据持久化在命名卷 motely_data）
 MOTELY_DOMAIN=notes.example.com docker compose up -d --build
 
-# 如需同时启动内置 Caddy 自动签发 HTTPS 证书（先将 Caddyfile.example 复制并修改为 ./Caddyfile）：
-cp Caddyfile.example Caddyfile
-docker compose --profile caddy up -d --build
+# 同时启动内置 Caddy 自动签发 HTTPS 证书（自动读取 MOTELY_DOMAIN 并反代至 motely:8080）
+MOTELY_DOMAIN=notes.example.com docker compose --profile caddy up -d --build
 ```
+
+### 方式四：家庭内网服务器 + 公网 VPS（frp 内网穿透）
+
+如果希望把笔记与附件数据留在家里内网 Linux 电脑（无公网 IP 或家宽封禁 `80/443` 端口），可用一台公网 VPS 通过强制 TLS 的 `frp` 隧道转发流量，由 VPS 侧 Caddy/Nginx 自动签发域名 HTTPS 证书，转发端口仅绑定 VPS 本地回环 `127.0.0.1`：
+
+```text
+浏览器 ─HTTPS─▶ 公网 VPS (Caddy/Nginx + frps:7000) ◄─TLS隧道─ 家里电脑 (frpc + Motely:8080)
+```
+
+```bash
+# 1. 在公网 VPS 运行（配置 frps + Caddy/Nginx HTTPS，并自动生成随机 auth.token）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# 2. 在家里内网电脑运行（直接粘贴上一步生成的命令或按向导输入 VPS IP 与 token，可顺带安装 Motely）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# 常用管理（status / upgrade / reconfigure / uninstall）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh -s -- status
+```
+
+- 公网 VPS 安全组需放行 `80`、`443` 与隧道通信端口（默认 `7000`），**切勿放行**内部转发端口（默认 `18080`）。
+- 完整架构说明、安全组清单、手工配置与排查指南见 [deploy/FRP_DEPLOY.md](deploy/FRP_DEPLOY.md)；参考配置见 [frps.toml.example](deploy/frps.toml.example) 与 [frpc.toml.example](deploy/frpc.toml.example)。
 
 ### 每日自动加密热备（systemd timer）
 
-`install.sh` 默认会启用 `motely-backup.timer`（每日 03:30 触发）。为避免明文落盘，仅当您在 `/etc/motely/backup.env` 配置了以下任一项时才会生成备份到 `/var/lib/motely/backups`（默认保留 14 天）：
+`install.sh` 默认会启用 `motely-backup.timer`（每日 03:30 触发）。向导中可直接选择 `age` 公钥加密或独立高强度口令加密（配置写入 `/etc/motely/backup.env`，权限 `600`，且备份执行时口令仅通过环境变量传递、不出现在进程参数中）；未配置加密方式时不会生成明文备份：
 
 ```env
 # 推荐：age 公钥（需宿主机安装 age，私钥离线保管）

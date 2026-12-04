@@ -15,8 +15,10 @@ services:
       MOTELY_DOMAIN: "${MOTELY_DOMAIN:-}"
       MOTELY_STORAGE_KEY: "${MOTELY_STORAGE_KEY:-}"
       RUST_LOG: "${RUST_LOG:-info}"
+    # 使用命名卷避免宿主机自动创建 root 目录导致非 root 容器用户无写权限；
+    # 若需绑定宿主机目录，请先手动 mkdir -p ./data && chown 100:101 ./data 后改为 ./data:/data
     volumes:
-      - ./data:/data
+      - motely_data:/data
     mem_limit: 512m
     read_only: true
     tmpfs:
@@ -38,14 +40,17 @@ services:
     depends_on:
       motely:
         condition: service_healthy
+    environment:
+      MOTELY_DOMAIN: "${MOTELY_DOMAIN:-localhost}"
     ports:
       - "80:80"
       - "443:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${MOTELY_CADDYFILE:-./Caddyfile.docker.example}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
 
 volumes:
+  motely_data:
   caddy_data:
   caddy_config:

@@ -100,7 +100,6 @@ rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/bin" "${STAGE_DIR}/web" "${STAGE_DIR}/deploy"
 
 TARGET_ENV="${MUSL_TARGET//-/_}"
-TARGET_ENV_UPPER="$(echo "${TARGET_ENV}" | tr '[:lower:]' '[:upper:]')"
 
 if [[ "${USE_TUNA}" == "true" ]]; then
   echo "    已启用清华 Cargo 镜像与本地缓存加速"
@@ -145,16 +144,16 @@ cp -R "${ROOT_DIR}/web/dist" "${STAGE_DIR}/web/dist"
 cp "${SCRIPT_DIR}/motely-backup.sh" "${STAGE_DIR}/bin/motely-backup.sh"
 chmod 755 "${STAGE_DIR}/bin/motely-backup.sh"
 
-for f in install.sh motely.service motely-backup.service motely-backup.timer Caddyfile.example nginx.conf.example docker-compose.yml; do
+for f in install.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
   cp "${SCRIPT_DIR}/${f}" "${STAGE_DIR}/deploy/${f}"
 done
-chmod 755 "${STAGE_DIR}/deploy/install.sh"
+chmod 755 "${STAGE_DIR}/deploy/install.sh" "${STAGE_DIR}/deploy/install-frp.sh"
 
 echo "==> [4/4] 打包压缩并生成 SHA256 校验"
 TAR_FILE="${STAGE_NAME}.tar.gz"
 (
   cd "${DIST_DIR}"
-  tar -czf "${TAR_FILE}" "${STAGE_NAME}"
+  COPYFILE_DISABLE=1 tar -czf "${TAR_FILE}" "${STAGE_NAME}"
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "${TAR_FILE}" > "${TAR_FILE}.sha256"
   else

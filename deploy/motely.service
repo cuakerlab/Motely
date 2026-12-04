@@ -1,6 +1,6 @@
 [Unit]
 Description=Motely Personal Encrypted Markdown Note Server
-Documentation=https://github.com/ChuakerLab/Motely
+Documentation=https://github.com/cuakerlab/Motely
 After=network-online.target
 Wants=network-online.target
 
