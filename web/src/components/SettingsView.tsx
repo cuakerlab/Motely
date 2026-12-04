@@ -28,20 +28,12 @@ import {
   RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
+import { isNativeApp, PlatformInfo, saveFile } from '../platform/bridge';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function triggerDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function backupKindLabel(kind: string): { text: string; tone?: 'green' | 'red' } {
@@ -62,17 +54,40 @@ function backupKindLabel(kind: string): { text: string; tone?: 'green' | 'red' }
 interface Props {
   totpEnabled: boolean;
   publicDomain?: string | null;
+  serverUrl?: string | null;
+  platformInfo?: PlatformInfo | null;
+  onSwitchServer?: () => void;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
   onNeedStepUp: (retry: () => Promise<void>) => void;
   onToast: (msg: string) => void;
 }
 
-export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLoggedOut, onNeedStepUp, onToast }: Props) {
-  const domain = publicDomain || window.location.host;
+export function SettingsView({
+  totpEnabled,
+  publicDomain,
+  serverUrl,
+  platformInfo,
+  onSwitchServer,
+  onTotpChanged,
+  onLoggedOut,
+  onNeedStepUp,
+  onToast,
+}: Props) {
+  const native = isNativeApp();
+  const parsedServerHost = (() => {
+    if (!serverUrl) return null;
+    try {
+      return new URL(serverUrl).host;
+    } catch {
+      return null;
+    }
+  })();
+  const domain = parsedServerHost || publicDomain || window.location.host;
   const rpId = domain.replace(/:\d+$/, '');
-  const captureUrl =
-    publicDomain && publicDomain !== window.location.host
+  const captureUrl = serverUrl
+    ? `${serverUrl.replace(/\/+$/, '')}/api/capture`
+    : publicDomain && publicDomain !== window.location.host
       ? `https://${publicDomain}/api/capture`
       : `${window.location.origin}/api/capture`;
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
@@ -229,10 +244,42 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
   return (
     <div className="settings-pane">
       <div className="st-inner">
-        <div className="st-title">SETTINGS</div>
+        <div className="st-title" data-tauri-drag-region>SETTINGS</div>
         <p className="st-lead">
           无账号、零硬件依赖的身份与安全中心。访问口令在任意内网与设备开箱即用；可在下方开启 TOTP、管理设备或创建只写速记 Token。
         </p>
+
+        {native && (
+          <div className="st-sec">
+            <div className="st-head"><span>// 00</span> 客户端与服务器</div>
+            <div className="st-card">
+              <div className="st-row">
+                <span className="st-ico"><Laptop size={16} /></span>
+                <div className="st-main">
+                  <h4>
+                    当前连接：{serverUrl || domain}
+                    <span className="st-badge green">
+                      {platformInfo ? `${platformInfo.os.toUpperCase()} · ${platformInfo.arch}` : 'NATIVE'}
+                    </span>
+                  </h4>
+                  <p>
+                    客户端 v{platformInfo?.version || '0.1.1'}
+                    {platformInfo?.shortcut
+                      ? ` · 全局速记快捷键 ${platformInfo.shortcut}（${platformInfo.shortcut_registered ? '已启用' : '被系统占用'}）`
+                      : ''}
+                  </p>
+                </div>
+                {onSwitchServer && (
+                  <div className="st-acts">
+                    <button className="btn-ghost" onClick={onSwitchServer}>
+                      切换服务器
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* 01 登录与身份 */}
         <div className="st-sec">
@@ -643,7 +690,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                             include_attachments: bakIncludeAtt,
                           });
                           const { blob, filename } = await api.downloadBackup(res.file.name);
-                          triggerDownload(blob, filename);
+                          await saveFile(blob, filename);
                           setBakPass('');
                           setBakPass2('');
                           await loadAll();
@@ -719,7 +766,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                               onClick={() =>
                                 void runSensitive(async () => {
                                   const { blob, filename } = await api.downloadBackup(b.name);
-                                  triggerDownload(blob, filename);
+                                  await saveFile(blob, filename);
                                   onToast(`已下载 ${filename}`);
                                 })
                               }
@@ -960,7 +1007,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                       setExporting(true);
                       try {
                         const { blob, filename } = await api.downloadExportZip();
-                        triggerDownload(blob, filename);
+                        await saveFile(blob, filename);
                         onToast(`已导出 ${filename}`);
                       } finally {
                         setExporting(false);

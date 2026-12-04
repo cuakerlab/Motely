@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title-d desc-d">
+  <title id="title-d">Motely Concept D — Monolith Cursor M</title>
+  <desc id="desc-d">Deep ink squircle with geometric warm paper M wings and vermilion editor cursor pillar.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#0F0E15" stroke="#FAF6EE" stroke-opacity="0.18" stroke-width="2"/>
+  <path d="M114 376V140h54l76 130 76-130h18v96l-82 140h-24l-64-112v112h-54z" fill="#FAF6EE"/>
+  <rect x="354" y="122" width="44" height="268" rx="10" fill="#F43D3F"/>
+</svg>

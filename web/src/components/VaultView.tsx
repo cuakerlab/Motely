@@ -349,7 +349,7 @@ export function VaultView({
     <div className="vault-shell">
       <div className="vault-list-pane">
         <div className="vh">
-          <div className="vh-top">
+          <div className="vh-top" data-tauri-drag-region>
             <span className="vh-title">VAULT</span>
             <span className="autolock mono" title="无操作自动锁定">
               <i className="lock-dot" />

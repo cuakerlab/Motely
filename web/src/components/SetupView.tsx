@@ -1,14 +1,28 @@
 import { useState } from 'react';
-import { ArrowRight, Check, Copy } from 'lucide-react';
+import { ArrowRight, Check, Copy, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
+import { BrandLogo } from './BrandLogo';
 
 interface Props {
   publicDomain?: string | null;
+  serverUrl?: string | null;
+  onSwitchServer?: () => void;
   onDone: () => void;
 }
 
-export function SetupView({ publicDomain, onDone }: Props) {
-  const domain = publicDomain || window.location.host;
+function formatServerHost(serverUrl?: string | null, publicDomain?: string | null): string {
+  if (serverUrl) {
+    try {
+      return new URL(serverUrl).host;
+    } catch {
+      return serverUrl;
+    }
+  }
+  return publicDomain || window.location.host;
+}
+
+export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: Props) {
+  const domain = formatServerHost(serverUrl, publicDomain);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [token, setToken] = useState('');
   const [passphrase, setPassphrase] = useState('');
@@ -53,13 +67,20 @@ export function SetupView({ publicDomain, onDone }: Props) {
   return (
     <div className="auth-shell">
       <div className="auth-grid-bg" />
-      <div className="auth-top">
+      <div className="auth-top" data-tauri-drag-region>
         <div className="brand">
-          <span className="brand-mark">M</span>
+          <BrandLogo />
           <span className="brand-word">MOTELY</span>
           <span className="brand-cn">微记</span>
         </div>
-        <span className="server-pill"><i className="d" />{domain} · ZERO-HARDWARE AUTH</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="server-pill"><i className="d" />{domain} · ZERO-HARDWARE AUTH</span>
+          {onSwitchServer && (
+            <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
+              切换服务器
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="auth-card wide">
@@ -93,8 +114,20 @@ export function SetupView({ publicDomain, onDone }: Props) {
               />
             </label>
             {err && <div className="auth-err">{err}</div>}
-            <button className="btn-red auth-btn" disabled={busy || !token.trim()} onClick={() => void handleVerifyToken()}>
-              验证令牌 <ArrowRight size={16} />
+            <button
+              className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
+              disabled={busy || !token.trim()}
+              onClick={() => void handleVerifyToken()}
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={16} className="spin" /> 验证令牌中…
+                </>
+              ) : (
+                <>
+                  验证令牌 <ArrowRight size={16} />
+                </>
+              )}
             </button>
           </>
         )}
@@ -123,8 +156,20 @@ export function SetupView({ publicDomain, onDone }: Props) {
               />
             </label>
             {err && <div className="auth-err">{err}</div>}
-            <button className="btn-red auth-btn" disabled={busy} onClick={() => void handleFinishPassphrase()}>
-              确认并生成恢复码 <ArrowRight size={16} />
+            <button
+              className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
+              disabled={busy}
+              onClick={() => void handleFinishPassphrase()}
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={16} className="spin" /> 初始化中…
+                </>
+              ) : (
+                <>
+                  确认并生成恢复码 <ArrowRight size={16} />
+                </>
+              )}
             </button>
           </>
         )}

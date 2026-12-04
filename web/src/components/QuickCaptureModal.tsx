@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { RefreshCw, Send, WifiOff, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, RefreshCw, Send, WifiOff, X } from 'lucide-react';
 
 interface Props {
   open: boolean;
@@ -21,6 +21,16 @@ export function QuickCaptureModal({
   const [title, setTitle] = useState('');
   const [bodyMd, setBodyMd] = useState('');
   const [busy, setBusy] = useState(false);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -66,12 +76,19 @@ export function QuickCaptureModal({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="例如：临时灵感 / 会议纪要"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                bodyRef.current?.focus();
+              }
+            }}
           />
         </label>
 
         <label className="modal-field">
           <span>速记正文（Markdown）</span>
           <textarea
+            ref={bodyRef}
             className="qc-textarea"
             rows={5}
             value={bodyMd}
@@ -104,11 +121,12 @@ export function QuickCaptureModal({
             <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
             <button
               type="button"
-              className="btn-red"
+              className={`btn-red${busy ? ' is-busy' : ''}`}
               disabled={busy || (!bodyMd.trim() && !title.trim())}
               onClick={() => void handleSave()}
             >
-              <Send size={13} /> {busy ? '提交中…' : online ? '写入收件箱' : '加入待发队列'}
+              {busy ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
+              {busy ? '提交中…' : online ? '写入收件箱' : '加入待发队列'}
             </button>
           </div>
         </div>

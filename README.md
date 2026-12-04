@@ -40,7 +40,7 @@ Motely/
 │   ├── motely-server/         # Axum HTTP 服务、认证中间件与静态前端托管
 │   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / backup / auth reset）
 ├── apps/
-│   └── desktop/src-tauri/     # Tauri 2 轻客户端（桌面钥匙串与全局快捷键；含 staticlib/cdylib 移动端入口配置）
+│   └── client/src-tauri/      # Tauri 2 跨端客户端（macOS/Windows/Android/iOS；原生桥接、钥匙串与全局快捷键）
 ├── web/                       # React 19 + Vite + CodeMirror 6 前端（含离线缓存、待发队列与增量同步）
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）
 └── design/                    # 视觉参考与设计素材
@@ -277,8 +277,11 @@ cargo build --bin motely
 # 前端类型检查与打包
 cd web && npm run build
 
-# Tauri 2 桌面与移动端配置校验及单元测试（桌面环境）
-cd apps/desktop/src-tauri && cargo test
+# Tauri 2 跨端客户端单元测试（桌面环境）
+cd apps/client/src-tauri && cargo test
+
+# 构建 macOS 本地客户端（.app / .dmg）
+cd apps/client && npm run build:mac
 ```
 
 ### 增量双向同步接口

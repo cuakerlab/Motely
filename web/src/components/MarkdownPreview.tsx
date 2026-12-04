@@ -3,6 +3,12 @@ import DOMPurify from 'dompurify';
 import { Check, Copy, Download, File as FileIcon, KeyRound, Lock, Shield } from 'lucide-react';
 import { api, AttachmentMeta, DecryptedVaultItem } from '../api/client';
 import { decryptBinary } from '../crypto/vaultCrypto';
+import {
+  isNativeApp,
+  nativeDownloadAndSave,
+  resolveAssetUrl,
+  saveFile,
+} from '../platform/bridge';
 import { TotpLiveRow } from './TotpLiveRow';
 
 interface Props {
@@ -115,12 +121,7 @@ function E2eeAttachmentView({
       const plain = await decryptBinary(vaultKey, buf, meta.enc_nonce);
       const copy = new Uint8Array(plain.byteLength);
       copy.set(plain);
-      const url = URL.createObjectURL(new Blob([copy.buffer], { type: meta.mime }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = meta.orig_name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await saveFile(new Blob([copy.buffer], { type: meta.mime }), meta.orig_name);
     } catch (e) {
       setErr(e instanceof Error ? e.message : '附件解密下载失败');
     } finally {
@@ -308,10 +309,21 @@ function renderInlineParagraphWithFiles(
             {meta ? `${meta.mime} · ${formatBytes(meta.size)}` : 'ATTACHMENT · DOWNLOAD ONLY'}
           </div>
         </div>
-        <a className="f-dl" href={`/a/${sha}`} download={name}>
-          <Download size={13} />
-          下载
-        </a>
+        {isNativeApp() ? (
+          <button
+            type="button"
+            className="f-dl"
+            onClick={() => void nativeDownloadAndSave(`/a/${sha}`, name)}
+          >
+            <Download size={13} />
+            下载
+          </button>
+        ) : (
+          <a className="f-dl" href={`/a/${sha}`} download={name}>
+            <Download size={13} />
+            下载
+          </a>
+        )}
       </div>
     );
   }
@@ -459,15 +471,26 @@ export function MarkdownPreview({
                 <div className="f-name">{meta.orig_name}</div>
                 <div className="f-sub">{meta.mime} · {formatBytes(meta.size)}</div>
               </div>
-              <a className="f-dl" href={`/a/${sha}`} download={meta.orig_name}>
-                <Download size={13} />
-                下载
-              </a>
+              {isNativeApp() ? (
+                <button
+                  type="button"
+                  className="f-dl"
+                  onClick={() => void nativeDownloadAndSave(`/a/${sha}`, meta.orig_name)}
+                >
+                  <Download size={13} />
+                  下载
+                </button>
+              ) : (
+                <a className="f-dl" href={`/a/${sha}`} download={meta.orig_name}>
+                  <Download size={13} />
+                  下载
+                </a>
+              )}
             </div>,
           );
         } else {
-          const thumbUrl = `/a/${sha}?w=1200`;
-          const fullUrl = `/a/${sha}`;
+          const thumbUrl = resolveAssetUrl(`/a/${sha}?w=1200`);
+          const fullUrl = resolveAssetUrl(`/a/${sha}`);
           nodes.push(
             <figure key={`fig-${lineNo}`} data-line={lineNo}>
               <img

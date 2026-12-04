@@ -28,7 +28,7 @@ use motely_auth::totp::{
 };
 use motely_core::model::{CoreError, CreateNoteInput};
 
-use crate::middleware::{build_session_cookie, extract_session_cookie, AuthedSession};
+use crate::middleware::{build_session_cookie, extract_session_token, AuthedSession};
 use crate::routes::{ApiError, AppState};
 
 pub(crate) const STEP_UP_WINDOW_SECS: i64 = 300;
@@ -44,9 +44,60 @@ pub(crate) fn client_ip(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
+fn is_native_client(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-motely-client")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().eq_ignore_ascii_case("native"))
+        .unwrap_or(false)
+}
+
+fn infer_device_kind(headers: &HeaderMap, default_kind: &str) -> &'static str {
+    if !is_native_client(headers) {
+        return match default_kind {
+            "recovery" => "recovery",
+            "paired" => "paired",
+            _ => "web",
+        };
+    }
+    let platform = headers
+        .get("x-motely-platform")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    match platform.as_str() {
+        "ios" | "android" | "harmonyos" | "harmony" => "mobile",
+        "macos" | "windows" | "linux" => "desktop",
+        _ => "native",
+    }
+}
+
 fn infer_device_name(headers: &HeaderMap, explicit: Option<String>) -> String {
     if let Some(n) = explicit.filter(|s| !s.trim().is_empty()) {
         return n.trim().chars().take(64).collect();
+    }
+    if let Some(hdr_name) = headers
+        .get("x-motely-device-name")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return hdr_name.chars().take(64).collect();
+    }
+    if let Some(platform) = headers
+        .get("x-motely-platform")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+    {
+        match platform.as_str() {
+            "macos" => return "Mac · Desktop".into(),
+            "windows" => return "Windows · Desktop".into(),
+            "linux" => return "Linux · Desktop".into(),
+            "ios" => return "iOS · App".into(),
+            "android" => return "Android · App".into(),
+            "harmonyos" | "harmony" => return "HarmonyOS · App".into(),
+            _ => {}
+        }
     }
     let ua = headers
         .get(header::USER_AGENT)
@@ -126,7 +177,7 @@ pub async fn auth_status(
     State(st): State<AppState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let token = extract_session_cookie(&headers);
+    let token = extract_session_token(&headers);
     let db = st
         .core
         .db()
@@ -224,6 +275,8 @@ pub async fn setup_finish(
 
     let hash = hash_passphrase(pass).map_err(|e| CoreError::Crypto(e.to_string()))?;
     let dev_name = infer_device_name(&headers, req.device_name);
+    let dev_kind = infer_device_kind(&headers, "web");
+    let native = is_native_client(&headers);
     let ip = client_ip(&headers);
     let now = Utc::now().timestamp_millis();
 
@@ -244,7 +297,7 @@ pub async fn setup_finish(
         )?;
         let codes = generate_and_store_recovery_codes(&tx, 10)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
-        let (tok, dev_id) = create_session(&tx, &dev_name, "web", SESSION_TTL_DAYS)
+        let (tok, dev_id) = create_session(&tx, &dev_name, dev_kind, SESSION_TTL_DAYS)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
         let _ = record_audit(&tx, "完成实例初始化并创建会话", Some(&dev_id), Some(&ip), true);
         tx.commit()?;
@@ -252,15 +305,15 @@ pub async fn setup_finish(
     };
 
     let cookie = build_session_cookie(&session_token, &headers, SESSION_TTL_DAYS * 86_400);
-    Ok(with_cookie(
-        StatusCode::OK,
-        cookie,
-        json!({
-            "ok": true,
-            "device_id": device_id,
-            "recovery_codes": recovery_codes,
-        }),
-    ))
+    let mut body = json!({
+        "ok": true,
+        "device_id": device_id,
+        "recovery_codes": recovery_codes,
+    });
+    if native {
+        body["session_token"] = json!(session_token);
+    }
+    Ok(with_cookie(StatusCode::OK, cookie, body))
 }
 
 #[derive(Deserialize)]
@@ -285,6 +338,8 @@ pub async fn login_passphrase(
     }
 
     let dev_name = infer_device_name(&headers, req.device_name);
+    let dev_kind = infer_device_kind(&headers, "web");
+    let native = is_native_client(&headers);
 
     let (stored_hash, totp_enabled, totp_enc): (String, bool, Option<String>) = {
         let db = st
@@ -349,7 +404,7 @@ pub async fn login_passphrase(
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let (tok, dev_id) = create_session(db.conn(), &dev_name, "web", SESSION_TTL_DAYS)
+        let (tok, dev_id) = create_session(db.conn(), &dev_name, dev_kind, SESSION_TTL_DAYS)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
         let _ = record_audit(
             db.conn(),
@@ -366,11 +421,11 @@ pub async fn login_passphrase(
     };
 
     let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
-    Ok(with_cookie(
-        StatusCode::OK,
-        cookie,
-        json!({ "ok": true, "device_id": device_id }),
-    ))
+    let mut body = json!({ "ok": true, "device_id": device_id });
+    if native {
+        body["session_token"] = json!(token);
+    }
+    Ok(with_cookie(StatusCode::OK, cookie, body))
 }
 
 #[derive(Deserialize)]
@@ -412,16 +467,17 @@ pub async fn login_recovery(
     }
 
     st.rate_limiter.record_success(&ip);
+    let native = is_native_client(&headers);
     let (token, device_id) = create_session(db.conn(), &dev_name, "recovery", SESSION_TTL_DAYS)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     let _ = record_audit(db.conn(), "使用一次性恢复码登录", Some(&device_id), Some(&ip), true);
 
     let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
-    Ok(with_cookie(
-        StatusCode::OK,
-        cookie,
-        json!({ "ok": true, "device_id": device_id }),
-    ))
+    let mut body = json!({ "ok": true, "device_id": device_id });
+    if native {
+        body["session_token"] = json!(token);
+    }
+    Ok(with_cookie(StatusCode::OK, cookie, body))
 }
 
 pub async fn logout(
@@ -617,7 +673,11 @@ pub async fn pair_poll(
         PairPollResult::Expired => Json(json!({ "status": "expired" })).into_response(),
         PairPollResult::Approved { session_token } => {
             let cookie = build_session_cookie(&session_token, &headers, SESSION_TTL_DAYS * 86_400);
-            with_cookie(StatusCode::OK, cookie, json!({ "status": "approved" }))
+            let mut body = json!({ "status": "approved" });
+            if is_native_client(&headers) {
+                body["session_token"] = json!(session_token);
+            }
+            with_cookie(StatusCode::OK, cookie, body)
         }
     }
 }
@@ -933,5 +993,108 @@ mod tests {
         );
         assert_eq!(strip_port("notes.example.com:8443"), "notes.example.com");
         assert_eq!(strip_port("[::1]:8080"), "[::1]:8080");
+    }
+
+    #[test]
+    fn infer_device_name_and_kind_for_native_clients() {
+        let mut h = HeaderMap::new();
+        h.insert("x-motely-client", HeaderValue::from_static("native"));
+        h.insert("x-motely-platform", HeaderValue::from_static("macos"));
+        assert_eq!(infer_device_kind(&h, "web"), "desktop");
+        assert_eq!(infer_device_name(&h, None), "Mac · Desktop");
+
+        h.insert("x-motely-device-name", HeaderValue::from_static("MacBook Pro"));
+        assert_eq!(infer_device_name(&h, None), "MacBook Pro");
+
+        h.insert("x-motely-platform", HeaderValue::from_static("harmonyos"));
+        assert_eq!(infer_device_kind(&h, "web"), "mobile");
+    }
+
+    async fn call_router(
+        app: &mut axum::Router,
+        req: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, HeaderMap, serde_json::Value) {
+        use tower::Service;
+        std::future::poll_fn(|cx| {
+            <axum::Router as Service<axum::http::Request<axum::body::Body>>>::poll_ready(app, cx)
+        })
+        .await
+        .unwrap();
+        let res = <axum::Router as Service<axum::http::Request<axum::body::Body>>>::call(app, req)
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = axum::body::to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        (status, headers, json)
+    }
+
+    #[tokio::test]
+    async fn native_bearer_auth_and_web_cookie_auth_both_work() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("motely-srv-test-{nanos}-{}", std::process::id()));
+        let core = motely_core::MotelyCore::open(&tmp, None).unwrap();
+        let setup = motely_auth::setup::SetupTokenManager::new();
+        let setup_token = setup.current_or_create();
+        let mut app = crate::router::build_router(core, None, setup, None);
+
+        // 1. 原生客户端完成初始化，返回 session_token 且不破坏 Cookie
+        let finish_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/setup/finish")
+            .header("content-type", "application/json")
+            .header("x-motely-client", "native")
+            .header("x-motely-platform", "macos")
+            .body(axum::body::Body::from(
+                json!({ "token": setup_token, "passphrase": "correct-horse-battery" }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, body) = call_router(&mut app, finish_req).await;
+        assert_eq!(st, StatusCode::OK);
+        let native_tok = body["session_token"].as_str().expect("native should receive session_token").to_string();
+        assert!(!native_tok.is_empty());
+
+        // 2. 使用 Bearer Token 访问受保护路由 /api/notebooks
+        let nb_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/notebooks")
+            .header(header::AUTHORIZATION, format!("Bearer {native_tok}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, _body) = call_router(&mut app, nb_req).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 3. Web 端登录不返回 session_token，仅签发 Cookie 且 Cookie 鉴权正常
+        let web_login = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/passphrase")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "passphrase": "correct-horse-battery" }).to_string(),
+            ))
+            .unwrap();
+        let (st, hdrs, body) = call_router(&mut app, web_login).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.get("session_token").is_none());
+        let set_cookie = hdrs.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
+        let cookie_kv = set_cookie.split(';').next().unwrap().to_string();
+
+        let web_nb = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/notebooks")
+            .header(header::COOKIE, cookie_kv)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, _body) = call_router(&mut app, web_nb).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

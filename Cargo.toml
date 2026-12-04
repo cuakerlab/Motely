@@ -6,7 +6,7 @@ members = [
   "crates/motely-server",
   "crates/motely-cli",
 ]
-exclude = ["apps/desktop/src-tauri"]
+exclude = ["apps/client/src-tauri"]
 
 [workspace.package]
 version = "0.1.1"

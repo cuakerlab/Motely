@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { EditorState } from '@codemirror/state';
@@ -8,7 +8,7 @@ import { tags } from '@lezer/highlight';
 
 export interface CodeMirrorHandle {
   insertAtCursor: (text: string) => void;
-  focus: () => void;
+  focus: (pos?: 'start' | 'end') => void;
 }
 
 interface Props {
@@ -16,6 +16,7 @@ interface Props {
   value: string;
   onChange: (val: string) => void;
   onUploadFiles: (files: File[]) => Promise<string[]>;
+  onMoveUpToTitle?: () => void;
   placeholder?: string;
 }
 
@@ -30,15 +31,17 @@ const motelyHighlight = HighlightStyle.define([
 ]);
 
 export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function CodeMirrorEditor(
-  { noteId, value, onChange, onUploadFiles, placeholder },
+  { noteId, value, onChange, onUploadFiles, onMoveUpToTitle, placeholder },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onUploadRef = useRef(onUploadFiles);
+  const onMoveUpRef = useRef(onMoveUpToTitle);
   onChangeRef.current = onChange;
   onUploadRef.current = onUploadFiles;
+  onMoveUpRef.current = onMoveUpToTitle;
 
   useImperativeHandle(ref, () => ({
     insertAtCursor: (text: string) => {
@@ -54,7 +57,16 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       });
       view.focus();
     },
-    focus: () => viewRef.current?.focus(),
+    focus: (pos?: 'start' | 'end') => {
+      const view = viewRef.current;
+      if (!view) return;
+      if (pos === 'start') {
+        view.dispatch({ selection: { anchor: 0 } });
+      } else if (pos === 'end') {
+        view.dispatch({ selection: { anchor: view.state.doc.length } });
+      }
+      view.focus();
+    },
   }));
 
   useEffect(() => {
@@ -78,7 +90,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       doc: value,
       extensions: [
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
         markdown(),
         syntaxHighlighting(motelyHighlight),
         EditorView.lineWrapping,
@@ -89,6 +101,25 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
           }
         }),
         EditorView.domEventHandlers({
+          keydown(e, view) {
+            if (
+              e.key === 'ArrowUp' &&
+              !e.isComposing &&
+              !e.shiftKey &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.altKey &&
+              onMoveUpRef.current
+            ) {
+              const sel = view.state.selection.main;
+              if (sel.empty && sel.head === 0) {
+                e.preventDefault();
+                onMoveUpRef.current();
+                return true;
+              }
+            }
+            return false;
+          },
           paste(e, view) {
             const items = [...(e.clipboardData?.items || [])];
             const files = items

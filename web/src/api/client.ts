@@ -1,3 +1,11 @@
+import {
+  base64ToBytes,
+  isNativeApp,
+  nativeDownloadBytes,
+  nativeHttpRequest,
+  nativeUploadMultipart,
+} from '../platform/bridge';
+
 export interface Notebook {
   id: string;
   name: string;
@@ -363,72 +371,144 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
   onUnauthorizedHandler = fn;
 }
 
-async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promise<T> {
-  const res = await fetch(url, init);
-  if (!res.ok) {
-    const text = await res.text();
-    let msg = text || `HTTP ${res.status}`;
-    let code: string | undefined;
-    let curVer: number | undefined;
-    let totpReq = false;
-    try {
-      const json = JSON.parse(text) as {
-        error?: string;
-        code?: string;
-        current_version?: number;
-        totp_required?: boolean;
-      };
-      if (json.error) msg = json.error;
-      code = json.code;
-      curVer = json.current_version;
-      totpReq = Boolean(json.totp_required);
-    } catch {
-      /* raw text */
-    }
-    if (res.status === 401) {
-      if (totpReq) throw new TotpRequiredError(msg);
-      if (notifyAuth && code === 'UNAUTHORIZED') {
-        onUnauthorizedHandler?.();
-      }
-      throw new UnauthorizedError(msg);
-    }
-    if (res.status === 403 && code === 'STEP_UP_REQUIRED') {
-      throw new StepUpRequiredError(msg);
-    }
-    if (res.status === 409) {
-      throw new ConflictError(msg, curVer);
-    }
-    throw new Error(msg);
+let inFlightRequests = 0;
+const inFlightListeners = new Set<(count: number) => void>();
+
+function notifyInFlight() {
+  for (const fn of inFlightListeners) fn(inFlightRequests);
+}
+
+export function subscribeInFlightRequests(fn: (count: number) => void): () => void {
+  inFlightListeners.add(fn);
+  fn(inFlightRequests);
+  return () => {
+    inFlightListeners.delete(fn);
+  };
+}
+
+async function trackRequest<T>(fn: () => Promise<T>): Promise<T> {
+  inFlightRequests += 1;
+  notifyInFlight();
+  try {
+    return await fn();
+  } finally {
+    inFlightRequests = Math.max(0, inFlightRequests - 1);
+    notifyInFlight();
   }
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+}
+
+function throwHttpError(status: number, text: string, notifyAuth = true): never {
+  let msg = text || `HTTP ${status}`;
+  let code: string | undefined;
+  let curVer: number | undefined;
+  let totpReq = false;
+  try {
+    const json = JSON.parse(text) as {
+      error?: string;
+      code?: string;
+      current_version?: number;
+      totp_required?: boolean;
+    };
+    if (json.error) msg = json.error;
+    code = json.code;
+    curVer = json.current_version;
+    totpReq = Boolean(json.totp_required);
+  } catch {
+    /* raw text */
+  }
+  if (status === 401) {
+    if (totpReq) throw new TotpRequiredError(msg);
+    if (notifyAuth && code === 'UNAUTHORIZED') {
+      onUnauthorizedHandler?.();
+    }
+    throw new UnauthorizedError(msg);
+  }
+  if (status === 403 && code === 'STEP_UP_REQUIRED') {
+    throw new StepUpRequiredError(msg);
+  }
+  if (status === 409) {
+    throw new ConflictError(msg, curVer);
+  }
+  throw new Error(msg);
+}
+
+function normalizeHeaders(h?: HeadersInit): Record<string, string> | undefined {
+  if (!h) return undefined;
+  if (h instanceof Headers) {
+    const out: Record<string, string> = {};
+    h.forEach((v, k) => {
+      out[k] = v;
+    });
+    return out;
+  }
+  if (Array.isArray(h)) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of h) out[k] = v;
+    return out;
+  }
+  return { ...h };
+}
+
+async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promise<T> {
+  return trackRequest(async () => {
+    if (isNativeApp()) {
+      const res = await nativeHttpRequest({
+        method: init?.method || 'GET',
+        path: url,
+        headers: normalizeHeaders(init?.headers),
+        body_text: typeof init?.body === 'string' ? init.body : undefined,
+      });
+      if (res.status < 200 || res.status >= 300) {
+        throwHttpError(res.status, res.body, notifyAuth);
+      }
+      if (res.status === 204) return undefined as T;
+      return JSON.parse(res.body) as T;
+    }
+
+    const res = await fetch(url, init);
+    if (!res.ok) {
+      const text = await res.text();
+      throwHttpError(res.status, text, notifyAuth);
+    }
+    if (res.status === 204) return undefined as T;
+    return res.json() as Promise<T>;
+  });
 }
 
 async function downloadBlob(url: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
-  const res = await fetch(url);
-  if (!res.ok) {
-    const text = await res.text();
-    let msg = text || `HTTP ${res.status}`;
-    let code: string | undefined;
-    try {
-      const json = JSON.parse(text) as { error?: string; code?: string };
-      if (json.error) msg = json.error;
-      code = json.code;
-    } catch {
-      /* raw */
+  return trackRequest(async () => {
+    if (isNativeApp()) {
+      const res = await nativeHttpRequest({
+        method: 'GET',
+        path: url,
+        response_type: 'base64',
+      });
+      if (res.status < 200 || res.status >= 300) {
+        const decoded = res.is_base64 ? new TextDecoder().decode(base64ToBytes(res.body)) : res.body;
+        throwHttpError(res.status, decoded, true);
+      }
+      const disp = res.headers['content-disposition'] || '';
+      const match = disp.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : fallbackFilename;
+      const bytes = base64ToBytes(res.body);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      return {
+        blob: new Blob([copy.buffer], { type: res.headers['content-type'] || 'application/octet-stream' }),
+        filename,
+      };
     }
-    if (res.status === 403 && code === 'STEP_UP_REQUIRED') {
-      throw new StepUpRequiredError(msg);
+
+    const res = await fetch(url);
+    if (!res.ok) {
+      const text = await res.text();
+      throwHttpError(res.status, text, true);
     }
-    if (res.status === 401) {
-      throw new UnauthorizedError(msg);
-    }
-    throw new Error(msg);
-  }
-  const disp = res.headers.get('content-disposition') || '';
-  const match = disp.match(/filename="([^"]+)"/);
-  const filename = match ? match[1] : fallbackFilename;
-  return { blob: await res.blob(), filename };
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : fallbackFilename;
+    return { blob: await res.blob(), filename };
+  });
 }
 
 export const api = {
@@ -608,6 +688,23 @@ export const api = {
   attachmentMeta: (sha256: string) =>
     req<AttachmentMeta>(`/api/attachments/${encodeURIComponent(sha256)}/meta`),
   uploadAttachment: async (file: File): Promise<AttachmentMeta> => {
+    if (isNativeApp()) {
+      return trackRequest(async () => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const res = await nativeUploadMultipart({
+          path: '/api/attachments',
+          fields: {},
+          file_field: 'file',
+          file_name: file.name,
+          mime_type: file.type || 'application/octet-stream',
+          bytes,
+        });
+        if (res.status < 200 || res.status >= 300) {
+          throwHttpError(res.status, res.body, true);
+        }
+        return JSON.parse(res.body) as AttachmentMeta;
+      });
+    }
     const fd = new FormData();
     fd.append('file', file);
     return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
@@ -619,6 +716,28 @@ export const api = {
     encNonce: string,
     cipherBytes: Uint8Array,
   ): Promise<AttachmentMeta> => {
+    if (isNativeApp()) {
+      return trackRequest(async () => {
+        const res = await nativeUploadMultipart({
+          path: '/api/attachments',
+          fields: {
+            e2ee: '1',
+            enc_nonce: encNonce,
+            orig_name: origName,
+            orig_mime: origMime || 'application/octet-stream',
+            orig_is_image: isImage ? '1' : '0',
+          },
+          file_field: 'file',
+          file_name: `${origName}.enc`,
+          mime_type: 'application/octet-stream',
+          bytes: cipherBytes,
+        });
+        if (res.status < 200 || res.status >= 300) {
+          throwHttpError(res.status, res.body, true);
+        }
+        return JSON.parse(res.body) as AttachmentMeta;
+      });
+    }
     const fd = new FormData();
     fd.append('e2ee', '1');
     fd.append('enc_nonce', encNonce);
@@ -631,9 +750,24 @@ export const api = {
     return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
   },
   fetchAttachmentBytes: async (sha256: string): Promise<ArrayBuffer> => {
-    const res = await fetch(`/a/${encodeURIComponent(sha256)}`);
-    if (!res.ok) throw new Error(`下载附件失败: HTTP ${res.status}`);
-    return res.arrayBuffer();
+    return trackRequest(async () => {
+      const path = `/a/${encodeURIComponent(sha256)}`;
+      if (isNativeApp()) {
+        try {
+          return await nativeDownloadBytes(path);
+        } catch (e) {
+          const raw = e instanceof Error ? e.message : String(e);
+          const m = raw.match(/^__MOTELY_HTTP__:(\d+):([\s\S]*)$/);
+          if (m) {
+            throwHttpError(Number(m[1]), m[2], true);
+          }
+          throw e;
+        }
+      }
+      const res = await fetch(path);
+      if (!res.ok) throw new Error(`下载附件失败: HTTP ${res.status}`);
+      return res.arrayBuffer();
+    });
   },
 
   vaultKeys: () => req<VaultKeysResponse>('/api/vault/keys'),
@@ -696,7 +830,27 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  restoreUploadBackup: (file: File, passphrase?: string, storageKeyHex?: string) => {
+  restoreUploadBackup: async (file: File, passphrase?: string, storageKeyHex?: string) => {
+    if (isNativeApp()) {
+      return trackRequest(async () => {
+        const fields: Record<string, string> = {};
+        if (passphrase && passphrase.trim()) fields.passphrase = passphrase.trim();
+        if (storageKeyHex && storageKeyHex.trim()) fields.storage_key_hex = storageKeyHex.trim();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const res = await nativeUploadMultipart({
+          path: '/api/backups/restore',
+          fields,
+          file_field: 'file',
+          file_name: file.name,
+          mime_type: file.type || 'application/octet-stream',
+          bytes,
+        });
+        if (res.status < 200 || res.status >= 300) {
+          throwHttpError(res.status, res.body, true);
+        }
+        return JSON.parse(res.body) as RestoreSummary;
+      });
+    }
     const fd = new FormData();
     if (passphrase && passphrase.trim()) fd.append('passphrase', passphrase.trim());
     if (storageKeyHex && storageKeyHex.trim()) fd.append('storage_key_hex', storageKeyHex.trim());

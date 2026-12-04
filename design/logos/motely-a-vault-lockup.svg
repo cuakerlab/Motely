@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" role="img" aria-labelledby="title-al">
+  <title id="title-al">Motely Concept A — Horizontal Lockup</title>
+  <g transform="translate(24,24) scale(0.375)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="#0F0E15"/>
+    <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#FAF6EE" stroke-opacity="0.14" stroke-width="2"/>
+    <path d="M124 376V132h52l80 124 80-124h52v244h-50V220l-72 110h-20l-72-110v156h-50z" fill="#FAF6EE"/>
+    <polygon points="256,310 290,344 256,378 222,344" fill="#F43D3F"/>
+  </g>
+  <text x="256" y="138" font-family="Anton, Impact, 'Arial Narrow', sans-serif" font-size="88" letter-spacing="6" fill="#0F0E15">MOTELY</text>
+  <line x1="590" y1="74" x2="590" y2="162" stroke="#0F0E15" stroke-opacity="0.22" stroke-width="3"/>
+  <text x="622" y="133" font-family="'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="48" font-weight="600" letter-spacing="8" fill="#0F0E15">微记</text>
+  <text x="258" y="178" font-family="'Geist Mono', Menlo, monospace" font-size="16" letter-spacing="4" fill="#5D5B66">WRITE · COLLECT · VAULT · SEARCH</text>
+</svg>

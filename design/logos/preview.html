@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Motely · 微记 — Brand Logo Proposals</title>
+  <style>
+    :root {
+      --cream: #F3EDE2;
+      --paper: #FAF6EE;
+      --ink: #0F0E15;
+      --red: #F43D3F;
+      --muted: #5D5B66;
+      --line: #14131B20;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      background: var(--cream);
+      color: var(--ink);
+      padding: 40px 28px 80px;
+      line-height: 1.6;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 20px;
+      margin-bottom: 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .tag { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .14em; color: var(--red); }
+    h1 { font-size: 30px; font-weight: 800; margin-top: 4px; }
+    .sub { color: var(--muted); font-size: 14px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 24px;
+    }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .card-head { display: flex; justify-content: space-between; align-items: baseline; }
+    .card-head h2 { font-size: 18px; font-weight: 750; }
+    .card-head span { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--muted); }
+    .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .stage {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      border: 1px solid var(--line);
+    }
+    .stage.light { background: var(--cream); }
+    .stage.dark { background: var(--ink); color: var(--paper); }
+    .sizes { display: flex; align-items: flex-end; gap: 14px; }
+    .size-lbl { font-family: ui-monospace, Menlo, monospace; font-size: 10px; opacity: .65; text-align: center; margin-top: 4px; }
+    .lockup-box {
+      border: 1px dashed var(--line);
+      background: #fff8;
+      padding: 12px 16px;
+    }
+    .lockup-box img { width: 100%; height: auto; display: block; max-width: 420px; }
+    .desc { font-size: 13.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="tag">// MOTELY BRAND IDENTITY PROPOSALS</div>
+        <h1>Motely · 微记 Logo 提案</h1>
+        <p class="sub">延续深墨 #0F0E15 · 暖纸 #FAF6EE · 朱红 #F43D3F 视觉基因，兼顾 16px Favicon 与跨端 App 图标。</p>
+      </div>
+      <div class="tag">4 CONCEPTS · PURE VECTOR SVG</div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <div class="card-head"><h2>方案 A · 印匣 Vault M</h2><span>CONCEPT A</span></div>
+        <div class="stages">
+          <div class="stage light">
+            <div class="sizes">
+              <div><img src="./motely-a-vault-icon.svg" width="96" height="96" alt="A 96" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-a-vault-icon.svg" width="32" height="32" alt="A 32" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-a-vault-icon.svg" width="16" height="16" alt="A 16" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+          <div class="stage dark">
+            <div class="sizes">
+              <div><img src="./motely-a-vault-icon.svg" width="96" height="96" alt="A 96 dark" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-a-vault-icon.svg" width="32" height="32" alt="A 32 dark" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-a-vault-icon.svg" width="16" height="16" alt="A 16 dark" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="lockup-box"><img src="./motely-a-vault-lockup.svg" alt="Lockup A" /></div>
+        <p class="desc">深墨底板搭配暖纸几何 M 与四角十字准星，中谷下方嵌一颗朱红菱形保险库锁芯（兼有印章感），稳重且极有安全工具辨识度。</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>方案 B · 折页微记 Folded M</h2><span>CONCEPT B</span></div>
+        <div class="stages">
+          <div class="stage light">
+            <div class="sizes">
+              <div><img src="./motely-b-fold-icon.svg" width="96" height="96" alt="B 96" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-b-fold-icon.svg" width="32" height="32" alt="B 32" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-b-fold-icon.svg" width="16" height="16" alt="B 16" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+          <div class="stage dark">
+            <div class="sizes">
+              <div><img src="./motely-b-fold-icon.svg" width="96" height="96" alt="B 96 dark" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-b-fold-icon.svg" width="32" height="32" alt="B 32 dark" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-b-fold-icon.svg" width="16" height="16" alt="B 16 dark" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="lockup-box"><img src="./motely-b-fold-lockup.svg" alt="Lockup B" /></div>
+        <p class="desc">暖纸底板与双色折纸缎带 M（深墨左侧 + 朱红右侧折带与深红折痕），传达书写记录与书签归档的纸感美学。</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>方案 C · 暗格密钥 Cipher Card</h2><span>CONCEPT C</span></div>
+        <div class="stages">
+          <div class="stage light">
+            <div class="sizes">
+              <div><img src="./motely-c-cipher-icon.svg" width="96" height="96" alt="C 96" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-c-cipher-icon.svg" width="32" height="32" alt="C 32" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-c-cipher-icon.svg" width="16" height="16" alt="C 16" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+          <div class="stage dark">
+            <div class="sizes">
+              <div><img src="./motely-c-cipher-icon.svg" width="96" height="96" alt="C 96 dark" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-c-cipher-icon.svg" width="32" height="32" alt="C 32 dark" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-c-cipher-icon.svg" width="16" height="16" alt="C 16 dark" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="lockup-box"><img src="./motely-c-cipher-lockup.svg" alt="Lockup C" /></div>
+        <p class="desc">延续品牌招牌朱红底板，内置暖纸折角笔记卡片、硬朗 M 字母与底部锁孔负空间，直白表达「笔记 + 密码藏匿」。</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>方案 D · 双峰光标 Monolith M</h2><span>CONCEPT D</span></div>
+        <div class="stages">
+          <div class="stage light">
+            <div class="sizes">
+              <div><img src="./motely-d-monolith-icon.svg" width="96" height="96" alt="D 96" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-d-monolith-icon.svg" width="32" height="32" alt="D 32" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-d-monolith-icon.svg" width="16" height="16" alt="D 16" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+          <div class="stage dark">
+            <div class="sizes">
+              <div><img src="./motely-d-monolith-icon.svg" width="96" height="96" alt="D 96 dark" /><div class="size-lbl">96px</div></div>
+              <div><img src="./motely-d-monolith-icon.svg" width="32" height="32" alt="D 32 dark" /><div class="size-lbl">32px</div></div>
+              <div><img src="./motely-d-monolith-icon.svg" width="16" height="16" alt="D 16 dark" /><div class="size-lbl">16px</div></div>
+            </div>
+          </div>
+        </div>
+        <div class="lockup-box"><img src="./motely-d-monolith-lockup.svg" alt="Lockup D" /></div>
+        <p class="desc">极简包豪斯风格：暖纸抽象双峰与右侧跃动的朱红编辑器光标柱共同组成 M，凌厉克制，适合效率与开发者向用户。</p>
+      </section>
+    </div>
+  </div>
+</body>
+</html>

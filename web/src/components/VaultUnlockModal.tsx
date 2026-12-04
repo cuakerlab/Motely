@@ -7,7 +7,7 @@ import {
   decryptVaultRecord,
   unwrapVaultKey,
 } from '../crypto/vaultCrypto';
-import { isDesktopApp, keychainGet, keychainSet } from '../desktop/bridge';
+import { isNativeApp, keychainGet, keychainSet } from '../platform/bridge';
 
 const KEYCHAIN_ACCOUNT = 'vault-master';
 
@@ -33,17 +33,17 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const desktop = isDesktopApp();
+  const native = isNativeApp();
   const [saveKeychain, setSaveKeychain] = useState(false);
   const [hasKeychainSecret, setHasKeychainSecret] = useState(false);
 
   useEffect(() => {
-    if (!open || !desktop || !vaultMeta?.initialized) {
+    if (!open || !native || !vaultMeta?.initialized) {
       setHasKeychainSecret(false);
       return;
     }
     void keychainGet(KEYCHAIN_ACCOUNT).then((v) => setHasKeychainSecret(Boolean(v)));
-  }, [open, desktop, vaultMeta?.initialized]);
+  }, [open, native, vaultMeta?.initialized]);
 
   if (!open) return null;
 
@@ -108,7 +108,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     setBusy(true);
     try {
       const vk = await unwrapVaultKey(secret, wrapped);
-      if (desktop && !useRecovery && saveKeychain && !useExplicit) {
+      if (native && !useRecovery && saveKeychain && !useExplicit) {
         try {
           await keychainSet(KEYCHAIN_ACCOUNT, secret);
         } catch {
@@ -291,7 +291,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
               </label>
             )}
             {err && <div className="auth-err" style={{ marginTop: 10 }}>{err}</div>}
-            {desktop && !useRecovery && (
+            {native && !useRecovery && (
               <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <label className="chk-row">
                   <input

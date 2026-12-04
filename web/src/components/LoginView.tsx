@@ -1,15 +1,29 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Key, QrCode } from 'lucide-react';
+import { ArrowRight, Key, Loader2, QrCode } from 'lucide-react';
 import { api, PairStartInfo, TotpRequiredError } from '../api/client';
+import { BrandLogo } from './BrandLogo';
 
 interface Props {
   totpEnabled: boolean;
   publicDomain?: string | null;
+  serverUrl?: string | null;
+  onSwitchServer?: () => void;
   onSuccess: () => void;
 }
 
-export function LoginView({ totpEnabled, publicDomain, onSuccess }: Props) {
-  const domain = publicDomain || window.location.host;
+function formatServerHost(serverUrl?: string | null, publicDomain?: string | null): string {
+  if (serverUrl) {
+    try {
+      return new URL(serverUrl).host;
+    } catch {
+      return serverUrl;
+    }
+  }
+  return publicDomain || window.location.host;
+}
+
+export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer, onSuccess }: Props) {
+  const domain = formatServerHost(serverUrl, publicDomain);
   const [mode, setMode] = useState<'passphrase' | 'pair' | 'recovery'>('passphrase');
   const [passphrase, setPassphrase] = useState('');
   const [totpCode, setTotpCode] = useState('');
@@ -90,13 +104,20 @@ export function LoginView({ totpEnabled, publicDomain, onSuccess }: Props) {
   return (
     <div className="auth-shell">
       <div className="auth-grid-bg" />
-      <div className="auth-top">
+      <div className="auth-top" data-tauri-drag-region>
         <div className="brand">
-          <span className="brand-mark">M</span>
+          <BrandLogo />
           <span className="brand-word">MOTELY</span>
           <span className="brand-cn">微记</span>
         </div>
-        <span className="server-pill"><i className="d" />{domain}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="server-pill"><i className="d" />{domain}</span>
+          {onSwitchServer && (
+            <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
+              切换服务器
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="auth-card">
@@ -135,8 +156,13 @@ export function LoginView({ totpEnabled, publicDomain, onSuccess }: Props) {
               </label>
             )}
             {err && <div className="auth-err">{err}</div>}
-            <button className="btn-red auth-btn" disabled={busy || !passphrase} onClick={() => void handlePassphraseLogin()}>
-              <Key size={16} /> 验证并进入
+            <button
+              className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
+              disabled={busy || !passphrase}
+              onClick={() => void handlePassphraseLogin()}
+            >
+              {busy ? <Loader2 size={16} className="spin" /> : <Key size={16} />}
+              {busy ? '验证中…' : '验证并进入'}
             </button>
             <div className="auth-links">
               <button type="button" onClick={() => { setErr(null); setMode('pair'); }}>
@@ -190,8 +216,20 @@ export function LoginView({ totpEnabled, publicDomain, onSuccess }: Props) {
               />
             </label>
             {err && <div className="auth-err">{err}</div>}
-            <button className="btn-red auth-btn" disabled={busy || !recCode.trim()} onClick={() => void handleRecoveryLogin()}>
-              验证恢复码 <ArrowRight size={16} />
+            <button
+              className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
+              disabled={busy || !recCode.trim()}
+              onClick={() => void handleRecoveryLogin()}
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={16} className="spin" /> 验证中…
+                </>
+              ) : (
+                <>
+                  验证恢复码 <ArrowRight size={16} />
+                </>
+              )}
             </button>
             <div className="auth-links">
               <button type="button" onClick={() => setMode('passphrase')}>← 返回口令登录</button>

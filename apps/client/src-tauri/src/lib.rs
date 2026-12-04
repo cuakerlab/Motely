@@ -1,0 +1,554 @@
+mod net;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use arboard::Clipboard;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use keyring::{Entry, Error as KeyringError};
+use serde::Serialize;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WindowEvent};
+
+pub const KEYCHAIN_SERVICE: &str = "space.aiepoch.motely";
+const LEGACY_KEYCHAIN_SERVICE: &str = "motely.desktop";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DesktopInfo {
+    pub os: String,
+    pub version: String,
+    pub shortcut: String,
+    pub shortcut_registered: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlatformInfo {
+    pub runtime: String,
+    pub os: String,
+    pub arch: String,
+    pub version: String,
+    pub is_mobile: bool,
+    pub shortcut: String,
+    pub shortcut_registered: bool,
+    pub asset_origin: String,
+    pub server_url: Option<String>,
+    pub has_session: bool,
+}
+
+pub struct ClientState {
+    pub shortcut_registered: Arc<AtomicBool>,
+    pub quitting: Arc<AtomicBool>,
+    pub server_url: Arc<RwLock<Option<String>>>,
+    pub session_token: Arc<RwLock<Option<String>>>,
+    pub http: reqwest::Client,
+    pub device_name: String,
+}
+
+fn validate_account(account: &str) -> Result<String, String> {
+    let trimmed = account.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err("无效的钥匙串账号标识".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn keychain_set_internal(account: &str, secret: &str) -> Result<(), String> {
+    let acc = validate_account(account)?;
+    let entry =
+        Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
+    entry
+        .set_password(secret)
+        .map_err(|e| format!("写入系统钥匙串失败: {e}"))
+}
+
+pub(crate) fn keychain_get_internal(account: &str) -> Result<Option<String>, String> {
+    let acc = validate_account(account)?;
+    let entry =
+        Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
+    match entry.get_password() {
+        Ok(pw) => return Ok(Some(pw)),
+        Err(KeyringError::NoEntry) => {}
+        Err(e) => return Err(format!("读取系统钥匙串失败: {e}")),
+    }
+
+    // 兼容读取旧服务标识（motely.desktop）中已保存的条目
+    if let Ok(legacy) = Entry::new(LEGACY_KEYCHAIN_SERVICE, &acc) {
+        if let Ok(pw) = legacy.get_password() {
+            return Ok(Some(pw));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn keychain_delete_internal(account: &str) -> Result<(), String> {
+    let acc = validate_account(account)?;
+    let entry =
+        Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
+    match entry.delete_credential() {
+        Ok(()) | Err(KeyringError::NoEntry) => {}
+        Err(e) => return Err(format!("删除系统钥匙串条目失败: {e}")),
+    }
+    if let Ok(legacy) = Entry::new(LEGACY_KEYCHAIN_SERVICE, &acc) {
+        let _ = legacy.delete_credential();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn keychain_set(account: String, secret: String) -> Result<(), String> {
+    keychain_set_internal(&account, &secret)
+}
+
+#[tauri::command]
+fn keychain_get(account: String) -> Result<Option<String>, String> {
+    keychain_get_internal(&account)
+}
+
+#[tauri::command]
+fn keychain_delete(account: String) -> Result<(), String> {
+    keychain_delete_internal(&account)
+}
+
+#[tauri::command]
+fn get_desktop_info(state: tauri::State<'_, ClientState>) -> DesktopInfo {
+    DesktopInfo {
+        os: std::env::consts::OS.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        shortcut: "Alt+Space".to_string(),
+        shortcut_registered: state.shortcut_registered.load(Ordering::Relaxed),
+    }
+}
+
+fn asset_origin_for_current_os() -> &'static str {
+    if cfg!(any(target_os = "windows", target_os = "android")) {
+        "http://motely-asset.localhost"
+    } else {
+        "motely-asset://localhost"
+    }
+}
+
+#[tauri::command]
+fn get_platform_info(state: tauri::State<'_, ClientState>) -> PlatformInfo {
+    let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    let server_url = state.server_url.read().ok().and_then(|g| g.clone());
+    let has_session = state
+        .session_token
+        .read()
+        .ok()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    PlatformInfo {
+        runtime: "tauri".to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        is_mobile,
+        shortcut: if is_mobile {
+            String::new()
+        } else {
+            "Alt+Space".to_string()
+        },
+        shortcut_registered: state.shortcut_registered.load(Ordering::Relaxed),
+        asset_origin: asset_origin_for_current_os().to_string(),
+        server_url,
+        has_session,
+    }
+}
+
+#[tauri::command]
+fn copy_secret_with_ttl(text: String, ttl_secs: u64) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let mut cb = Clipboard::new().map_err(|e| format!("打开系统剪贴板失败: {e}"))?;
+        cb.set_text(text.clone())
+            .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
+
+        if ttl_secs > 0 {
+            let expected = text;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(ttl_secs));
+                if let Ok(mut cb2) = Clipboard::new() {
+                    if cb2.get_text().ok().as_deref() == Some(expected.as_str()) {
+                        let _ = cb2.set_text(String::new());
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (text, ttl_secs);
+        Err("移动端剪贴板由 WebView 原生逻辑处理".into())
+    }
+}
+
+#[tauri::command]
+fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        window
+            .start_dragging()
+            .map_err(|e| format!("窗口拖动失败: {e}"))?;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = window;
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_window_maximize(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let maximized = window
+            .is_maximized()
+            .map_err(|e| format!("读取窗口最大化状态失败: {e}"))?;
+        if maximized {
+            window
+                .unmaximize()
+                .map_err(|e| format!("还原窗口失败: {e}"))?;
+        } else {
+            window
+                .maximize()
+                .map_err(|e| format!("最大化窗口失败: {e}"))?;
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = window;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn dispatch_frontend_event(app: &AppHandle, event_name: &str) {
+    show_main_window(app);
+    if let Some(win) = app.get_webview_window("main") {
+        let js = format!("window.dispatchEvent(new CustomEvent('{event_name}'))");
+        let _ = win.eval(&js);
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let quick_item = MenuItemBuilder::with_id("quick_capture", "快速速记")
+        .accelerator("Alt+Space")
+        .build(app)?;
+    let switch_srv = MenuItemBuilder::with_id("switch_server", "切换服务器…").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "退出 Motely")
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
+
+    #[cfg(target_os = "macos")]
+    let app_submenu = SubmenuBuilder::new(app, "Motely")
+        .item(&PredefinedMenuItem::about(app, Some("关于 Motely · 微记"), None)?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Motely"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+        .item(&PredefinedMenuItem::show_all(app, Some("显示全部"))?)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+
+    let file_submenu = SubmenuBuilder::new(app, "文件")
+        .item(&quick_item)
+        .item(&switch_srv)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .build()?;
+
+    // macOS WKWebView 必须注册原生 Edit 菜单，否则 ⌘C/⌘V/⌘X/⌘A/⌘Z 快捷键不生效
+    let edit_submenu = SubmenuBuilder::new(app, "编辑")
+        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("复制"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, "窗口")
+        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(app, Some("全屏"))?)
+        .build()?;
+
+    let mut menu_builder = MenuBuilder::new(app);
+    #[cfg(target_os = "macos")]
+    {
+        menu_builder = menu_builder.item(&app_submenu);
+    }
+    let menu = menu_builder
+        .item(&file_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()?;
+    app.set_menu(menu)?;
+
+    let tray_show = MenuItemBuilder::with_id("tray_show", "显示主窗口").build(app)?;
+    let tray_quick = MenuItemBuilder::with_id("tray_quick", "快速速记 (⌥Space)").build(app)?;
+    let tray_lock = MenuItemBuilder::with_id("tray_lock", "锁定密码保险库").build(app)?;
+    let tray_quit = MenuItemBuilder::with_id("tray_quit", "退出 Motely").build(app)?;
+    let tray_menu = MenuBuilder::new(app)
+        .items(&[&tray_show, &tray_quick, &tray_lock])
+        .separator()
+        .item(&tray_quit)
+        .build()?;
+
+    let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+        .menu(&tray_menu)
+        .tooltip("Motely · 微记")
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray_builder = tray_builder.icon(icon.clone());
+    }
+    tray_builder.build(app)?;
+
+    app.on_menu_event(|app_handle, event| match event.id().as_ref() {
+        "tray_show" => show_main_window(app_handle),
+        "quick_capture" | "tray_quick" => dispatch_frontend_event(app_handle, "motely:quick-capture"),
+        "tray_lock" => dispatch_frontend_event(app_handle, "motely:lock-vault"),
+        "switch_server" => dispatch_frontend_event(app_handle, "motely:switch-server"),
+        "quit" | "tray_quit" => {
+            let state = app_handle.state::<ClientState>();
+            state.quitting.store(true, Ordering::SeqCst);
+            app_handle.exit(0);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let shortcut_flag = Arc::new(AtomicBool::new(false));
+    let setup_flag = shortcut_flag.clone();
+    let quitting_flag = Arc::new(AtomicBool::new(false));
+    let server_url_lock = Arc::new(RwLock::new(None));
+    let session_lock = Arc::new(RwLock::new(None));
+    let setup_server_lock = server_url_lock.clone();
+    let setup_session_lock = session_lock.clone();
+
+    let http_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .expect("failed to build reqwest client");
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(ClientState {
+            shortcut_registered: shortcut_flag,
+            quitting: quitting_flag,
+            server_url: server_url_lock,
+            session_token: session_lock,
+            http: http_client,
+            device_name: net::detect_device_name(),
+        })
+        .register_asynchronous_uri_scheme_protocol("motely-asset", |ctx, request, responder| {
+            let handle = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let resp = net::handle_asset_protocol(&handle, request).await;
+                responder.respond(resp);
+            });
+        })
+        .on_window_event(|window, event| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.app_handle().state::<ClientState>();
+                if !state.quitting.load(Ordering::SeqCst) && window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = (window, event);
+        })
+        .setup(move |app| {
+            let cfg = net::load_client_config(app.handle());
+            if let Some(url) = cfg.server_url.as_deref() {
+                if let Ok(mut g) = setup_server_lock.write() {
+                    *g = Some(url.to_string());
+                }
+                net::preload_session_for_server(url, &setup_session_lock);
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                setup_desktop_menu_and_tray(app.handle())?;
+
+                // 仅在桌面端注册全局快捷键 Alt+Space（macOS 上对应 ⌥Space）；若冲突被系统占用则降级为普通窗口运行
+                if let Ok(manager) = GlobalHotKeyManager::new() {
+                    let hotkey = HotKey::new(Some(Modifiers::ALT), Code::Space);
+                    let hk_id = hotkey.id();
+                    if manager.register(hotkey).is_ok() {
+                        setup_flag.store(true, Ordering::Relaxed);
+                        app.manage(manager);
+
+                        let handle = app.handle().clone();
+                        let rx = GlobalHotKeyEvent::receiver().clone();
+                        std::thread::spawn(move || {
+                            while let Ok(ev) = rx.recv() {
+                                if ev.id == hk_id && ev.state == HotKeyState::Pressed {
+                                    dispatch_frontend_event(&handle, "motely:quick-capture");
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            keychain_set,
+            keychain_get,
+            keychain_delete,
+            get_desktop_info,
+            get_platform_info,
+            copy_secret_with_ttl,
+            start_window_drag,
+            toggle_window_maximize,
+            net::get_server_url,
+            net::set_server_url,
+            net::clear_session,
+            net::probe_server,
+            net::native_http_request,
+            net::native_upload_multipart,
+            net::native_download_bytes,
+            net::native_download_and_save,
+            net::save_bytes_dialog,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Motely client application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show_main_window(app_handle);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_info_and_account_validation() {
+        let info = DesktopInfo {
+            os: "macos".into(),
+            version: "0.1.1".into(),
+            shortcut: "Alt+Space".into(),
+            shortcut_registered: true,
+        };
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("Alt+Space"));
+        assert_eq!(validate_account(" vault-master ").unwrap(), "vault-master");
+        assert!(validate_account("   ").is_err());
+        assert_eq!(KEYCHAIN_SERVICE, "space.aiepoch.motely");
+    }
+
+    #[test]
+    fn normalize_server_url_and_validate_api_path() {
+        assert_eq!(
+            net::normalize_server_url(" https://notes.example.com/ ").unwrap(),
+            "https://notes.example.com"
+        );
+        assert_eq!(
+            net::normalize_server_url("http://127.0.0.1:8080/sub/").unwrap(),
+            "http://127.0.0.1:8080/sub"
+        );
+        assert!(net::normalize_server_url("notes.example.com").is_err());
+        assert!(net::normalize_server_url("ftp://example.com").is_err());
+        assert!(net::normalize_server_url("https://example.com/?a=1").is_err());
+
+        assert_eq!(net::validate_api_path("/api/notes").unwrap(), "/api/notes");
+        assert_eq!(net::validate_api_path("/a/deadbeef?w=256").unwrap(), "/a/deadbeef?w=256");
+        assert!(net::validate_api_path("https://evil.com/api/notes").is_err());
+        assert!(net::validate_api_path("//evil.com/api/notes").is_err());
+    }
+
+    #[test]
+    fn platform_info_serializes_cleanly() {
+        let p = PlatformInfo {
+            runtime: "tauri".into(),
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            version: "0.1.1".into(),
+            is_mobile: false,
+            shortcut: "Alt+Space".into(),
+            shortcut_registered: true,
+            asset_origin: asset_origin_for_current_os().into(),
+            server_url: Some("https://notes.example.com".into()),
+            has_session: true,
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"runtime\":\"tauri\""));
+        assert!(json.contains("motely-asset://"));
+    }
+
+    #[test]
+    fn sanitize_device_name_and_extract_set_cookie_work() {
+        use reqwest::header::{HeaderMap, HeaderValue, SET_COOKIE};
+
+        let cleaned = net::sanitize_ascii_header_value("李的 MacBook·Pro（中文）", "Mac App");
+        assert_eq!(cleaned, "MacBook Pro");
+        assert!(HeaderValue::from_str(&cleaned).is_ok());
+
+        let fallback = net::sanitize_ascii_header_value("微记电脑", "Mac App");
+        assert_eq!(fallback, "Mac App");
+
+        let dev = net::detect_device_name();
+        assert!(HeaderValue::from_str(&dev).is_ok());
+
+        let mut headers = HeaderMap::new();
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("other=1; Path=/"),
+        );
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("motely_session=; HttpOnly; Max-Age=0"),
+        );
+        assert_eq!(net::extract_session_from_set_cookies(&headers), None);
+
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static(
+                "motely_session=tok_abc_123; HttpOnly; SameSite=Strict; Path=/; Secure",
+            ),
+        );
+        assert_eq!(
+            net::extract_session_from_set_cookies(&headers).as_deref(),
+            Some("tok_abc_123")
+        );
+    }
+}

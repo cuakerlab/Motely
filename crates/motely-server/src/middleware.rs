@@ -34,6 +34,26 @@ pub fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// 从 Authorization: Bearer <token> 头提取会话令牌
+pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, token) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 统一提取会话令牌：Cookie 优先（Web 浏览器），其次 Authorization Bearer（原生客户端）
+pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    extract_session_cookie(headers).or_else(|| extract_bearer_token(headers))
+}
+
 /// 判断请求是否处于 HTTPS（直接 TLS 或经反向代理 X-Forwarded-Proto: https）
 pub fn is_https_request(headers: &HeaderMap) -> bool {
     headers
@@ -57,7 +77,7 @@ pub async fn require_auth(
     mut req: Request<Body>,
     next: Next,
 ) -> Response<Body> {
-    let Some(token) = extract_session_cookie(req.headers()) else {
+    let Some(token) = extract_session_token(req.headers()) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "未登录或会话已失效", "code": "UNAUTHORIZED" })),
@@ -111,4 +131,25 @@ pub async fn security_headers(req: Request<Body>, next: Next) -> Response<Body> 
         });
 
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_session_token_supports_cookie_and_bearer_with_cookie_priority() {
+        let mut h = HeaderMap::new();
+        assert_eq!(extract_session_token(&h), None);
+
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("bearer tok_native_123"));
+        assert_eq!(extract_session_token(&h).as_deref(), Some("tok_native_123"));
+
+        h.insert(header::COOKIE, HeaderValue::from_static("foo=bar; motely_session=tok_cookie_456"));
+        assert_eq!(extract_session_token(&h).as_deref(), Some("tok_cookie_456"));
+
+        let mut bad = HeaderMap::new();
+        bad.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+        assert_eq!(extract_session_token(&bad), None);
+    }
 }

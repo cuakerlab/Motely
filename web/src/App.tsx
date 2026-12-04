@@ -5,6 +5,7 @@ import {
   Download,
   Inbox,
   KeyRound,
+  Loader2,
   Lock,
   Moon,
   PanelLeft,
@@ -33,6 +34,7 @@ import {
   Notebook,
   NoteSummary,
   setUnauthorizedHandler,
+  subscribeInFlightRequests,
   TagCount,
   UnauthorizedError,
   VaultKeysResponse,
@@ -57,17 +59,32 @@ import {
   SyncCursorState,
 } from './offline/offlineCache';
 import { runIncrementalSync } from './offline/syncEngine';
+import { BrandLogo } from './components/BrandLogo';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
+import { ConnectingView } from './components/ConnectingView';
 import { HistoryModal } from './components/HistoryModal';
 import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
+import { NoteContextMenu } from './components/NoteContextMenu';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
 import { StepUpModal } from './components/StepUpModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
+import {
+  clearNativeSession,
+  copySecretWithTtl,
+  getPlatformInfo,
+  isDesktopApp,
+  isNativeApp,
+  PlatformInfo,
+  saveFile,
+  startWindowDrag,
+  toggleWindowMaximize,
+} from './platform/bridge';
 
 type FilterState =
   | { type: 'all' }
@@ -106,6 +123,13 @@ function extractAttachmentShas(md: string): string[] {
 }
 
 export function App() {
+  const [platformReady, setPlatformReady] = useState(!isNativeApp());
+  const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
+  const [serverUrl, setServerUrl] = useState<string | null>(null);
+  const [switchingServer, setSwitchingServer] = useState(false);
+  const [hasOfflineCache, setHasOfflineCache] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectLatencyMs, setConnectLatencyMs] = useState<number | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem('motely-theme') === 'dark');
   const [zen, setZen] = useState(false);
@@ -152,14 +176,39 @@ export function App() {
     lastSyncedAt: 0,
   });
   const [syncing, setSyncing] = useState(false);
+  const [showGlobalProgress, setShowGlobalProgress] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; note: NoteSummary } | null>(null);
 
   const cmRef = useRef<CodeMirrorHandle>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
-  const clipboardTimerRef = useRef<number | null>(null);
   const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
   const isFlushingRef = useRef(false);
   const syncNowRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+
+  // 全局网络请求流光进度条（延迟 120ms 展示，避免极快请求闪烁）
+  useEffect(() => {
+    let showTimer: number | null = null;
+    return subscribeInFlightRequests((count) => {
+      if (count > 0) {
+        if (!showGlobalProgress && showTimer === null) {
+          showTimer = window.setTimeout(() => {
+            showTimer = null;
+            setShowGlobalProgress(true);
+          }, 120);
+        }
+      } else {
+        if (showTimer !== null) {
+          window.clearTimeout(showTimer);
+          showTimer = null;
+        }
+        setShowGlobalProgress(false);
+      }
+    });
+  }, [showGlobalProgress]);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -168,12 +217,8 @@ export function App() {
 
   const copySecret = useCallback(
     (value: string, label: string) => {
-      void navigator.clipboard?.writeText(value).catch(() => {});
+      void copySecretWithTtl(value, 30);
       toast(`已复制「${label}」（30 秒后自动清空剪贴板）`);
-      if (clipboardTimerRef.current) window.clearTimeout(clipboardTimerRef.current);
-      clipboardTimerRef.current = window.setTimeout(() => {
-        void navigator.clipboard?.writeText('').catch(() => {});
-      }, 30_000);
     },
     [toast],
   );
@@ -234,29 +279,35 @@ export function App() {
     return items.length;
   }, []);
 
-  const checkAuth = useCallback(async () => {
+  const checkAuth = useCallback(async (allowOfflineFallback = true) => {
+    setConnectError(null);
+    const t0 = performance.now();
     try {
       const st = await api.authStatus();
+      setConnectLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
       setAuth(st);
       setOnline(true);
       return st;
-    } catch {
+    } catch (e) {
       setOnline(false);
-      const [cachedNotes, cachedNbs] = await Promise.all([
-        loadNotesListCache(),
-        loadNotebooksCache(),
-      ]);
-      if (cachedNotes.length > 0 || cachedNbs.length > 0) {
-        const offlineAuth: AuthStatus = {
-          initialized: true,
-          authenticated: true,
-          totp_enabled: false,
-          device_id: null,
-          public_domain: null,
-        };
-        setAuth((prev) => prev || offlineAuth);
-        return offlineAuth;
+      if (allowOfflineFallback) {
+        const [cachedNotes, cachedNbs] = await Promise.all([
+          loadNotesListCache(),
+          loadNotebooksCache(),
+        ]);
+        if (cachedNotes.length > 0 || cachedNbs.length > 0) {
+          const offlineAuth: AuthStatus = {
+            initialized: true,
+            authenticated: true,
+            totp_enabled: false,
+            device_id: null,
+            public_domain: null,
+          };
+          setAuth((prev) => prev || offlineAuth);
+          return offlineAuth;
+        }
       }
+      setConnectError(e instanceof Error ? e.message : '连接服务器失败，请检查网络或服务器地址');
       return null;
     }
   }, []);
@@ -406,12 +457,75 @@ export function App() {
     [hydrateE2eeAttachmentMetas],
   );
 
+  const persistNote = useCallback(
+    async (nextTitle: string, nextBody: string) => {
+      if (!activeNote) return;
+      if (activeNote.is_locked && !vaultKey) {
+        toast('请先解锁保险库再保存私密笔记');
+        return;
+      }
+      setBusyAction('save');
+      setSaveState('SAVING…');
+      try {
+        let updated: Note;
+        if (activeNote.is_locked && vaultKey) {
+          const nextVer = activeNote.version + 1;
+          const enc = await encryptNotePayload(vaultKey, activeNote.id, nextVer, {
+            title: nextTitle,
+            body_md: nextBody,
+          });
+          updated = await api.updateNote(activeNote.id, {
+            title: '🔒 私密笔记',
+            body_md: enc.ciphertext,
+            enc_nonce: enc.enc_nonce,
+            base_version: activeNote.version,
+          });
+        } else {
+          updated = await api.updateNote(activeNote.id, {
+            title: nextTitle,
+            body_md: nextBody,
+            base_version: activeNote.version,
+          });
+        }
+        setActiveNote(updated);
+        setDirty(false);
+        setConflictVer(null);
+        setSaveState(`${updated.is_locked ? 'E2EE' : 'SAVED'} · v${updated.version}`);
+        await loadSidebarAndList(filter);
+      } catch (err) {
+        if (err instanceof ConflictError) {
+          setConflictVer(err.currentVersion ?? activeNote.version + 1);
+          setSaveState('CONFLICT');
+          toast('检测到版本冲突，请选择另存副本或重载');
+        } else {
+          setSaveState('ERROR');
+          toast(err instanceof Error ? err.message : '保存失败');
+        }
+      } finally {
+        setBusyAction((cur) => (cur === 'save' ? null : cur));
+      }
+    },
+    [activeNote, filter, loadSidebarAndList, toast, vaultKey],
+  );
+
   const openNote = useCallback(
     async (id: string, lineNo: number | null = null) => {
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
+      // 切换其他笔记前自动提交当前未保存改动，避免丢失编辑
+      if (
+        activeNote &&
+        activeNote.id !== id &&
+        dirty &&
+        conflictVer === null &&
+        online &&
+        !(activeNote.is_locked && !vaultKey)
+      ) {
+        await persistNote(title, body);
+      }
+      setOpeningNoteId(id);
       try {
         const n = await api.getNote(id);
         setOnline(true);
@@ -427,9 +541,11 @@ export function App() {
         } else {
           toast('离线模式：该笔记尚未缓存或已上锁');
         }
+      } finally {
+        setOpeningNoteId((cur) => (cur === id ? null : cur));
       }
     },
-    [applyOpenedNote, toast, vaultKey],
+    [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, title, toast, vaultKey],
   );
 
   // 解锁保险库后，如果当前停留在一篇已上锁笔记上且正处于锁定预览态，则自动解密打开
@@ -535,57 +651,24 @@ export function App() {
   }, [checkAuth, loadSidebarAndList, openNote, refreshOutboxCount]);
 
   useEffect(() => {
-    void bootstrapWorkspace();
+    void (async () => {
+      const info = await getPlatformInfo();
+      setPlatformInfo(info);
+      setServerUrl(info.server_url);
+      setPlatformReady(true);
+
+      const [cachedNotes, cachedNbs] = await Promise.all([
+        loadNotesListCache(),
+        loadNotebooksCache(),
+      ]);
+      setHasOfflineCache(cachedNotes.length > 0 || cachedNbs.length > 0);
+
+      if (!isNativeApp() || info.server_url) {
+        void bootstrapWorkspace();
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const persistNote = useCallback(
-    async (nextTitle: string, nextBody: string) => {
-      if (!activeNote) return;
-      if (activeNote.is_locked && !vaultKey) {
-        toast('请先解锁保险库再保存私密笔记');
-        return;
-      }
-      setSaveState('SAVING…');
-      try {
-        let updated: Note;
-        if (activeNote.is_locked && vaultKey) {
-          const nextVer = activeNote.version + 1;
-          const enc = await encryptNotePayload(vaultKey, activeNote.id, nextVer, {
-            title: nextTitle,
-            body_md: nextBody,
-          });
-          updated = await api.updateNote(activeNote.id, {
-            title: '🔒 私密笔记',
-            body_md: enc.ciphertext,
-            enc_nonce: enc.enc_nonce,
-            base_version: activeNote.version,
-          });
-        } else {
-          updated = await api.updateNote(activeNote.id, {
-            title: nextTitle,
-            body_md: nextBody,
-            base_version: activeNote.version,
-          });
-        }
-        setActiveNote(updated);
-        setDirty(false);
-        setConflictVer(null);
-        setSaveState(`${updated.is_locked ? 'E2EE' : 'SAVED'} · v${updated.version}`);
-        await loadSidebarAndList(filter);
-      } catch (err) {
-        if (err instanceof ConflictError) {
-          setConflictVer(err.currentVersion ?? activeNote.version + 1);
-          setSaveState('CONFLICT');
-          toast('检测到版本冲突，请选择另存副本或重载');
-        } else {
-          setSaveState('ERROR');
-          toast(err instanceof Error ? err.message : '保存失败');
-        }
-      }
-    },
-    [activeNote, filter, loadSidebarAndList, toast, vaultKey],
-  );
 
   // 800ms 防抖自动保存
   useEffect(() => {
@@ -602,23 +685,33 @@ export function App() {
   }, [dirty, title, body, activeNote, conflictVer, persistNote, vaultKey]);
 
   const handleNewNote = useCallback(async () => {
-    const nb = filter.type === 'nb' ? filter.value : 'inbox';
-    const created = await api.createNote(nb, '', '');
-    const nextFilter: FilterState =
-      filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault'
-        ? { type: 'all' }
-        : filter;
-    setFilter(nextFilter);
-    await loadSidebarAndList(nextFilter);
-    setActiveNote(created);
-    setTitle('');
-    setBody('');
-    setDirty(false);
-    setConflictVer(null);
-    setLockedNoteDecryptErr(null);
-    setMode('edit');
-    setSaveState('CREATED · v1');
-  }, [filter, loadSidebarAndList]);
+    setBusyAction('new-note');
+    try {
+      const nb = filter.type === 'nb' ? filter.value : 'inbox';
+      const created = await api.createNote(nb, '', '');
+      const nextFilter: FilterState =
+        filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault'
+          ? { type: 'all' }
+          : filter;
+      setFilter(nextFilter);
+      await loadSidebarAndList(nextFilter);
+      setActiveNote(created);
+      setTitle('');
+      setBody('');
+      setDirty(false);
+      setConflictVer(null);
+      setLockedNoteDecryptErr(null);
+      setMode('edit');
+      setSaveState('CREATED · v1');
+      requestAnimationFrame(() => {
+        titleInputRef.current?.focus();
+      });
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '新建笔记失败');
+    } finally {
+      setBusyAction((cur) => (cur === 'new-note' ? null : cur));
+    }
+  }, [filter, loadSidebarAndList, toast]);
 
   const handleUploadFiles = useCallback(
     async (files: File[]): Promise<string[]> => {
@@ -680,38 +773,43 @@ export function App() {
 
   const performToggleNoteLock = async (vk: CryptoKey) => {
     if (!activeNote) return;
-    if (!activeNote.is_locked) {
-      const nextVer = activeNote.version + 1;
-      const enc = await encryptNotePayload(vk, activeNote.id, nextVer, {
-        title,
-        body_md: body,
-      });
-      const locked = await api.lockNote(activeNote.id, {
-        title_placeholder: '🔒 私密笔记',
-        ciphertext: enc.ciphertext,
-        enc_nonce: enc.enc_nonce,
-        base_version: activeNote.version,
-      });
-      setActiveNote(locked);
-      setDirty(false);
-      setSaveState(`E2EE · v${locked.version}`);
-      await loadSidebarAndList(filter);
-      toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
-    } else {
-      if (!body && !title && activeNote.enc_nonce) {
-        toast('请先解密私密笔记后再解除上锁');
-        return;
+    setBusyAction('lock');
+    try {
+      if (!activeNote.is_locked) {
+        const nextVer = activeNote.version + 1;
+        const enc = await encryptNotePayload(vk, activeNote.id, nextVer, {
+          title,
+          body_md: body,
+        });
+        const locked = await api.lockNote(activeNote.id, {
+          title_placeholder: '🔒 私密笔记',
+          ciphertext: enc.ciphertext,
+          enc_nonce: enc.enc_nonce,
+          base_version: activeNote.version,
+        });
+        setActiveNote(locked);
+        setDirty(false);
+        setSaveState(`E2EE · v${locked.version}`);
+        await loadSidebarAndList(filter);
+        toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
+      } else {
+        if (!body && !title && activeNote.enc_nonce) {
+          toast('请先解密私密笔记后再解除上锁');
+          return;
+        }
+        const unlocked = await api.unlockNote(activeNote.id, {
+          title,
+          body_md: body,
+          base_version: activeNote.version,
+        });
+        setActiveNote(unlocked);
+        setDirty(false);
+        setSaveState(`SAVED · v${unlocked.version}`);
+        await loadSidebarAndList(filter);
+        toast('已解除上锁并重建全文检索索引');
       }
-      const unlocked = await api.unlockNote(activeNote.id, {
-        title,
-        body_md: body,
-        base_version: activeNote.version,
-      });
-      setActiveNote(unlocked);
-      setDirty(false);
-      setSaveState(`SAVED · v${unlocked.version}`);
-      await loadSidebarAndList(filter);
-      toast('已解除上锁并重建全文检索索引');
+    } finally {
+      setBusyAction((cur) => (cur === 'lock' ? null : cur));
     }
   };
 
@@ -739,13 +837,18 @@ export function App() {
 
   const handleTogglePin = async () => {
     if (!activeNote) return;
-    const updated = await api.updateNote(activeNote.id, {
-      pinned: !activeNote.pinned,
-      base_version: activeNote.version,
-    });
-    setActiveNote(updated);
-    await loadSidebarAndList(filter);
-    toast(updated.pinned ? '已置顶' : '已取消置顶');
+    setBusyAction('pin');
+    try {
+      const updated = await api.updateNote(activeNote.id, {
+        pinned: !activeNote.pinned,
+        base_version: activeNote.version,
+      });
+      setActiveNote(updated);
+      await loadSidebarAndList(filter);
+      toast(updated.pinned ? '已置顶' : '已取消置顶');
+    } finally {
+      setBusyAction((cur) => (cur === 'pin' ? null : cur));
+    }
   };
 
   const handleMoveNotebook = async (nbId: string) => {
@@ -770,14 +873,19 @@ export function App() {
 
   const handleDeleteNote = async () => {
     if (!activeNote) return;
-    await api.deleteNote(activeNote.id);
-    setActiveNote(null);
-    setTitle('');
-    setBody('');
-    setDirty(false);
-    const list = await loadSidebarAndList(filter);
-    if (list[0]) void openNote(list[0].id);
-    toast('已移入回收站');
+    setBusyAction('delete');
+    try {
+      await api.deleteNote(activeNote.id);
+      setActiveNote(null);
+      setTitle('');
+      setBody('');
+      setDirty(false);
+      const list = await loadSidebarAndList(filter);
+      if (list[0]) void openNote(list[0].id);
+      toast('已移入回收站');
+    } finally {
+      setBusyAction((cur) => (cur === 'delete' ? null : cur));
+    }
   };
 
   const handleExportMd = () => {
@@ -787,30 +895,91 @@ export function App() {
       return;
     }
     const mdBlob = new Blob([`# ${title || '无标题'}\n\n${body}`], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(mdBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveFile(mdBlob, `${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
   };
 
   const handleRestoreConflictAsCopy = async () => {
     if (!activeNote) return;
-    const copy = await api.createNote(
-      activeNote.notebook_id,
-      `${title || '未命名'}（冲突副本）`,
-      body,
-    );
-    setConflictVer(null);
-    await loadSidebarAndList(filter);
-    await openNote(copy.id);
-    toast('已另存为冲突副本');
+    setBusyAction('conflict-copy');
+    try {
+      const copy = await api.createNote(
+        activeNote.notebook_id,
+        `${title || '未命名'}（冲突副本）`,
+        body,
+      );
+      setConflictVer(null);
+      await loadSidebarAndList(filter);
+      await openNote(copy.id);
+      toast('已另存为冲突副本');
+    } finally {
+      setBusyAction((cur) => (cur === 'conflict-copy' ? null : cur));
+    }
   };
+
+  const focusEditorBody = useCallback(
+    (pos?: 'start' | 'end') => {
+      if (activeNote?.is_locked && !vaultKey) return;
+      if (online && mode !== 'edit') {
+        setMode('edit');
+      }
+      requestAnimationFrame(() => {
+        cmRef.current?.focus(pos);
+        window.setTimeout(() => cmRef.current?.focus(pos), 0);
+      });
+    },
+    [activeNote?.is_locked, mode, online, vaultKey],
+  );
 
   useEffect(() => {
     syncNowRef.current = syncNow;
   }, [syncNow]);
+
+  // 桌面客户端窗口拖动与双击标题栏缩放代理（绕过子元素拦截 data-tauri-drag-region）
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    const interactiveSel = 'button, a, input, select, textarea, option, label, [contenteditable="true"], .no-drag';
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0 || e.detail !== 1) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest('[data-tauri-drag-region]') || target.closest(interactiveSel)) {
+        return;
+      }
+      e.preventDefault();
+      void startWindowDrag();
+    };
+    const onDblClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest('[data-tauri-drag-region]') || target.closest(interactiveSel)) {
+        return;
+      }
+      e.preventDefault();
+      void toggleWindowMaximize();
+    };
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('dblclick', onDblClick);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('dblclick', onDblClick);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onSwitchServer = () => {
+      if (isNativeApp()) setSwitchingServer(true);
+    };
+    const onLockVaultEvent = () => {
+      if (vaultKey) {
+        lockVault();
+        toast('密码保险库已锁定');
+      }
+    };
+    window.addEventListener('motely:switch-server', onSwitchServer);
+    window.addEventListener('motely:lock-vault', onLockVaultEvent);
+    return () => {
+      window.removeEventListener('motely:switch-server', onSwitchServer);
+      window.removeEventListener('motely:lock-vault', onLockVaultEvent);
+    };
+  }, [lockVault, toast, vaultKey]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -901,25 +1070,222 @@ export function App() {
     return map;
   }, [activeNote, localAtts]);
 
+  const openServerSwitch = useCallback(() => {
+    setSwitchingServer(true);
+  }, []);
+
+  const activeNoteSummary = useMemo<NoteSummary | null>(() => {
+    if (!activeNote) return null;
+    return {
+      id: activeNote.id,
+      notebook_id: activeNote.notebook_id,
+      title: activeNote.is_locked && vaultKey ? title : activeNote.title,
+      excerpt: '',
+      is_locked: activeNote.is_locked,
+      pinned: activeNote.pinned,
+      version: activeNote.version,
+      updated_at: activeNote.updated_at,
+      tags: activeNote.tags,
+      has_image: activeNote.attachments.some((a) => a.is_image),
+      has_file: activeNote.attachments.some((a) => !a.is_image),
+    };
+  }, [activeNote, title, vaultKey]);
+
+  const openContextForActiveNote = useCallback(
+    (e: React.MouseEvent) => {
+      if (!activeNoteSummary) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu({ x: e.clientX, y: e.clientY, note: activeNoteSummary });
+    },
+    [activeNoteSummary],
+  );
+
+  const resolvePlainNoteForMenu = useCallback(
+    async (target: NoteSummary): Promise<{ title: string; body_md: string; note: Note } | null> => {
+      if (activeNote && activeNote.id === target.id) {
+        if (activeNote.is_locked && !vaultKey) {
+          toast('请先解锁保险库再操作私密笔记');
+          requestVaultUnlock();
+          return null;
+        }
+        return { title, body_md: body, note: activeNote };
+      }
+      const full = await api.getNote(target.id);
+      if (full.is_locked) {
+        if (!vaultKey) {
+          toast('请先解锁保险库再操作私密笔记');
+          requestVaultUnlock();
+          return null;
+        }
+        if (!full.enc_nonce) {
+          toast('私密笔记缺少加密 Nonce');
+          return null;
+        }
+        const plain = await decryptNotePayload(vaultKey, full.id, full.version, full.body_md, full.enc_nonce);
+        return { title: plain.title, body_md: plain.body_md, note: full };
+      }
+      return { title: full.title, body_md: full.body_md, note: full };
+    },
+    [activeNote, body, requestVaultUnlock, title, toast, vaultKey],
+  );
+
+  const lockOrUnlockTargetNote = useCallback(
+    async (targetNote: Note, plainTitle: string, plainBody: string, vk: CryptoKey) => {
+      setBusyAction('lock');
+      try {
+        if (!targetNote.is_locked) {
+          const nextVer = targetNote.version + 1;
+          const enc = await encryptNotePayload(vk, targetNote.id, nextVer, {
+            title: plainTitle,
+            body_md: plainBody,
+          });
+          const locked = await api.lockNote(targetNote.id, {
+            title_placeholder: '🔒 私密笔记',
+            ciphertext: enc.ciphertext,
+            enc_nonce: enc.enc_nonce,
+            base_version: targetNote.version,
+          });
+          if (activeNote?.id === locked.id) {
+            setActiveNote(locked);
+            setDirty(false);
+            setSaveState(`E2EE · v${locked.version}`);
+          }
+          await loadSidebarAndList(filter);
+          toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
+        } else {
+          const unlocked = await api.unlockNote(targetNote.id, {
+            title: plainTitle,
+            body_md: plainBody,
+            base_version: targetNote.version,
+          });
+          if (activeNote?.id === unlocked.id) {
+            setActiveNote(unlocked);
+            setDirty(false);
+            setSaveState(`SAVED · v${unlocked.version}`);
+          }
+          await loadSidebarAndList(filter);
+          toast('已解除上锁并重建全文检索索引');
+        }
+      } finally {
+        setBusyAction((cur) => (cur === 'lock' ? null : cur));
+      }
+    },
+    [activeNote?.id, filter, loadSidebarAndList, toast],
+  );
+
+  const progressBar = (
+    <>
+      <div className="mac-drag-strip" data-tauri-drag-region />
+      {showGlobalProgress ? <div className="global-progress" aria-hidden="true" /> : null}
+    </>
+  );
+
+  if (!platformReady) {
+    return (
+      <>
+        {progressBar}
+        <ConnectingView
+          phase="initializing"
+          serverUrl={serverUrl}
+          hasOfflineCache={hasOfflineCache}
+          onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
+        />
+      </>
+    );
+  }
+
+  if (isNativeApp() && (!serverUrl || switchingServer)) {
+    return (
+      <>
+        {progressBar}
+        <ServerConnectView
+          initialUrl={serverUrl}
+          hasOfflineCache={hasOfflineCache}
+          canCancel={Boolean(serverUrl)}
+          onCancel={() => setSwitchingServer(false)}
+          onOfflineEnter={() => {
+            setSwitchingServer(false);
+            void bootstrapWorkspace();
+          }}
+          onConnected={(nextUrl) => {
+            const changed = nextUrl !== serverUrl;
+            setServerUrl(nextUrl);
+            setSwitchingServer(false);
+            setConnectError(null);
+            setConnectLatencyMs(null);
+            if (changed) {
+              lockVault();
+              setActiveNote(null);
+              setNotes([]);
+              setNotebooks([]);
+              setTags([]);
+              void clearAllOfflineCache();
+              void clearNativeSession();
+            }
+            setAuth(null);
+            void bootstrapWorkspace();
+          }}
+        />
+      </>
+    );
+  }
+
   if (!auth) {
     return (
-      <div className="auth-shell">
-        <div className="mono" style={{ color: '#918f9e', fontSize: 12 }}>CONNECTING…</div>
-      </div>
+      <>
+        {progressBar}
+        <ConnectingView
+          phase={connectError ? 'error' : 'connecting'}
+          serverUrl={serverUrl}
+          errorMsg={connectError}
+          latencyMs={connectLatencyMs}
+          hasOfflineCache={hasOfflineCache}
+          onRetry={() => void bootstrapWorkspace()}
+          onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
+          onOfflineEnter={() => {
+            setAuth({
+              initialized: true,
+              authenticated: true,
+              totp_enabled: false,
+              device_id: null,
+              public_domain: null,
+            });
+            void loadSidebarAndList({ type: 'all' }).then((list) => {
+              if (list[0]) void openNote(list[0].id);
+            });
+          }}
+        />
+      </>
     );
   }
 
   if (!auth.initialized) {
-    return <SetupView publicDomain={auth.public_domain} onDone={() => void bootstrapWorkspace()} />;
+    return (
+      <>
+        {progressBar}
+        <SetupView
+          publicDomain={auth.public_domain}
+          serverUrl={serverUrl}
+          onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
+          onDone={() => void bootstrapWorkspace()}
+        />
+      </>
+    );
   }
 
   if (!auth.authenticated) {
     return (
-      <LoginView
-        totpEnabled={auth.totp_enabled}
-        publicDomain={auth.public_domain}
-        onSuccess={() => void bootstrapWorkspace()}
-      />
+      <>
+        {progressBar}
+        <LoginView
+          totpEnabled={auth.totp_enabled}
+          publicDomain={auth.public_domain}
+          serverUrl={serverUrl}
+          onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
+          onSuccess={() => void bootstrapWorkspace()}
+        />
+      </>
     );
   }
 
@@ -941,10 +1307,12 @@ export function App() {
                 : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
 
   return (
+    <>
+    {progressBar}
     <div className={`app-shell${zen && filter.type !== 'settings' && filter.type !== 'vault' ? ' zen' : ''}`}>
       <aside className="sidebar">
-        <div className="brand">
-          <span className="brand-mark">M</span>
+        <div className="brand" data-tauri-drag-region>
+          <BrandLogo />
           <span className="brand-word">MOTELY</span>
           <span className="brand-cn">微记</span>
         </div>
@@ -1114,10 +1482,14 @@ export function App() {
           <SettingsView
             totpEnabled={auth.totp_enabled}
             publicDomain={auth.public_domain}
+            serverUrl={serverUrl}
+            platformInfo={platformInfo}
+            onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
             onLoggedOut={() => {
               lockVault();
               void clearAllOfflineCache();
+              void clearNativeSession();
               setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
             }}
             onNeedStepUp={(retry) => setStepUpRetry(() => retry)}
@@ -1125,7 +1497,7 @@ export function App() {
           />
         ) : filter.type === 'trash' ? (
           <div className="trash-pane">
-            <h2 style={{ fontSize: 24, fontWeight: 800 }}>回收站</h2>
+            <h2 style={{ fontSize: 24, fontWeight: 800 }} data-tauri-drag-region>回收站</h2>
             <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: 4 }}>
               已删除笔记不会出现在全文检索结果中，可在此恢复或彻底删除。
             </p>
@@ -1139,28 +1511,41 @@ export function App() {
                     <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{t.excerpt}</div>
                   </div>
                   <button
-                    className="btn-ghost"
+                    className={`btn-ghost${busyAction === `restore:${t.id}` ? ' is-busy' : ''}`}
+                    disabled={busyAction !== null}
                     onClick={async () => {
-                      const restored = await api.restoreNote(t.id);
-                      await loadSidebarAndList({ type: 'trash' });
-                      setFilter({ type: 'all' });
-                      await loadSidebarAndList({ type: 'all' });
-                      await openNote(restored.id);
-                      toast('笔记已恢复');
+                      setBusyAction(`restore:${t.id}`);
+                      try {
+                        const restored = await api.restoreNote(t.id);
+                        await loadSidebarAndList({ type: 'trash' });
+                        setFilter({ type: 'all' });
+                        await loadSidebarAndList({ type: 'all' });
+                        await openNote(restored.id);
+                        toast('笔记已恢复');
+                      } finally {
+                        setBusyAction(null);
+                      }
                     }}
                   >
-                    <RotateCcw size={13} />
-                    恢复
+                    {busyAction === `restore:${t.id}` ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+                    {busyAction === `restore:${t.id}` ? '恢复中…' : '恢复'}
                   </button>
                   <button
-                    className="btn-ghost danger"
+                    className={`btn-ghost danger${busyAction === `purge:${t.id}` ? ' is-busy' : ''}`}
+                    disabled={busyAction !== null}
                     onClick={async () => {
-                      await api.purgeNote(t.id);
-                      await loadSidebarAndList({ type: 'trash' });
-                      toast('已彻底删除');
+                      setBusyAction(`purge:${t.id}`);
+                      try {
+                        await api.purgeNote(t.id);
+                        await loadSidebarAndList({ type: 'trash' });
+                        toast('已彻底删除');
+                      } finally {
+                        setBusyAction(null);
+                      }
                     }}
                   >
-                    彻底删除
+                    {busyAction === `purge:${t.id}` ? <Loader2 size={13} className="spin" /> : null}
+                    {busyAction === `purge:${t.id}` ? '删除中…' : '彻底删除'}
                   </button>
                 </div>
               ))
@@ -1169,7 +1554,7 @@ export function App() {
         ) : (
           <div className={`notes-layout${zen ? ' zen' : ''}`}>
             <section className="notelist">
-              <div className="nl-head">
+              <div className="nl-head" data-tauri-drag-region>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="nl-title">{filterTitle}</div>
                   <div className="nl-sub">{notes.length} NOTES · 按更新时间</div>
@@ -1177,8 +1562,13 @@ export function App() {
                 <button className="icon-btn" onClick={() => setCmdkOpen(true)} title="搜索 ⌘K">
                   <Search size={16} />
                 </button>
-                <button className="icon-btn red" onClick={() => void handleNewNote()} title="新建笔记 ⌘N">
-                  <Plus size={16} />
+                <button
+                  className={`icon-btn red${busyAction === 'new-note' ? ' is-busy' : ''}`}
+                  disabled={busyAction === 'new-note' || !online}
+                  onClick={() => void handleNewNote()}
+                  title="新建笔记 ⌘N"
+                >
+                  {busyAction === 'new-note' ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
                 </button>
               </div>
               <div className="nl-items">
@@ -1190,8 +1580,13 @@ export function App() {
                   notes.map((n) => (
                     <div
                       key={n.id}
-                      className={`nl-item${activeNote?.id === n.id ? ' on' : ''}`}
+                      className={`nl-item${activeNote?.id === n.id ? ' on' : ''}${openingNoteId === n.id ? ' loading' : ''}`}
                       onClick={() => void openNote(n.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCtxMenu({ x: e.clientX, y: e.clientY, note: n });
+                      }}
                     >
                       <h4>
                         {n.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
@@ -1213,7 +1608,11 @@ export function App() {
             </section>
 
             <section className="editor">
-              <div className="ed-bar">
+              <div
+                className="ed-bar"
+                data-tauri-drag-region
+                onContextMenu={openContextForActiveNote}
+              >
                 <button
                   className={`icon-btn${zen ? ' active' : ''}`}
                   onClick={() => setZen((z) => !z)}
@@ -1270,20 +1669,26 @@ export function App() {
                     <KeyRound size={16} />
                   </button>
                   <button
-                    className={`icon-btn${activeNote?.is_locked ? ' active' : ''}`}
-                    disabled={!activeNote || !online}
+                    className={`icon-btn${activeNote?.is_locked ? ' active' : ''}${busyAction === 'lock' ? ' is-busy' : ''}`}
+                    disabled={!activeNote || !online || busyAction === 'lock'}
                     onClick={handleToggleLockButton}
                     title={activeNote?.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}
                   >
-                    {activeNote?.is_locked ? <Unlock size={16} /> : <Lock size={16} />}
+                    {busyAction === 'lock' ? (
+                      <Loader2 size={16} className="spin" />
+                    ) : activeNote?.is_locked ? (
+                      <Unlock size={16} />
+                    ) : (
+                      <Lock size={16} />
+                    )}
                   </button>
                   <button
-                    className={`icon-btn${activeNote?.pinned ? ' active' : ''}`}
-                    disabled={!activeNote || !online}
+                    className={`icon-btn${activeNote?.pinned ? ' active' : ''}${busyAction === 'pin' ? ' is-busy' : ''}`}
+                    disabled={!activeNote || !online || busyAction === 'pin'}
                     onClick={() => void handleTogglePin()}
                     title="置顶"
                   >
-                    <Pin size={16} />
+                    {busyAction === 'pin' ? <Loader2 size={16} className="spin" /> : <Pin size={16} />}
                   </button>
                   <button
                     className="icon-btn"
@@ -1302,21 +1707,21 @@ export function App() {
                     <Download size={16} />
                   </button>
                   <button
-                    className="icon-btn"
-                    disabled={!activeNote || !online}
+                    className={`icon-btn${busyAction === 'delete' ? ' is-busy' : ''}`}
+                    disabled={!activeNote || !online || busyAction === 'delete'}
                     onClick={() => void handleDeleteNote()}
                     title="移入回收站"
                   >
-                    <Trash2 size={16} />
+                    {busyAction === 'delete' ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}
                   </button>
                   <button
-                    className="btn-red"
+                    className={`btn-red${busyAction === 'save' ? ' is-busy' : ''}`}
                     style={{ height: 30, marginLeft: 4 }}
-                    disabled={!activeNote || !dirty || isLockedNoteBlocked || !online}
+                    disabled={!activeNote || !dirty || isLockedNoteBlocked || !online || busyAction === 'save'}
                     onClick={() => void persistNote(title, body)}
                   >
-                    <Save size={13} />
-                    保存
+                    {busyAction === 'save' ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
+                    {busyAction === 'save' ? '保存中…' : '保存'}
                   </button>
                 </div>
               </div>
@@ -1325,7 +1730,12 @@ export function App() {
                 <div className="conflict-bar">
                   <b>保存冲突（服务端已更新至 v{conflictVer}）</b>
                   <span style={{ flex: 1 }}>为防止覆盖其他设备改动，请另存为冲突副本或重载最新版本。</span>
-                  <button className="btn-ghost" onClick={() => void handleRestoreConflictAsCopy()}>
+                  <button
+                    className={`btn-ghost${busyAction === 'conflict-copy' ? ' is-busy' : ''}`}
+                    disabled={busyAction === 'conflict-copy'}
+                    onClick={() => void handleRestoreConflictAsCopy()}
+                  >
+                    {busyAction === 'conflict-copy' ? <Loader2 size={12} className="spin" /> : null}
                     另存冲突副本
                   </button>
                   <button
@@ -1398,15 +1808,42 @@ export function App() {
                     ) : (
                       <>
                         <input
+                          ref={titleInputRef}
                           className="ed-title"
                           value={title}
-                          placeholder="无标题"
+                          placeholder="无标题（回车保存并进入正文）"
                           onChange={(e) => {
                             setTitle(e.target.value);
                             setDirty(true);
                           }}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (saveTimerRef.current) {
+                                window.clearTimeout(saveTimerRef.current);
+                                saveTimerRef.current = null;
+                              }
+                              if (
+                                activeNote &&
+                                online &&
+                                !(activeNote.is_locked && !vaultKey) &&
+                                (dirty || title !== activeNote.title)
+                              ) {
+                                void persistNote(title, body);
+                              }
+                              focusEditorBody('start');
+                            } else if (
+                              e.key === 'ArrowDown' &&
+                              e.currentTarget.selectionStart === e.currentTarget.value.length &&
+                              e.currentTarget.selectionEnd === e.currentTarget.value.length
+                            ) {
+                              e.preventDefault();
+                              focusEditorBody('start');
+                            }
+                          }}
                         />
-                        <div className="ed-meta">
+                        <div className="ed-meta" onContextMenu={openContextForActiveNote}>
                           <span>创建 {fmtTime(activeNote.created_at)}</span>
                           <span>更新 {fmtTime(activeNote.updated_at)}</span>
                           <span>{body.replace(/\s/g, '').length} 字</span>
@@ -1422,9 +1859,23 @@ export function App() {
                               setDirty(true);
                             }}
                             onUploadFiles={handleUploadFiles}
+                            onMoveUpToTitle={() => {
+                              const el = titleInputRef.current;
+                              if (el) {
+                                el.focus();
+                                const len = el.value.length;
+                                el.setSelectionRange(len, len);
+                              }
+                            }}
                           />
                         ) : (
-                          <MarkdownPreview
+                          <div
+                            onContextMenu={(e) => {
+                              const sel = window.getSelection()?.toString();
+                              if (!sel) openContextForActiveNote(e);
+                            }}
+                          >
+                            <MarkdownPreview
                             bodyMd={body}
                             attachments={attachmentMap}
                             highlightLine={highlightLine}
@@ -1452,6 +1903,7 @@ export function App() {
                               setFilter({ type: 'vault' });
                             }}
                           />
+                          </div>
                         )}
                       </>
                     )}
@@ -1628,11 +2080,132 @@ export function App() {
         </div>
       )}
 
+      {ctxMenu && (
+        <NoteContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          note={ctxMenu.note}
+          isActive={activeNote?.id === ctxMenu.note.id}
+          mode={mode}
+          online={online}
+          notebooks={notebooks}
+          onClose={() => setCtxMenu(null)}
+          onOpenEdit={async () => {
+            if (activeNote?.id !== ctxMenu.note.id) {
+              await openNote(ctxMenu.note.id);
+            }
+            focusEditorBody('end');
+          }}
+          onTogglePreview={() => setMode('preview')}
+          onNewNote={() => void handleNewNote()}
+          onTogglePin={async () => {
+            const target = ctxMenu.note;
+            if (activeNote?.id === target.id) {
+              await handleTogglePin();
+              return;
+            }
+            const full = await api.getNote(target.id);
+            const updated = await api.updateNote(full.id, {
+              pinned: !full.pinned,
+              base_version: full.version,
+            });
+            await loadSidebarAndList(filter);
+            toast(updated.pinned ? '已置顶' : '已取消置顶');
+          }}
+          onMoveNotebook={async (nbId) => {
+            const target = ctxMenu.note;
+            if (activeNote?.id === target.id) {
+              await handleMoveNotebook(nbId);
+              return;
+            }
+            const full = await api.getNote(target.id);
+            await api.updateNote(full.id, {
+              notebook_id: nbId,
+              base_version: full.version,
+            });
+            await loadSidebarAndList(filter);
+            toast('已更换笔记本');
+          }}
+          onDuplicate={async () => {
+            const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
+            if (!resolved) return;
+            const copy = await api.createNote(
+              resolved.note.notebook_id,
+              `${resolved.title || '无标题'}（副本）`,
+              resolved.body_md,
+            );
+            await loadSidebarAndList(filter);
+            await openNote(copy.id);
+            toast('已创建笔记副本');
+          }}
+          onToggleLock={async () => {
+            const target = ctxMenu.note;
+            if (activeNote?.id === target.id) {
+              handleToggleLockButton();
+              return;
+            }
+            const resolved = await resolvePlainNoteForMenu(target);
+            if (!resolved || !vaultKey) {
+              if (!vaultKey) {
+                requestVaultUnlock(async (vk) => {
+                  const full = await api.getNote(target.id);
+                  if (full.is_locked && full.enc_nonce) {
+                    const plain = await decryptNotePayload(vk, full.id, full.version, full.body_md, full.enc_nonce);
+                    await lockOrUnlockTargetNote(full, plain.title, plain.body_md, vk);
+                  } else {
+                    await lockOrUnlockTargetNote(full, full.title, full.body_md, vk);
+                  }
+                });
+              }
+              return;
+            }
+            await lockOrUnlockTargetNote(resolved.note, resolved.title, resolved.body_md, vaultKey);
+          }}
+          onOpenHistory={async () => {
+            if (activeNote?.id !== ctxMenu.note.id) {
+              await openNote(ctxMenu.note.id);
+            }
+            setHistoryOpen(true);
+          }}
+          onCopyTitle={() => {
+            const t = activeNote?.id === ctxMenu.note.id ? title : ctxMenu.note.title;
+            void navigator.clipboard?.writeText(t || '无标题').catch(() => {});
+            toast('已复制标题');
+          }}
+          onCopyMarkdown={async () => {
+            const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
+            if (!resolved) return;
+            const md = `# ${resolved.title || '无标题'}\n\n${resolved.body_md}`;
+            void navigator.clipboard?.writeText(md).catch(() => {});
+            toast('已复制 Markdown 全文');
+          }}
+          onExportMarkdown={async () => {
+            const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
+            if (!resolved) return;
+            const mdBlob = new Blob([`# ${resolved.title || '无标题'}\n\n${resolved.body_md}`], {
+              type: 'text/markdown;charset=utf-8',
+            });
+            await saveFile(mdBlob, `${(resolved.title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
+          }}
+          onDelete={async () => {
+            const target = ctxMenu.note;
+            if (activeNote?.id === target.id) {
+              await handleDeleteNote();
+              return;
+            }
+            await api.deleteNote(target.id);
+            await loadSidebarAndList(filter);
+            toast('已移入回收站');
+          }}
+        />
+      )}
+
       {toastMsg && (
         <div className="toast-root">
           <div className="toast">{toastMsg}</div>
         </div>
       )}
     </div>
+    </>
   );
 }

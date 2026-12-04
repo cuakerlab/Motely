@@ -1,0 +1,11 @@
+{
+  "name": "motely-client",
+  "private": true,
+  "version": "0.1.1",
+  "scripts": {
+    "dev:web": "npm --prefix ../../web run dev",
+    "build:web": "npm --prefix ../../web run build",
+    "dev:mac": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
+    "build:mac": "npm run build:web && cargo tauri build --manifest-path src-tauri/Cargo.toml --bundles app,dmg"
+  }
+}

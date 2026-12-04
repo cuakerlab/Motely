@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Lock, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Loader2, Lock, X } from 'lucide-react';
 import { api } from '../api/client';
 
 interface Props {
@@ -12,6 +12,15 @@ export function StepUpModal({ open, onClose, onVerified }: Props) {
   const [pass, setPass] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -50,8 +59,13 @@ export function StepUpModal({ open, onClose, onVerified }: Props) {
         {err && <div style={{ color: 'var(--red)', fontSize: 12.5, marginTop: 8 }}>{err}</div>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 18 }}>
           <button className="btn-ghost" onClick={onClose}>取消</button>
-          <button className="btn-red" disabled={busy || !pass} onClick={() => void submit()}>
-            <Lock size={14} /> 确认继续
+          <button
+            className={`btn-red${busy ? ' is-busy' : ''}`}
+            disabled={busy || !pass}
+            onClick={() => void submit()}
+          >
+            {busy ? <Loader2 size={14} className="spin" /> : <Lock size={14} />}
+            {busy ? '验证中…' : '确认继续'}
           </button>
         </div>
       </div>
