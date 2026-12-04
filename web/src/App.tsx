@@ -1,7 +1,11 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Book,
+  CheckCircle2,
   Clock,
+  CloudOff,
+  CloudUpload,
   Download,
   Inbox,
   KeyRound,
@@ -68,6 +72,7 @@ import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { NoteContextMenu } from './components/NoteContextMenu';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { computeNoteHash, NoteSaveCoordinator, SaveSnapshot } from './utils/noteSaveEngine';
 import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
@@ -146,6 +151,8 @@ export function App() {
   const [dirty, setDirty] = useState(false);
   const [mode, setMode] = useState<'preview' | 'edit'>('preview');
   const [saveState, setSaveState] = useState('READY');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error' | 'offline'>('idle');
+  const [savedPulse, setSavedPulse] = useState(false);
   const [conflictVer, setConflictVer] = useState<number | null>(null);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
 
@@ -188,6 +195,31 @@ export function App() {
   const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
   const isFlushingRef = useRef(false);
   const syncNowRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const saveCoordRef = useRef(new NoteSaveCoordinator());
+  const savedPulseTimerRef = useRef<number | null>(null);
+  const activeNoteIdRef = useRef<string | null>(null);
+  const draftRef = useRef<{
+    noteId: string | null;
+    title: string;
+    body: string;
+    isLocked: boolean;
+    hash: string;
+  }>({ noteId: null, title: '', body: '', isLocked: false, hash: '' });
+
+  activeNoteIdRef.current = activeNote?.id ?? null;
+  draftRef.current = {
+    noteId: activeNote?.id ?? null,
+    title,
+    body,
+    isLocked: Boolean(activeNote?.is_locked),
+    hash: activeNote ? computeNoteHash(activeNote.id, title, body, activeNote.is_locked) : '',
+  };
+
+  const triggerSavedPulse = useCallback(() => {
+    setSavedPulse(true);
+    if (savedPulseTimerRef.current) window.clearTimeout(savedPulseTimerRef.current);
+    savedPulseTimerRef.current = window.setTimeout(() => setSavedPulse(false), 650);
+  }, []);
 
   // 全局网络请求流光进度条（延迟 120ms 展示，避免极快请求闪烁）
   useEffect(() => {
@@ -424,7 +456,14 @@ export function App() {
       if (!n.is_locked) {
         setTitle(n.title);
         setBody(n.body_md);
+        saveCoordRef.current.seed(
+          n.id,
+          n.version,
+          computeNoteHash(n.id, n.title, n.body_md, false),
+        );
         setSaveState(offlineReadOnly ? 'OFFLINE · READ ONLY' : `SAVED · v${n.version}`);
+        setSaveStatus(offlineReadOnly ? 'offline' : 'saved');
+        setSavedPulse(false);
         return;
       }
 
@@ -432,6 +471,8 @@ export function App() {
         setTitle(n.title || '🔒 私密笔记');
         setBody('');
         setSaveState(`LOCKED · v${n.version}`);
+        setSaveStatus('idle');
+        setSavedPulse(false);
         return;
       }
 
@@ -439,6 +480,7 @@ export function App() {
         setLockedNoteDecryptErr('缺少加密 Nonce');
         setTitle(n.title || '🔒 私密笔记');
         setBody('');
+        setSaveStatus('error');
         return;
       }
 
@@ -446,66 +488,117 @@ export function App() {
         const plain = await decryptNotePayload(vk, n.id, n.version, n.body_md, n.enc_nonce);
         setTitle(plain.title);
         setBody(plain.body_md);
+        saveCoordRef.current.seed(
+          n.id,
+          n.version,
+          computeNoteHash(n.id, plain.title, plain.body_md, true),
+        );
         setSaveState(`E2EE · v${n.version}`);
+        setSaveStatus(offlineReadOnly ? 'offline' : 'saved');
+        setSavedPulse(false);
         void hydrateE2eeAttachmentMetas(plain.body_md);
       } catch (e) {
         setLockedNoteDecryptErr(e instanceof Error ? e.message : '私密笔记解密失败');
         setTitle(n.title || '🔒 私密笔记');
         setBody('');
+        setSaveStatus('error');
       }
     },
     [hydrateE2eeAttachmentMetas],
   );
 
   const persistNote = useCallback(
-    async (nextTitle: string, nextBody: string) => {
-      if (!activeNote) return;
-      if (activeNote.is_locked && !vaultKey) {
+    async (nextTitle: string, nextBody: string, targetNote: Note | null = activeNote) => {
+      if (!targetNote) return;
+      if (targetNote.is_locked && !vaultKey) {
         toast('请先解锁保险库再保存私密笔记');
         return;
       }
-      setBusyAction('save');
-      setSaveState('SAVING…');
-      try {
-        let updated: Note;
-        if (activeNote.is_locked && vaultKey) {
-          const nextVer = activeNote.version + 1;
-          const enc = await encryptNotePayload(vaultKey, activeNote.id, nextVer, {
-            title: nextTitle,
-            body_md: nextBody,
-          });
-          updated = await api.updateNote(activeNote.id, {
-            title: '🔒 私密笔记',
-            body_md: enc.ciphertext,
-            enc_nonce: enc.enc_nonce,
-            base_version: activeNote.version,
-          });
-        } else {
-          updated = await api.updateNote(activeNote.id, {
-            title: nextTitle,
-            body_md: nextBody,
-            base_version: activeNote.version,
-          });
-        }
-        setActiveNote(updated);
-        setDirty(false);
-        setConflictVer(null);
-        setSaveState(`${updated.is_locked ? 'E2EE' : 'SAVED'} · v${updated.version}`);
-        await loadSidebarAndList(filter);
-      } catch (err) {
-        if (err instanceof ConflictError) {
-          setConflictVer(err.currentVersion ?? activeNote.version + 1);
-          setSaveState('CONFLICT');
-          toast('检测到版本冲突，请选择另存副本或重载');
-        } else {
-          setSaveState('ERROR');
-          toast(err instanceof Error ? err.message : '保存失败');
-        }
-      } finally {
-        setBusyAction((cur) => (cur === 'save' ? null : cur));
-      }
+      const snapshot: SaveSnapshot = {
+        noteId: targetNote.id,
+        title: nextTitle,
+        bodyMd: nextBody,
+        isLocked: targetNote.is_locked,
+        hash: computeNoteHash(targetNote.id, nextTitle, nextBody, targetNote.is_locked),
+      };
+
+      saveCoordRef.current.enqueue<Note>(snapshot, targetNote.version, {
+        onStart: (snap) => {
+          if (activeNoteIdRef.current === snap.noteId) {
+            setSaveStatus('saving');
+            setSaveState('SAVING…');
+          }
+        },
+        saveFn: async (snap, baseVersion) => {
+          let updated: Note;
+          if (snap.isLocked && vaultKey) {
+            const nextVer = baseVersion + 1;
+            const enc = await encryptNotePayload(vaultKey, snap.noteId, nextVer, {
+              title: snap.title,
+              body_md: snap.bodyMd,
+            });
+            updated = await api.updateNote(snap.noteId, {
+              title: '🔒 私密笔记',
+              body_md: enc.ciphertext,
+              enc_nonce: enc.enc_nonce,
+              base_version: baseVersion,
+            });
+          } else {
+            updated = await api.updateNote(snap.noteId, {
+              title: snap.title,
+              body_md: snap.bodyMd,
+              base_version: baseVersion,
+            });
+          }
+          return { version: updated.version, payload: updated };
+        },
+        onSaved: (snap, updated, hasMorePending) => {
+          if (!updated.is_locked) {
+            void cachePlainNote(updated);
+          }
+          if (activeNoteIdRef.current === snap.noteId) {
+            // 仅更新版本等元数据，绝不覆盖用户正在继续输入的 title/body
+            setActiveNote(updated);
+            setConflictVer(null);
+            if (!hasMorePending && draftRef.current.hash === snap.hash) {
+              setDirty(false);
+              setSaveState(`${updated.is_locked ? 'E2EE' : 'SAVED'} · v${updated.version}`);
+              setSaveStatus('saved');
+              triggerSavedPulse();
+            } else {
+              setDirty(true);
+              setSaveState(hasMorePending ? 'SAVING…' : 'UNSAVED');
+              setSaveStatus(hasMorePending ? 'saving' : 'dirty');
+            }
+          }
+          void loadSidebarAndList(filter);
+        },
+        onSkipped: (reason, snap) => {
+          if (activeNoteIdRef.current !== snap.noteId) return;
+          if (reason === 'unchanged' && draftRef.current.hash === snap.hash) {
+            const ver = saveCoordRef.current.getVersion(snap.noteId) ?? targetNote.version;
+            setDirty(false);
+            setSaveState(`${snap.isLocked ? 'E2EE' : 'SAVED'} · v${ver}`);
+            setSaveStatus('saved');
+          }
+        },
+        onError: (snap, err) => {
+          if (activeNoteIdRef.current !== snap.noteId) return;
+          if (err instanceof ConflictError) {
+            const fallbackVer = (saveCoordRef.current.getVersion(snap.noteId) ?? targetNote.version) + 1;
+            setConflictVer(err.currentVersion ?? fallbackVer);
+            setSaveState('CONFLICT');
+            setSaveStatus('conflict');
+            toast('检测到版本冲突，请选择另存副本或重载');
+          } else {
+            setSaveState('ERROR');
+            setSaveStatus('error');
+            toast(err instanceof Error ? err.message : '保存失败');
+          }
+        },
+      });
     },
-    [activeNote, filter, loadSidebarAndList, toast, vaultKey],
+    [activeNote, filter, loadSidebarAndList, toast, triggerSavedPulse, vaultKey],
   );
 
   const openNote = useCallback(
@@ -514,7 +607,7 @@ export function App() {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      // 切换其他笔记前自动提交当前未保存改动，避免丢失编辑
+      // 切换其他笔记前异步排队保存上一篇未保存内容，不阻塞页面切换体验
       if (
         activeNote &&
         activeNote.id !== id &&
@@ -523,10 +616,13 @@ export function App() {
         online &&
         !(activeNote.is_locked && !vaultKey)
       ) {
-        await persistNote(title, body);
+        void persistNote(title, body, activeNote);
       }
       setOpeningNoteId(id);
       try {
+        if (saveCoordRef.current.isBusy(id)) {
+          await saveCoordRef.current.waitForIdle(id);
+        }
         const n = await api.getNote(id);
         setOnline(true);
         if (!n.is_locked) {
@@ -568,19 +664,18 @@ export function App() {
 
         if (res.pulledNotes.length > 0 || res.pushedCount > 0) {
           await loadSidebarAndList(filter);
-          if (activeNote && !dirty) {
+          if (activeNote && !dirty && !saveCoordRef.current.isBusy(activeNote.id)) {
             const matched = res.pulledNotes.find((d) => d.id === activeNote.id);
             if (matched) {
+              const curVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
               if (matched.deleted_at !== null) {
                 setActiveNote(null);
                 setTitle('');
                 setBody('');
                 setSaveState('READY');
+                setSaveStatus('idle');
                 toast('当前打开的笔记已在其他端删除');
-              } else if (
-                matched.version !== activeNote.version ||
-                matched.updated_at !== activeNote.updated_at
-              ) {
+              } else if (matched.version > curVer) {
                 void openNote(activeNote.id, highlightLine);
               }
             }
@@ -670,14 +765,16 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 800ms 防抖自动保存
+  // 800ms 防抖异步自动保存
   useEffect(() => {
     if (!dirty || !activeNote || conflictVer !== null) return;
     if (activeNote.is_locked && !vaultKey) return;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    setSaveState('UNSAVED');
+    const busy = saveCoordRef.current.isBusy(activeNote.id);
+    setSaveState(busy ? 'SAVING…' : 'UNSAVED');
+    setSaveStatus(busy ? 'saving' : 'dirty');
     saveTimerRef.current = window.setTimeout(() => {
-      void persistNote(title, body);
+      void persistNote(title, body, activeNote);
     }, 800);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -702,7 +799,14 @@ export function App() {
       setConflictVer(null);
       setLockedNoteDecryptErr(null);
       setMode('edit');
+      saveCoordRef.current.seed(
+        created.id,
+        created.version,
+        computeNoteHash(created.id, '', '', false),
+      );
       setSaveState('CREATED · v1');
+      setSaveStatus('saved');
+      setSavedPulse(false);
       requestAnimationFrame(() => {
         titleInputRef.current?.focus();
       });
@@ -775,8 +879,10 @@ export function App() {
     if (!activeNote) return;
     setBusyAction('lock');
     try {
+      await saveCoordRef.current.waitForIdle(activeNote.id);
+      const baseVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
       if (!activeNote.is_locked) {
-        const nextVer = activeNote.version + 1;
+        const nextVer = baseVer + 1;
         const enc = await encryptNotePayload(vk, activeNote.id, nextVer, {
           title,
           body_md: body,
@@ -785,11 +891,18 @@ export function App() {
           title_placeholder: '🔒 私密笔记',
           ciphertext: enc.ciphertext,
           enc_nonce: enc.enc_nonce,
-          base_version: activeNote.version,
+          base_version: baseVer,
         });
+        saveCoordRef.current.updateVersion(
+          locked.id,
+          locked.version,
+          computeNoteHash(locked.id, title, body, true),
+        );
         setActiveNote(locked);
         setDirty(false);
         setSaveState(`E2EE · v${locked.version}`);
+        setSaveStatus('saved');
+        triggerSavedPulse();
         await loadSidebarAndList(filter);
         toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
       } else {
@@ -800,11 +913,18 @@ export function App() {
         const unlocked = await api.unlockNote(activeNote.id, {
           title,
           body_md: body,
-          base_version: activeNote.version,
+          base_version: baseVer,
         });
+        saveCoordRef.current.updateVersion(
+          unlocked.id,
+          unlocked.version,
+          computeNoteHash(unlocked.id, title, body, false),
+        );
         setActiveNote(unlocked);
         setDirty(false);
         setSaveState(`SAVED · v${unlocked.version}`);
+        setSaveStatus('saved');
+        triggerSavedPulse();
         await loadSidebarAndList(filter);
         toast('已解除上锁并重建全文检索索引');
       }
@@ -839,10 +959,13 @@ export function App() {
     if (!activeNote) return;
     setBusyAction('pin');
     try {
+      await saveCoordRef.current.waitForIdle(activeNote.id);
+      const baseVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
       const updated = await api.updateNote(activeNote.id, {
         pinned: !activeNote.pinned,
-        base_version: activeNote.version,
+        base_version: baseVer,
       });
+      saveCoordRef.current.updateVersion(updated.id, updated.version);
       setActiveNote(updated);
       await loadSidebarAndList(filter);
       toast(updated.pinned ? '已置顶' : '已取消置顶');
@@ -853,10 +976,13 @@ export function App() {
 
   const handleMoveNotebook = async (nbId: string) => {
     if (!activeNote) return;
+    await saveCoordRef.current.waitForIdle(activeNote.id);
+    const baseVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
     const updated = await api.updateNote(activeNote.id, {
       notebook_id: nbId,
-      base_version: activeNote.version,
+      base_version: baseVer,
     });
+    saveCoordRef.current.updateVersion(updated.id, updated.version);
     setActiveNote(updated);
     await loadSidebarAndList(filter);
     toast('已更换笔记本');
@@ -1024,7 +1150,11 @@ export function App() {
         setZen((z) => !z);
       } else if (mod && k === 's') {
         e.preventDefault();
-        if (activeNote && online) void persistNote(title, body);
+        if (saveTimerRef.current) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        if (activeNote && online) void persistNote(title, body, activeNote);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1134,8 +1264,10 @@ export function App() {
     async (targetNote: Note, plainTitle: string, plainBody: string, vk: CryptoKey) => {
       setBusyAction('lock');
       try {
+        await saveCoordRef.current.waitForIdle(targetNote.id);
+        const baseVer = saveCoordRef.current.getVersion(targetNote.id) ?? targetNote.version;
         if (!targetNote.is_locked) {
-          const nextVer = targetNote.version + 1;
+          const nextVer = baseVer + 1;
           const enc = await encryptNotePayload(vk, targetNote.id, nextVer, {
             title: plainTitle,
             body_md: plainBody,
@@ -1144,12 +1276,19 @@ export function App() {
             title_placeholder: '🔒 私密笔记',
             ciphertext: enc.ciphertext,
             enc_nonce: enc.enc_nonce,
-            base_version: targetNote.version,
+            base_version: baseVer,
           });
+          saveCoordRef.current.updateVersion(
+            locked.id,
+            locked.version,
+            computeNoteHash(locked.id, plainTitle, plainBody, true),
+          );
           if (activeNote?.id === locked.id) {
             setActiveNote(locked);
             setDirty(false);
             setSaveState(`E2EE · v${locked.version}`);
+            setSaveStatus('saved');
+            triggerSavedPulse();
           }
           await loadSidebarAndList(filter);
           toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
@@ -1157,12 +1296,19 @@ export function App() {
           const unlocked = await api.unlockNote(targetNote.id, {
             title: plainTitle,
             body_md: plainBody,
-            base_version: targetNote.version,
+            base_version: baseVer,
           });
+          saveCoordRef.current.updateVersion(
+            unlocked.id,
+            unlocked.version,
+            computeNoteHash(unlocked.id, plainTitle, plainBody, false),
+          );
           if (activeNote?.id === unlocked.id) {
             setActiveNote(unlocked);
             setDirty(false);
             setSaveState(`SAVED · v${unlocked.version}`);
+            setSaveStatus('saved');
+            triggerSavedPulse();
           }
           await loadSidebarAndList(filter);
           toast('已解除上锁并重建全文检索索引');
@@ -1171,7 +1317,7 @@ export function App() {
         setBusyAction((cur) => (cur === 'lock' ? null : cur));
       }
     },
-    [activeNote?.id, filter, loadSidebarAndList, toast],
+    [activeNote?.id, filter, loadSidebarAndList, toast, triggerSavedPulse],
   );
 
   const progressBar = (
@@ -1633,6 +1779,52 @@ export function App() {
                     </select>
                     <span>/</span>
                     <b>{title || '无标题'}</b>
+                    <button
+                      type="button"
+                      className={`note-save-indicator is-${!online ? 'offline' : saveStatus}${savedPulse ? ' is-pulse' : ''}`}
+                      onClick={() => {
+                        if (!online) return;
+                        if (saveStatus === 'saving') {
+                          toast('正在后台异步保存，可继续编辑');
+                          return;
+                        }
+                        if (activeNote && !isLockedNoteBlocked) {
+                          if (saveTimerRef.current) {
+                            window.clearTimeout(saveTimerRef.current);
+                            saveTimerRef.current = null;
+                          }
+                          void persistNote(title, body, activeNote);
+                        }
+                      }}
+                      title={
+                        !online
+                          ? '离线只读模式'
+                          : saveStatus === 'saving'
+                            ? '正在后台异步保存…'
+                            : saveStatus === 'dirty'
+                              ? '有未保存改动（点击立即异步保存）'
+                              : saveStatus === 'conflict'
+                                ? '存在版本冲突，请处理'
+                                : saveStatus === 'error'
+                                  ? '保存失败（点击重试）'
+                                  : `已同步 · v${activeNote.version}`
+                      }
+                      aria-label={saveState}
+                    >
+                      {!online ? (
+                        <WifiOff size={13} />
+                      ) : saveStatus === 'saving' ? (
+                        <CloudUpload size={14} />
+                      ) : saveStatus === 'dirty' ? (
+                        <span className="dirty-dot" />
+                      ) : saveStatus === 'conflict' ? (
+                        <AlertTriangle size={14} />
+                      ) : saveStatus === 'error' ? (
+                        <CloudOff size={14} />
+                      ) : (
+                        <CheckCircle2 size={14} />
+                      )}
+                    </button>
                   </div>
                 )}
                 <div className="ed-tools">
@@ -1715,13 +1907,19 @@ export function App() {
                     {busyAction === 'delete' ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}
                   </button>
                   <button
-                    className={`btn-red${busyAction === 'save' ? ' is-busy' : ''}`}
+                    className={`btn-red${saveStatus === 'saving' ? ' is-busy' : ''}`}
                     style={{ height: 30, marginLeft: 4 }}
-                    disabled={!activeNote || !dirty || isLockedNoteBlocked || !online || busyAction === 'save'}
-                    onClick={() => void persistNote(title, body)}
+                    disabled={!activeNote || !dirty || isLockedNoteBlocked || !online}
+                    onClick={() => {
+                      if (saveTimerRef.current) {
+                        window.clearTimeout(saveTimerRef.current);
+                        saveTimerRef.current = null;
+                      }
+                      void persistNote(title, body, activeNote);
+                    }}
                   >
-                    {busyAction === 'save' ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
-                    {busyAction === 'save' ? '保存中…' : '保存'}
+                    {saveStatus === 'saving' ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
+                    {saveStatus === 'saving' ? '同步中' : '保存'}
                   </button>
                 </div>
               </div>
@@ -1987,11 +2185,20 @@ export function App() {
         onClose={() => setHistoryOpen(false)}
         onRestore={async (revId) => {
           if (!activeNote) return;
-          const restored = await api.restoreRevision(activeNote.id, revId, activeNote.version);
+          await saveCoordRef.current.waitForIdle(activeNote.id);
+          const baseVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
+          const restored = await api.restoreRevision(activeNote.id, revId, baseVer);
+          saveCoordRef.current.seed(
+            restored.id,
+            restored.version,
+            computeNoteHash(restored.id, restored.title, restored.body_md, restored.is_locked),
+          );
           setActiveNote(restored);
           setTitle(restored.title);
           setBody(restored.body_md);
           setDirty(false);
+          setSaveState(`SAVED · v${restored.version}`);
+          setSaveStatus('saved');
           setHistoryOpen(false);
           await loadSidebarAndList(filter);
           toast(`已恢复至新版本 v${restored.version}`);

@@ -204,6 +204,79 @@ a { color: inherit; text-decoration: none; }
 }
 .crumb select:hover { border-color: var(--line-2); }
 .crumb b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-save-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.note-save-indicator:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+.note-save-indicator.is-saving {
+  color: var(--red);
+  background: rgba(244, 61, 63, 0.1);
+}
+.note-save-indicator.is-saving::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--red);
+  border-right-color: rgba(244, 61, 63, 0.45);
+  animation: motely-spin 0.9s linear infinite;
+}
+.note-save-indicator.is-saving svg {
+  animation: motely-work-bob 1.2s ease-in-out infinite;
+}
+.note-save-indicator.is-dirty {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.12);
+}
+.note-save-indicator.is-dirty .dirty-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45);
+  animation: motely-dirty-pulse 1.8s ease-in-out infinite;
+}
+.note-save-indicator.is-saved {
+  color: var(--green);
+}
+.note-save-indicator.is-saved.is-pulse {
+  background: rgba(61, 154, 106, 0.14);
+  animation: motely-saved-pop 0.36s cubic-bezier(.22, 1, .36, 1);
+}
+.note-save-indicator.is-conflict,
+.note-save-indicator.is-error {
+  color: var(--red);
+  background: rgba(244, 61, 63, 0.12);
+}
+.note-save-indicator.is-offline {
+  color: var(--faint);
+}
+@keyframes motely-work-bob {
+  0%, 100% { transform: translateY(0.5px) scale(0.95); }
+  50% { transform: translateY(-1px) scale(1.06); }
+}
+@keyframes motely-dirty-pulse {
+  0%, 100% { transform: scale(0.92); box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
+  50% { transform: scale(1.1); box-shadow: 0 0 0 5px rgba(245, 158, 11, 0); }
+}
+@keyframes motely-saved-pop {
+  0% { transform: scale(0.8); }
+  60% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
 .ed-tools { margin-left: auto; display: flex; align-items: center; gap: 2px; }
 .seg { display: flex; border: 1px solid var(--line-2); height: 30px; margin-right: 6px; border-radius: 2px; overflow: hidden; }
 .seg button { padding: 0 12px; font-size: 12.5px; color: var(--muted); }
@@ -1228,7 +1301,11 @@ a { color: inherit; text-decoration: none; }
   .modal,
   .ck-panel,
   .toast,
-  .ctx-menu {
+  .ctx-menu,
+  .note-save-indicator.is-saving::before,
+  .note-save-indicator.is-saving svg,
+  .note-save-indicator.is-dirty .dirty-dot,
+  .note-save-indicator.is-saved.is-pulse {
     animation: none;
   }
   button, .nl-item {
