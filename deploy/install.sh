@@ -45,6 +45,8 @@ init_vars() {
   INSTALL_DEPS="${MOTELY_INSTALL_DEPS:-}"
   BACKUP_MODE="${MOTELY_BACKUP:-}"
   BACKUP_AGE_RECIPIENT="${MOTELY_BACKUP_AGE_RECIPIENT:-}"
+  BACKUP_AGE_AUTOGEN=false
+  GENERATED_AGE_KEY=""
   BACKUP_PASSPHRASE="${MOTELY_BACKUP_PASSPHRASE:-}"
   BACKUP_TIMER="${MOTELY_BACKUP_TIMER:-}"
   OPEN_FIREWALL="${MOTELY_OPEN_FIREWALL:-}"
@@ -116,7 +118,8 @@ Motely 一键安装 / 升级 / 卸载脚本
   --email <邮箱>             Let's Encrypt 证书联系邮箱（可选）
   --no-certbot               使用 nginx 时不自动申请证书
   --addr <ip:port>           Motely 监听地址（默认 127.0.0.1:8080）
-  --backup-age-recipient <公钥>  启用每日备份并用 age 公钥加密
+  --backup-age-recipient <公钥>  启用每日备份并用 age / SSH 公钥加密
+  --backup-age-autogen       自动生成 age 密钥对用于每日备份（私钥仅显示一次）
   --no-backup                暂不配置每日加密备份
   --no-backup-timer          不启用每日备份定时器
   -y, --yes                  无人值守：不询问，未指定的项使用默认值
@@ -167,6 +170,7 @@ parse_args() {
       --no-certbot) CERTBOT="no"; shift ;;
       --email) need_arg "$@"; EMAIL="$2"; shift 2 ;;
       --backup-age-recipient) need_arg "$@"; BACKUP_MODE="age"; BACKUP_AGE_RECIPIENT="$2"; shift 2 ;;
+      --backup-age-autogen) BACKUP_MODE="age"; BACKUP_AGE_AUTOGEN=true; shift ;;
       --no-backup) BACKUP_MODE="none"; shift ;;
       --no-backup-timer) BACKUP_TIMER="no"; shift ;;
       --install-deps) INSTALL_DEPS="yes"; shift ;;
@@ -656,7 +660,9 @@ wizard_addr() {
 wizard_backup() {
   case "$BACKUP_MODE" in
     age)
-      valid_age_recipient "$BACKUP_AGE_RECIPIENT" || die "age 公钥格式不正确（应以 age1 开头）"
+      if [ "$BACKUP_AGE_AUTOGEN" != true ]; then
+        valid_age_recipient "$BACKUP_AGE_RECIPIENT" || die "公钥格式不正确（支持 age1... 或 ssh-ed25519/ssh-rsa 公钥）"
+      fi
       ;;
     passphrase)
       [ "${#BACKUP_PASSPHRASE}" -ge 12 ] || die "MOTELY_BACKUP_PASSPHRASE 至少需要 12 个字符"
@@ -671,20 +677,30 @@ wizard_backup() {
         if [ "$HAS_BACKUP_CONF" = true ]; then
           choose BACKUP_MODE "备份加密方式" "$_def" \
             "keep|保留现有备份配置" \
-            "age|age 公钥加密（推荐，私钥离线保管）" \
+            "age|age 公钥加密（推荐，支持自动生成或使用已有公钥）" \
             "passphrase|独立口令加密（Argon2id + AES-256-GCM）" \
             "none|关闭备份"
         else
           choose BACKUP_MODE "备份加密方式" "$_def" \
-            "age|age 公钥加密（推荐，私钥离线保管）" \
+            "age|age 公钥加密（推荐，支持自动生成或使用已有公钥）" \
             "passphrase|独立口令加密（Argon2id + AES-256-GCM）" \
             "none|暂不配置（之后可编辑 ${BACKUP_ENV}）"
         fi
         if [ "$BACKUP_MODE" = age ]; then
+          say "  ${C_D}直接回车将自动生成一组新密钥对（公钥留在服务器，私钥仅在最后显示一次）。${C_0}"
+          say "  ${C_D}也可粘贴已有公钥：age-keygen 生成的 age1... 或本地 ~/.ssh/id_ed25519.pub。${C_0}"
           while :; do
-            prompt BACKUP_AGE_RECIPIENT "age 公钥（age-keygen 生成，以 age1 开头）" ""
-            valid_age_recipient "$BACKUP_AGE_RECIPIENT" && break
-            say "    公钥格式不正确"
+            _age_in=""
+            prompt _age_in "age / SSH 公钥（直接回车自动生成）" ""
+            if [ -z "$_age_in" ]; then
+              BACKUP_AGE_AUTOGEN=true
+              break
+            fi
+            if valid_age_recipient "$_age_in"; then
+              BACKUP_AGE_RECIPIENT="$_age_in"
+              break
+            fi
+            say "    公钥格式不正确（需以 age1 或 ssh-ed25519 / ssh-rsa 开头）"
           done
         elif [ "$BACKUP_MODE" = passphrase ]; then
           say "  ${C_D}口令只写入服务器 ${BACKUP_ENV}（权限 600），请另行妥善保管，丢失将无法解密备份。${C_0}"
@@ -746,8 +762,10 @@ plan_deps() {
       if [ "$CERTBOT" = yes ] && ! has certbot; then DEPS="${DEPS:+$DEPS }certbot"; fi
     fi
   fi
-  if [ "$BACKUP_MODE" = age ] && ! has age; then
-    DEPS="${DEPS:+$DEPS }age"
+  if [ "$BACKUP_MODE" = age ]; then
+    if ! has age || { [ "$BACKUP_AGE_AUTOGEN" = true ] && ! has age-keygen; }; then
+      DEPS="${DEPS:+$DEPS }age"
+    fi
   fi
   [ -n "$DEPS" ] || return 0
 
@@ -1007,6 +1025,21 @@ write_env() {
   chmod 640 "$ENV_FILE"
 }
 
+generate_age_keypair() {
+  [ "$BACKUP_MODE" = age ] && [ "$BACKUP_AGE_AUTOGEN" = true ] || return 0
+  has age-keygen || die "缺少 age-keygen 命令，无法自动生成密钥对"
+  _kf="${WORK_TMP}/age-autogen.key"
+  _old_umask="$(umask)"
+  umask 077
+  age-keygen -o "$_kf" >/dev/null 2>&1 || { umask "$_old_umask"; die "age-keygen 生成密钥失败"; }
+  umask "$_old_umask"
+  BACKUP_AGE_RECIPIENT="$(sed -nE 's/^#[[:space:]]*public key:[[:space:]]*(age1[0-9a-z]+).*/\1/p' "$_kf" | head -n 1)"
+  GENERATED_AGE_KEY="$(grep -E '^AGE-SECRET-KEY-1[0-9A-Z]+$' "$_kf" | head -n 1 || true)"
+  rm -f "$_kf"
+  [ -n "$BACKUP_AGE_RECIPIENT" ] && [ -n "$GENERATED_AGE_KEY" ] || die "解析生成的 age 密钥失败"
+  ok "已自动生成 age 备份密钥对（服务器仅保存公钥，私钥将一次性展示）"
+}
+
 write_backup_env() {
   [ "$BACKUP_MODE" = keep ] && return 0
   _retention="$(conf_get "$BACKUP_ENV" MOTELY_BACKUP_RETENTION_DAYS)"
@@ -1016,15 +1049,16 @@ write_backup_env() {
     printf '# Motely 每日加密备份配置（由 install.sh 生成，权限 600，请勿提交到任何仓库）\n'
     printf '# 二选一：age 公钥（推荐）或独立口令；都为空时备份任务会跳过，绝不生成明文备份\n'
     if [ "$BACKUP_MODE" = age ]; then
-      printf 'MOTELY_BACKUP_AGE_RECIPIENT=%s\n' "$BACKUP_AGE_RECIPIENT"
+      _esc_rec="$(printf '%s' "$BACKUP_AGE_RECIPIENT" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+      printf 'MOTELY_BACKUP_AGE_RECIPIENT="%s"\n' "$_esc_rec"
     else
-      printf 'MOTELY_BACKUP_AGE_RECIPIENT=\n'
+      printf '# MOTELY_BACKUP_AGE_RECIPIENT=\n'
     fi
     if [ "$BACKUP_MODE" = passphrase ]; then
       _esc="$(printf '%s' "$BACKUP_PASSPHRASE" | sed 's/\\/\\\\/g; s/"/\\"/g')"
       printf 'MOTELY_BACKUP_PASSPHRASE="%s"\n' "$_esc"
     else
-      printf 'MOTELY_BACKUP_PASSPHRASE=\n'
+      printf '# MOTELY_BACKUP_PASSPHRASE=\n'
     fi
     printf 'MOTELY_BACKUP_RETENTION_DAYS=%s\n' "${_retention:-14}"
   } > "$BACKUP_ENV"
@@ -1335,7 +1369,12 @@ proxy_label() {
 
 backup_label() {
   case "$BACKUP_MODE" in
-    age) printf 'age 公钥加密' ;;
+    age)
+      if [ "$BACKUP_AGE_AUTOGEN" = true ]; then
+        printf 'age 公钥加密（自动生成密钥对）'
+      else
+        printf 'age 公钥加密'
+      fi ;;
     passphrase) printf '独立口令加密' ;;
     keep) printf '保留现有配置' ;;
     *) printf '未配置（不生成备份）' ;;
@@ -1402,6 +1441,12 @@ final_report() {
     printf '  %s令牌过期后执行 systemctl restart motely 重新生成。%s\n' "$C_D" "$C_0" >&2
   fi
   printf '\n  %s请务必离线备份存储密钥：%s/storage.key（丢失后数据无法解密）%s\n' "$C_Y" "$DATA_DIR" "$C_0" >&2
+  if [ -n "$GENERATED_AGE_KEY" ]; then
+    printf '\n  %s自动生成的每日备份密钥（私钥仅显示这一次，服务器未保存，请立即离线保管）：%s\n' "$C_Y" "$C_0" >&2
+    printf '    公钥：%s\n' "$BACKUP_AGE_RECIPIENT" >&2
+    printf '    私钥：%s%s%s\n' "$C_B" "$GENERATED_AGE_KEY" "$C_0" >&2
+    printf '  %s恢复解密示例：将私钥存为 backup.key 后执行 age -d -i backup.key <备份>.age > motely.db%s\n' "$C_D" "$C_0" >&2
+  fi
   if [ "$PROXY" != none ] || [ "${ADDR%%:*}" = 0.0.0.0 ]; then
     printf '  %s云服务器请确认安全组已放行 %s 端口。%s\n' "$C_D" "${FW_PORTS:-80 443}" "$C_0" >&2
   fi
@@ -1416,6 +1461,7 @@ final_report() {
 do_install() {
   WORK_TMP="$(mktemp -d /tmp/motely-install.XXXXXX)"
   install_deps
+  generate_age_keypair
   fetch_package
   extract_package
   setup_user_and_dirs
