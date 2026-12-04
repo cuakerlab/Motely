@@ -104,7 +104,8 @@ python3 -m http.server 5174
 | `motely serve` | 启动 HTTP 服务与静态前端托管 |
 | `motely doctor [--rebuild-thumbs] [--prune-revisions-days 30]` | 自检 SQLCipher 加密、数据库完整性、FTS 索引与附件目录状态；可选重建缩略图或清理旧历史版本 |
 | `motely export --offline --out ./motely-export` | 不启动服务，直接离线导出未上锁笔记（含 YAML frontmatter 与 `attachments/`，兼容 Obsidian） |
-| `motely backup [--out ./backups] [--age-recipient <pubkey> \| --passphrase <pass>]` | 使用 `VACUUM INTO` 生成一致性热备快照，支持系统 `age` 公钥加密或 Argon2id + AES-256-GCM 独立口令加密（`.motelybak`） |
+| `motely backup [--out ./backups] [--age-recipient <pubkey> \| --passphrase <pass> [--db-only]]` | 使用 `VACUUM INTO` 生成一致性热备快照；`--passphrase` 默认打包全量加密归档（数据库 + 附件，`MBK2`），支持系统 `age` 公钥加密 |
+| `motely restore --file <path> [--passphrase <pass> \| --age-identity <key>] [--backup-storage-key <hex>] [--yes]` | 校验完整性后从 `.motelybak`（`MBK2`/`MBK1`）、`.age` 或 `.db` 原子恢复数据（恢复前自动留底 `pre-restore-*.db`） |
 | `motely auth reset` | 重置认证凭证（保留全部笔记、附件及密文），下次启动会生成新 `SETUP TOKEN` |
 
 ### `motely serve` 参数与环境变量
@@ -213,6 +214,39 @@ curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/instal
 MOTELY_BACKUP_AGE_RECIPIENT=age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # 或：独立高强度加密口令（使用 Argon2id + AES-256-GCM 封装为 .motelybak）
 # MOTELY_BACKUP_PASSPHRASE=your-strong-backup-passphrase
+```
+
+### 数据备份、恢复与卸载
+
+#### 1. Web 页面可视化操作（推荐）
+进入工作区右上角 **设置 → `// 05 数据自检、备份与恢复`**（所有敏感操作均需通过口令 Step-up 二次验证并记入审计日志）：
+- **创建全量加密备份**：输入独立备份口令（至少 12 位），可生成含数据库与全部加密附件的 `.motelybak`（`MBK2`）并保存到服务器或直接下载到本地。
+- **服务器备份管理**：查看 `data/backups/` 下全部备份，支持一键 **下载 / 从此备份热恢复 / 删除**。
+- **上传本地备份恢复**：上传 `.motelybak` 或 `.db` 文件，跨服务器迁移时可展开填写原服务器 `storage.key`，恢复前系统会自动留底 `pre-restore-*.db`。
+
+#### 2. 一键运维脚本与 CLI 命令
+```bash
+# 立即执行一次加密备份（未配置 backup.env 时会交互输入口令生成全量 .motelybak）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- backup
+
+# 从加密备份恢复（自动停服 -> 校验与留底 -> 恢复并修复权限 -> 重启与自检）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- restore \
+  --file /var/lib/motely/backups/motely-20261204-033000.db.motelybak
+
+# 恢复 .age 加密备份（需提供离线保存的 backup.key 私钥）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- restore \
+  --file /var/lib/motely/backups/motely-20261204-033000.db.age --age-identity ./backup.key
+
+# 离线 CLI 命令（手工/自定义目录场景）
+motely --data-dir ./data backup --passphrase "your-strong-backup-passphrase"
+motely --data-dir ./data restore --file ./backups/motely-xxxx.db.motelybak --passphrase "your-strong-backup-passphrase" --yes
+
+# 卸载 Motely（默认保留 /var/lib/motely 数据与 /etc/motely 配置；加 --purge 彻底清除不可恢复）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- uninstall
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- uninstall --purge
+
+# 卸载 frp 内网穿透服务（不影响 Motely 数据）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh -s -- uninstall
 ```
 
 ---

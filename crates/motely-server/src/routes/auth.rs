@@ -326,7 +326,7 @@ pub async fn login_passphrase(
         let secret_enc = totp_enc
             .as_deref()
             .ok_or_else(|| CoreError::Crypto("缺少 TOTP 密钥".into()))?;
-        let secret = decrypt_totp_secret(st.core.storage_key(), secret_enc)
+        let secret = decrypt_totp_secret(&st.core.storage_key(), secret_enc)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
         let now_sec = Utc::now().timestamp() as u64;
         if !verify_code(&secret, code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
@@ -549,7 +549,7 @@ pub async fn totp_confirm(
         )
             .into_response());
     }
-    let enc = encrypt_totp_secret(st.core.storage_key(), &secret)
+    let enc = encrypt_totp_secret(&st.core.storage_key(), &secret)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     let now = Utc::now().timestamp_millis();
     let ip = client_ip(&headers);

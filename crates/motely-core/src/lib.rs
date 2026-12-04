@@ -45,6 +45,7 @@ pub struct MotelyCore {
     data_dir: PathBuf,
     db: Arc<Mutex<Database>>,
     blobs: LocalEncryptedBlobStore,
+    storage_key_from_env: bool,
 }
 
 impl MotelyCore {
@@ -53,6 +54,7 @@ impl MotelyCore {
         let data_dir = data_dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&data_dir)?;
 
+        let storage_key_from_env = key_override.is_some();
         let key = match key_override {
             Some(k) => k,
             None => StorageKey::load_or_create_file(&data_dir.join("storage.key"))?,
@@ -65,6 +67,7 @@ impl MotelyCore {
             data_dir,
             db: Arc::new(Mutex::new(db)),
             blobs,
+            storage_key_from_env,
         })
     }
 
@@ -80,8 +83,12 @@ impl MotelyCore {
         &self.blobs
     }
 
-    pub fn storage_key(&self) -> &StorageKey {
+    pub fn storage_key(&self) -> StorageKey {
         self.blobs.key()
+    }
+
+    pub fn is_storage_key_overridden(&self) -> bool {
+        self.storage_key_from_env
     }
 
     pub fn list_notebooks(&self) -> CoreResult<Vec<Notebook>> {

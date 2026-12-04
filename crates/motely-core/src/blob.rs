@@ -1,6 +1,7 @@
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use sha2::{Digest, Sha256};
 
@@ -34,7 +35,7 @@ pub fn compute_sha256_hex(bytes: &[u8]) -> String {
 pub struct LocalEncryptedBlobStore {
     attachments_dir: PathBuf,
     thumbs_dir: PathBuf,
-    key: StorageKey,
+    key: Arc<RwLock<StorageKey>>,
 }
 
 impl LocalEncryptedBlobStore {
@@ -46,7 +47,7 @@ impl LocalEncryptedBlobStore {
         Ok(Self {
             attachments_dir,
             thumbs_dir,
-            key,
+            key: Arc::new(RwLock::new(key)),
         })
     }
 
@@ -68,7 +69,8 @@ impl LocalEncryptedBlobStore {
 
     pub fn put_thumb(&self, sha256: &str, width: u32, bytes: &[u8]) -> CoreResult<()> {
         let path = self.thumb_path(sha256, width)?;
-        write_encrypted_atomic(&self.key, &path, bytes)
+        let key = self.key();
+        write_encrypted_atomic(&key, &path, bytes)
     }
 
     pub fn get_thumb(&self, sha256: &str, width: u32) -> CoreResult<Vec<u8>> {
@@ -77,15 +79,24 @@ impl LocalEncryptedBlobStore {
             return Err(CoreError::NotFound(format!("缩略图不存在: {sha256}_{width}")));
         }
         let file = File::open(path)?;
-        decrypt_stream(&self.key, BufReader::new(file))
+        let key = self.key();
+        decrypt_stream(&key, BufReader::new(file))
     }
 
     pub fn attachments_dir(&self) -> &Path {
         &self.attachments_dir
     }
 
-    pub fn key(&self) -> &StorageKey {
-        &self.key
+    pub fn thumbs_dir(&self) -> &Path {
+        &self.thumbs_dir
+    }
+
+    pub fn key(&self) -> StorageKey {
+        self.key.read().unwrap().clone()
+    }
+
+    pub fn replace_key(&self, new_key: StorageKey) {
+        *self.key.write().unwrap() = new_key;
     }
 }
 
@@ -95,7 +106,8 @@ impl BlobStore for LocalEncryptedBlobStore {
         if path.exists() {
             return Ok(());
         }
-        write_encrypted_atomic(&self.key, &path, bytes)
+        let key = self.key();
+        write_encrypted_atomic(&key, &path, bytes)
     }
 
     fn get(&self, sha256: &str) -> CoreResult<Vec<u8>> {
@@ -104,7 +116,8 @@ impl BlobStore for LocalEncryptedBlobStore {
             return Err(CoreError::NotFound(format!("附件不存在: {sha256}")));
         }
         let file = File::open(path)?;
-        decrypt_stream(&self.key, BufReader::new(file))
+        let key = self.key();
+        decrypt_stream(&key, BufReader::new(file))
     }
 
     fn delete(&self, sha256: &str) -> CoreResult<()> {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Archive,
   Copy,
   Download,
   Key,
@@ -10,19 +11,53 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Shield,
   Terminal,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   api,
   AuditEntry,
+  BackupFileInfo,
   CaptureTokenInfo,
   DeviceInfo,
   DoctorReport,
   PairLookupInfo,
+  RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function backupKindLabel(kind: string): { text: string; tone?: 'green' | 'red' } {
+  switch (kind) {
+    case 'mbk2':
+      return { text: 'MBK2 全量加密', tone: 'green' };
+    case 'mbk1':
+      return { text: 'MBK1 数据库加密' };
+    case 'age':
+      return { text: 'AGE 公钥加密' };
+    case 'db':
+      return { text: 'SQLCipher 快照' };
+    default:
+      return { text: kind.toUpperCase() };
+  }
+}
 
 interface Props {
   totpEnabled: boolean;
@@ -46,7 +81,28 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
   const [captureTokens, setCaptureTokens] = useState<CaptureTokenInfo[]>([]);
   const [auditList, setAuditList] = useState<AuditEntry[]>([]);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [backups, setBackups] = useState<BackupFileInfo[]>([]);
   const [exporting, setExporting] = useState(false);
+
+  const [bakPass, setBakPass] = useState('');
+  const [bakPass2, setBakPass2] = useState('');
+  const [bakIncludeAtt, setBakIncludeAtt] = useState(true);
+  const [creatingBak, setCreatingBak] = useState(false);
+
+  const [restoreTarget, setRestoreTarget] = useState<BackupFileInfo | null>(null);
+  const [restorePass, setRestorePass] = useState('');
+  const [restoreStorageKey, setRestoreStorageKey] = useState('');
+  const [restoreConfirm, setRestoreConfirm] = useState('');
+  const [showRestoreCrossKey, setShowRestoreCrossKey] = useState(false);
+  const [restoringServer, setRestoringServer] = useState(false);
+
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadPass, setUploadPass] = useState('');
+  const [uploadStorageKey, setUploadStorageKey] = useState('');
+  const [uploadConfirm, setUploadConfirm] = useState('');
+  const [showUploadCrossKey, setShowUploadCrossKey] = useState(false);
+  const [restoringUpload, setRestoringUpload] = useState(false);
+  const [lastRestore, setLastRestore] = useState<RestoreSummary | null>(null);
 
   const [newPass, setNewPass] = useState('');
   const [totpDraft, setTotpDraft] = useState<{ secret: string; otpauth_uri: string } | null>(null);
@@ -60,12 +116,13 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
 
   const loadAll = useCallback(async () => {
     try {
-      const [devs, rec, caps, audits, doc] = await Promise.all([
+      const [devs, rec, caps, audits, doc, baks] = await Promise.all([
         api.devices(),
         api.recoveryStatus(),
         api.captureTokens(),
         api.audit(),
         api.doctor(),
+        api.listBackups(),
       ]);
       setCurDevId(devs.current_device_id);
       setDevices(devs.devices);
@@ -73,6 +130,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
       setCaptureTokens(caps);
       setAuditList(audits);
       setDoctor(doc);
+      setBackups(baks);
     } catch (e) {
       onToast(e instanceof Error ? e.message : '加载设置失败');
     }
@@ -450,9 +508,9 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
             )}
           </div>
         </div>
-        {/* 05 数据自检与导出 */}
+        {/* 05 数据自检、备份与恢复 */}
         <div className="st-sec">
-          <div className="st-head"><span>// 05</span> 数据自检与离线导出</div>
+          <div className="st-head"><span>// 05</span> 数据自检、备份与恢复</div>
           <div className="st-card">
             <div className="st-row">
               <span className="st-ico"><Activity size={16} /></span>
@@ -471,12 +529,13 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                 <button
                   className="btn-ghost"
                   onClick={async () => {
-                    const doc = await api.doctor();
+                    const [doc, baks] = await Promise.all([api.doctor(), api.listBackups()]);
                     setDoctor(doc);
+                    setBackups(baks);
                     onToast('已完成存储健康自检');
                   }}
                 >
-                  <RefreshCw size={13} /> 刷新自检
+                  <RefreshCw size={13} /> 刷新
                 </button>
               </div>
             </div>
@@ -510,6 +569,382 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
               </div>
             )}
 
+            {/* 立即创建全量加密备份 */}
+            <div className="st-row" style={{ flexWrap: 'wrap' }}>
+              <span className="st-ico"><Archive size={16} /></span>
+              <div className="st-main">
+                <h4>创建全量加密备份（<code>.motelybak</code>）</h4>
+                <p>使用独立口令（Argon2id + AES-256-GCM）加密打包数据库与全部加密附件；绝不含 <code>storage.key</code>，请另行离线保管存储密钥。</p>
+              </div>
+              <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    className="st-input"
+                    type="password"
+                    placeholder="独立备份口令（至少 12 位）"
+                    value={bakPass}
+                    onChange={(e) => setBakPass(e.target.value)}
+                    style={{ width: 210 }}
+                  />
+                  <input
+                    className="st-input"
+                    type="password"
+                    placeholder="再次输入确认口令"
+                    value={bakPass2}
+                    onChange={(e) => setBakPass2(e.target.value)}
+                    style={{ width: 190 }}
+                  />
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--muted)' }}>
+                    <input
+                      type="checkbox"
+                      checked={bakIncludeAtt}
+                      onChange={(e) => setBakIncludeAtt(e.target.checked)}
+                    />
+                    包含附件（全量备份）
+                  </label>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn-ghost"
+                    disabled={creatingBak}
+                    onClick={() => {
+                      if (bakPass.trim().length < 12) return onToast('备份口令至少需要 12 位');
+                      if (bakPass !== bakPass2) return onToast('两次输入的备份口令不一致');
+                      void runSensitive(async () => {
+                        setCreatingBak(true);
+                        try {
+                          const res = await api.createBackup({
+                            passphrase: bakPass,
+                            include_attachments: bakIncludeAtt,
+                          });
+                          setBakPass('');
+                          setBakPass2('');
+                          await loadAll();
+                          onToast(`已创建加密备份 ${res.file.name}`);
+                        } finally {
+                          setCreatingBak(false);
+                        }
+                      });
+                    }}
+                  >
+                    <Plus size={13} /> {creatingBak ? '打包中…' : '创建并保存到服务器'}
+                  </button>
+                  <button
+                    className="btn-red"
+                    disabled={creatingBak}
+                    onClick={() => {
+                      if (bakPass.trim().length < 12) return onToast('备份口令至少需要 12 位');
+                      if (bakPass !== bakPass2) return onToast('两次输入的备份口令不一致');
+                      void runSensitive(async () => {
+                        setCreatingBak(true);
+                        try {
+                          const res = await api.createBackup({
+                            passphrase: bakPass,
+                            include_attachments: bakIncludeAtt,
+                          });
+                          const { blob, filename } = await api.downloadBackup(res.file.name);
+                          triggerDownload(blob, filename);
+                          setBakPass('');
+                          setBakPass2('');
+                          await loadAll();
+                          onToast(`已生成并下载 ${filename}`);
+                        } finally {
+                          setCreatingBak(false);
+                        }
+                      });
+                    }}
+                  >
+                    <Download size={13} /> {creatingBak ? '打包中…' : '创建并下载到本地'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 最近恢复结果提示 */}
+            {lastRestore && (
+              <div className="st-row">
+                <div className="st-subbox" style={{ marginTop: 0, borderStyle: 'solid', borderColor: 'var(--green)' }}>
+                  <div style={{ fontSize: 13, fontWeight: 650, marginBottom: 4 }}>
+                    已从 {lastRestore.restored_from}（{lastRestore.format.toUpperCase()}）完成恢复
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
+                    恢复了 {lastRestore.notes_count} 篇笔记、{lastRestore.locked_notes_count} 篇私密笔记、
+                    {lastRestore.vault_items_count} 条保险库条目、{lastRestore.attachments_restored} 个附件。
+                    恢复前已自动留底快照：<code>{lastRestore.pre_restore_snapshot}</code>
+                    {lastRestore.storage_key_updated ? '；服务器 storage.key 已同步更新。' : '。'}
+                    如恢复了历史口令或旧会话，请刷新页面重新登录。
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 服务器备份列表 */}
+            <div className="st-row" style={{ flexWrap: 'wrap' }}>
+              <span className="st-ico"><RotateCcw size={16} /></span>
+              <div className="st-main">
+                <h4>服务器备份与一键恢复（<code>data/backups/</code>，共 {backups.length} 份）</h4>
+                <p>恢复前系统会自动把当前状态留底为 <code>pre-restore-*.db</code>，校验通过后在线原子切换。</p>
+              </div>
+              <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {backups.length === 0 ? (
+                  <div className="nl-empty" style={{ padding: '8px 0' }}>暂无服务器备份文件</div>
+                ) : (
+                  backups.map((b) => {
+                    const badge = backupKindLabel(b.kind);
+                    const isSelected = restoreTarget?.name === b.name;
+                    return (
+                      <div
+                        key={b.name}
+                        style={{
+                          borderBottom: '1px solid var(--line)',
+                          paddingBottom: 10,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <div style={{ flex: 1, minWidth: 200 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <code style={{ fontSize: 12 }}>{b.name}</code>
+                              <span className={`st-badge ${badge.tone ?? ''}`}>{badge.text}</span>
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--faint)', marginTop: 2 }}>
+                              {formatBytes(b.size)} · {new Date(b.modified_at).toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="st-acts">
+                            <button
+                              className="btn-ghost"
+                              onClick={() =>
+                                void runSensitive(async () => {
+                                  const { blob, filename } = await api.downloadBackup(b.name);
+                                  triggerDownload(blob, filename);
+                                  onToast(`已下载 ${filename}`);
+                                })
+                              }
+                            >
+                              <Download size={13} /> 下载
+                            </button>
+                            <button
+                              className="btn-ghost"
+                              onClick={() => {
+                                if (isSelected) {
+                                  setRestoreTarget(null);
+                                } else {
+                                  setRestoreTarget(b);
+                                  setRestorePass('');
+                                  setRestoreStorageKey('');
+                                  setRestoreConfirm('');
+                                  setShowRestoreCrossKey(false);
+                                }
+                              }}
+                            >
+                              <RotateCcw size={13} /> {isSelected ? '收起' : '恢复'}
+                            </button>
+                            <button
+                              className="btn-ghost danger"
+                              onClick={() => {
+                                if (!window.confirm(`确认删除服务器备份 ${b.name}？此操作不可撤回。`)) return;
+                                void runSensitive(async () => {
+                                  await api.deleteBackup(b.name);
+                                  if (isSelected) setRestoreTarget(null);
+                                  await loadAll();
+                                  onToast(`已删除 ${b.name}`);
+                                });
+                              }}
+                            >
+                              <Trash2 size={13} /> 删除
+                            </button>
+                          </div>
+                        </div>
+
+                        {isSelected && (
+                          <div style={{ background: 'var(--bg)', border: '1px solid var(--line-2)', padding: 12 }}>
+                            {!b.restorable_in_web ? (
+                              <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
+                                <b>.age 备份</b> 由你的离线私钥加密，服务器不保留该私钥。请在服务器终端使用离线私钥恢复：
+                                <div style={{ marginTop: 6 }}>
+                                  <code>
+                                    curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- restore --file /var/lib/motely/backups/{b.name} --age-identity ./backup.key
+                                  </code>
+                                </div>
+                                <div style={{ marginTop: 4 }}>
+                                  或在本机用 <code>age -d -i backup.key {b.name} &gt; restored.db</code> 解密后，在下方“上传本地备份恢复”上传 <code>restored.db</code>。
+                                </div>
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                                  即将用 <code>{b.name}</code> 覆盖当前数据库（先自动留底 <code>pre-restore-*.db</code>）。
+                                </div>
+                                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                                  {(b.kind === 'mbk2' || b.kind === 'mbk1') && (
+                                    <input
+                                      className="st-input"
+                                      type="password"
+                                      placeholder="备份加密口令"
+                                      value={restorePass}
+                                      onChange={(e) => setRestorePass(e.target.value)}
+                                      style={{ width: 200 }}
+                                    />
+                                  )}
+                                  <input
+                                    className="st-input"
+                                    placeholder="输入 RESTORE 确认"
+                                    value={restoreConfirm}
+                                    onChange={(e) => setRestoreConfirm(e.target.value)}
+                                    style={{ width: 160 }}
+                                  />
+                                  <button
+                                    className="btn-ghost"
+                                    onClick={() => setShowRestoreCrossKey((v) => !v)}
+                                  >
+                                    <Key size={13} /> {showRestoreCrossKey ? '隐藏 storage.key' : '跨机恢复填写原 storage.key'}
+                                  </button>
+                                </div>
+                                {showRestoreCrossKey && (
+                                  <input
+                                    className="st-input"
+                                    placeholder="原服务器 64 位 Hex storage.key（同机恢复请留空）"
+                                    value={restoreStorageKey}
+                                    onChange={(e) => setRestoreStorageKey(e.target.value)}
+                                    style={{ width: '100%' }}
+                                  />
+                                )}
+                                <div>
+                                  <button
+                                    className="btn-red"
+                                    disabled={restoringServer}
+                                    onClick={() => {
+                                      if ((b.kind === 'mbk2' || b.kind === 'mbk1') && !restorePass.trim()) {
+                                        return onToast('请输入备份加密口令');
+                                      }
+                                      if (restoreConfirm.trim() !== 'RESTORE') {
+                                        return onToast('请输入大写的 RESTORE 确认恢复');
+                                      }
+                                      void runSensitive(async () => {
+                                        setRestoringServer(true);
+                                        try {
+                                          const summary = await api.restoreServerBackup(b.name, {
+                                            passphrase: restorePass || undefined,
+                                            storage_key_hex: restoreStorageKey || undefined,
+                                          });
+                                          setLastRestore(summary);
+                                          setRestoreTarget(null);
+                                          setRestorePass('');
+                                          setRestoreStorageKey('');
+                                          setRestoreConfirm('');
+                                          await loadAll();
+                                          onToast(`已恢复 ${summary.notes_count} 篇笔记与 ${summary.attachments_restored} 个附件`);
+                                        } finally {
+                                          setRestoringServer(false);
+                                        }
+                                      });
+                                    }}
+                                  >
+                                    <RotateCcw size={13} /> {restoringServer ? '恢复中…' : '确认立即恢复'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* 上传本地备份文件恢复 */}
+            <div className="st-row" style={{ flexWrap: 'wrap' }}>
+              <span className="st-ico"><Upload size={16} /></span>
+              <div className="st-main">
+                <h4>上传本地备份文件恢复（<code>.motelybak</code> / <code>.db</code>）</h4>
+                <p>从本地电脑上传备份文件执行恢复；若备份超过 50MB 遇反代体积限制，可在服务器终端运行 <code>install.sh restore</code>。</p>
+              </div>
+              <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="file"
+                    accept=".motelybak,.db"
+                    onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                    style={{ fontSize: 12 }}
+                  />
+                  {(!uploadFile || uploadFile.name.endsWith('.motelybak')) && (
+                    <input
+                      className="st-input"
+                      type="password"
+                      placeholder="备份口令（.db 文件可留空）"
+                      value={uploadPass}
+                      onChange={(e) => setUploadPass(e.target.value)}
+                      style={{ width: 210 }}
+                    />
+                  )}
+                  <input
+                    className="st-input"
+                    placeholder="输入 RESTORE 确认"
+                    value={uploadConfirm}
+                    onChange={(e) => setUploadConfirm(e.target.value)}
+                    style={{ width: 155 }}
+                  />
+                  <button
+                    className="btn-ghost"
+                    onClick={() => setShowUploadCrossKey((v) => !v)}
+                  >
+                    <Key size={13} /> {showUploadCrossKey ? '隐藏 storage.key' : '跨机恢复填写原 storage.key'}
+                  </button>
+                </div>
+                {showUploadCrossKey && (
+                  <input
+                    className="st-input"
+                    placeholder="原服务器 64 位 Hex storage.key（同机恢复请留空）"
+                    value={uploadStorageKey}
+                    onChange={(e) => setUploadStorageKey(e.target.value)}
+                    style={{ width: '100%' }}
+                  />
+                )}
+                <div>
+                  <button
+                    className="btn-red"
+                    disabled={restoringUpload}
+                    onClick={() => {
+                      if (!uploadFile) return onToast('请先选择本地备份文件');
+                      if (uploadFile.name.endsWith('.motelybak') && !uploadPass.trim()) {
+                        return onToast('恢复 .motelybak 需要输入备份口令');
+                      }
+                      if (uploadConfirm.trim() !== 'RESTORE') {
+                        return onToast('请输入大写的 RESTORE 确认恢复');
+                      }
+                      const fileToRestore = uploadFile;
+                      void runSensitive(async () => {
+                        setRestoringUpload(true);
+                        try {
+                          const summary = await api.restoreUploadBackup(
+                            fileToRestore,
+                            uploadPass || undefined,
+                            uploadStorageKey || undefined,
+                          );
+                          setLastRestore(summary);
+                          setUploadFile(null);
+                          setUploadPass('');
+                          setUploadStorageKey('');
+                          setUploadConfirm('');
+                          await loadAll();
+                          onToast(`上传恢复完成：${summary.notes_count} 篇笔记，${summary.attachments_restored} 个附件`);
+                        } finally {
+                          setRestoringUpload(false);
+                        }
+                      });
+                    }}
+                  >
+                    <Upload size={13} /> {restoringUpload ? '上传并恢复中…' : '上传并恢复'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div className="st-row">
               <span className="st-ico"><Download size={16} /></span>
               <div className="st-main">
@@ -525,12 +960,7 @@ export function SettingsView({ totpEnabled, publicDomain, onTotpChanged, onLogge
                       setExporting(true);
                       try {
                         const { blob, filename } = await api.downloadExportZip();
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = filename;
-                        a.click();
-                        setTimeout(() => URL.revokeObjectURL(url), 1000);
+                        triggerDownload(blob, filename);
                         onToast(`已导出 ${filename}`);
                       } finally {
                         setExporting(false);

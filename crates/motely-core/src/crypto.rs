@@ -74,6 +74,30 @@ impl StorageKey {
         }
         Ok(key)
     }
+
+    /// 原子保存密钥到文件并设置 0600 权限
+    pub fn save_to_file_atomic(&self, path: &Path) -> CoreResult<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+        {
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&tmp)?;
+            file.write_all(self.to_hex().as_bytes())?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
 }
 
 /// 生成分块 nonce: 8 字节随机前缀 + 4 字节大端块序号
@@ -145,7 +169,18 @@ pub fn encrypt_stream(
 }
 
 /// 从加密流读取并解密还原全部明文字节
-pub fn decrypt_stream(key: &StorageKey, mut reader: impl Read) -> CoreResult<Vec<u8>> {
+pub fn decrypt_stream(key: &StorageKey, reader: impl Read) -> CoreResult<Vec<u8>> {
+    let mut out = Vec::new();
+    decrypt_stream_to_writer(key, reader, &mut out)?;
+    Ok(out)
+}
+
+/// 从加密流读取并流式解密写入目标 Writer（避免大文件占用过多内存）
+pub fn decrypt_stream_to_writer(
+    key: &StorageKey,
+    mut reader: impl Read,
+    mut writer: impl Write,
+) -> CoreResult<()> {
     let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
         .map_err(|e| CoreError::Crypto(format!("初始化 AES-GCM 失败: {e}")))?;
 
@@ -160,7 +195,6 @@ pub fn decrypt_stream(key: &StorageKey, mut reader: impl Read) -> CoreResult<Vec
     prefix.copy_from_slice(&header[MAGIC.len()..]);
 
     let enc_chunk_cap = CHUNK_SIZE + TAG_LEN;
-    let mut out = Vec::new();
     let mut chunk_idx: u32 = 0;
     let mut buf = vec![0u8; enc_chunk_cap];
 
@@ -185,7 +219,7 @@ pub fn decrypt_stream(key: &StorageKey, mut reader: impl Read) -> CoreResult<Vec
                 },
             )
             .map_err(|e| CoreError::Crypto(format!("分块解密或完整性校验失败: {e}")))?;
-        out.extend_from_slice(&pt);
+        writer.write_all(&pt)?;
 
         if is_final {
             break;
@@ -197,7 +231,7 @@ pub fn decrypt_stream(key: &StorageKey, mut reader: impl Read) -> CoreResult<Vec
         cur_len = next_len;
     }
 
-    Ok(out)
+    Ok(())
 }
 
 fn read_up_to(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {

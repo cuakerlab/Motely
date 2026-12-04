@@ -49,6 +49,9 @@ init_vars() {
   GENERATED_AGE_KEY=""
   BACKUP_PASSPHRASE="${MOTELY_BACKUP_PASSPHRASE:-}"
   BACKUP_TIMER="${MOTELY_BACKUP_TIMER:-}"
+  RESTORE_FILE=""
+  AGE_IDENTITY=""
+  BACKUP_STORAGE_KEY=""
   OPEN_FIREWALL="${MOTELY_OPEN_FIREWALL:-}"
   ASSUME_YES=false
   PURGE=false
@@ -109,7 +112,7 @@ Motely 一键安装 / 升级 / 卸载脚本
   curl -fsSL ${SCRIPT_URL} | sudo sh -s -- [操作] [选项]
 
 操作（默认 install；已安装时会提示选择）:
-  install | upgrade | reconfigure | status | uninstall
+  install | upgrade | reconfigure | status | backup | restore | uninstall
 
 常用选项:
   --domain <域名>            对外访问域名（如 notes.example.com）
@@ -122,6 +125,9 @@ Motely 一键安装 / 升级 / 卸载脚本
   --backup-age-autogen       自动生成 age 密钥对用于每日备份（私钥仅显示一次）
   --no-backup                暂不配置每日加密备份
   --no-backup-timer          不启用每日备份定时器
+  --file <备份文件>          配合 restore：指定要恢复的 .motelybak / .age / .db 文件
+  --age-identity <私钥文件>  配合 restore：解密 .age 备份所需的私钥文件
+  --backup-storage-key <Hex> 配合 restore：跨服务器恢复时填写原 64 位 storage.key
   -y, --yes                  无人值守：不询问，未指定的项使用默认值
 
 高级选项:
@@ -153,7 +159,7 @@ need_arg() {
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      install|upgrade|reconfigure|status|uninstall) ACTION="$1"; shift ;;
+      install|upgrade|reconfigure|status|backup|restore|uninstall) ACTION="$1"; shift ;;
       --package) need_arg "$@"; PACKAGE_PATH="$2"; shift 2 ;;
       --version) need_arg "$@"; VERSION="$2"; shift 2 ;;
       --repo) need_arg "$@"; REPO="$2"; shift 2 ;;
@@ -173,6 +179,9 @@ parse_args() {
       --backup-age-autogen) BACKUP_MODE="age"; BACKUP_AGE_AUTOGEN=true; shift ;;
       --no-backup) BACKUP_MODE="none"; shift ;;
       --no-backup-timer) BACKUP_TIMER="no"; shift ;;
+      --file) need_arg "$@"; RESTORE_FILE="$2"; shift 2 ;;
+      --age-identity) need_arg "$@"; AGE_IDENTITY="$2"; shift 2 ;;
+      --backup-storage-key) need_arg "$@"; BACKUP_STORAGE_KEY="$2"; shift 2 ;;
       --install-deps) INSTALL_DEPS="yes"; shift ;;
       --no-install-deps) INSTALL_DEPS="no"; shift ;;
       --open-firewall) OPEN_FIREWALL="yes"; shift ;;
@@ -493,6 +502,8 @@ decide_mode() {
       "upgrade|升级到最新版本（沿用现有配置）" \
       "reconfigure|重新配置（域名 / 反向代理 / 备份）并升级" \
       "status|查看运行状态" \
+      "backup|立即执行一次全量加密热备" \
+      "restore|从加密备份文件恢复数据" \
       "uninstall|卸载 Motely"
   elif [ "$CONFIG_ARGS" = true ]; then
     MODE="reconfigure"
@@ -1510,6 +1521,140 @@ do_status() {
   printf '\n' >&2
 }
 
+do_backup() {
+  [ "$INSTALLED" = true ] || die "未检测到已安装的 Motely（${INSTALL_DIR}）"
+  if [ "$HAS_BACKUP_CONF" = true ] && [ -z "$BACKUP_PASSPHRASE" ]; then
+    info "按 ${BACKUP_ENV} 配置执行加密热备..."
+    su -s /bin/sh motely -c "set -a; [ -f '${ENV_FILE}' ] && . '${ENV_FILE}'; [ -f '${BACKUP_ENV}' ] && . '${BACKUP_ENV}'; set +a; exec '${INSTALL_DIR}/bin/motely-backup.sh'" \
+      || die "执行热备失败"
+    ok "加密热备完成，文件位于 ${DATA_DIR}/backups/"
+    return 0
+  fi
+
+  if [ -z "$BACKUP_PASSPHRASE" ]; then
+    if ! interactive; then
+      die "未配置 ${BACKUP_ENV}，非交互模式请通过环境变量 MOTELY_BACKUP_PASSPHRASE 传入加密口令"
+    fi
+    say "  ${C_D}未配置 ${BACKUP_ENV}，将使用临时独立口令生成一次全量加密备份（.motelybak）。${C_0}"
+    while :; do
+      prompt_secret BACKUP_PASSPHRASE "备份加密口令（至少 12 位）"
+      if [ "${#BACKUP_PASSPHRASE}" -lt 12 ]; then say "    口令过短"; continue; fi
+      _again_bak=""
+      prompt_secret _again_bak "再次输入确认"
+      [ "$_again_bak" = "$BACKUP_PASSPHRASE" ] && break
+      say "    两次输入不一致，请重试"
+    done
+  fi
+
+  mkdir -p "${DATA_DIR}/backups"
+  chown motely:motely "${DATA_DIR}/backups"
+  chmod 700 "${DATA_DIR}/backups"
+  info "正在生成全量加密备份（数据库 + 附件）..."
+  _esc_pass="$(printf '%s' "$BACKUP_PASSPHRASE" | sed "s/'/'\\\\''/g")"
+  su -s /bin/sh motely -c "set -a; [ -f '${ENV_FILE}' ] && . '${ENV_FILE}'; export MOTELY_BACKUP_PASSPHRASE='${_esc_pass}'; exec '${INSTALL_DIR}/bin/motely' --data-dir '${DATA_DIR}' backup --out '${DATA_DIR}/backups'" \
+    || die "生成全量加密备份失败"
+  ok "加密备份已生成并保存到 ${DATA_DIR}/backups/"
+}
+
+do_restore() {
+  [ "$INSTALLED" = true ] || die "未检测到已安装的 Motely（${INSTALL_DIR}）"
+  if [ -z "$RESTORE_FILE" ]; then
+    if ! interactive; then
+      die "非交互模式恢复请通过 --file 指定备份文件路径"
+    fi
+    _list="$(find "${DATA_DIR}/backups" -maxdepth 1 -type f \( -name '*.motelybak' -o -name '*.age' -o -name '*.db' \) 2>/dev/null | sort -r || true)"
+    if [ -n "$_list" ]; then
+      printf '\n  %s服务器已有备份：%s\n' "$C_B" "$C_0" >&2
+      _idx=0
+      for _f in $_list; do
+        _idx=$((_idx + 1))
+        [ "$_idx" -gt 10 ] && break
+        printf '    %d) %s\n' "$_idx" "$_f" >&2
+      done
+    fi
+    while :; do
+      prompt RESTORE_FILE "请输入要恢复的备份文件完整路径" ""
+      [ -n "$RESTORE_FILE" ] && [ -f "$RESTORE_FILE" ] && break
+      say "    文件不存在：${RESTORE_FILE:-（空）}"
+    done
+  fi
+  [ -f "$RESTORE_FILE" ] || die "备份文件不存在: ${RESTORE_FILE}"
+
+  case "$RESTORE_FILE" in
+    *.age)
+      if [ -z "$AGE_IDENTITY" ]; then
+        interactive || die "恢复 .age 备份请通过 --age-identity 指定私钥文件路径"
+        while :; do
+          prompt AGE_IDENTITY "age 解密私钥文件路径（如 ./backup.key）" ""
+          [ -n "$AGE_IDENTITY" ] && [ -f "$AGE_IDENTITY" ] && break
+          say "    私钥文件不存在"
+        done
+      fi
+      [ -f "$AGE_IDENTITY" ] || die "私钥文件不存在: ${AGE_IDENTITY}"
+      ;;
+    *.motelybak)
+      if [ -z "$BACKUP_PASSPHRASE" ]; then
+        _saved_pass="$(conf_get "$BACKUP_ENV" MOTELY_BACKUP_PASSPHRASE)"
+        if [ -n "$_saved_pass" ]; then
+          if ! interactive || confirm "检测到 ${BACKUP_ENV} 中存有备份口令，是否使用该口令解密？" y; then
+            BACKUP_PASSPHRASE="$_saved_pass"
+          fi
+        fi
+      fi
+      if [ -z "$BACKUP_PASSPHRASE" ]; then
+        interactive || die "恢复 .motelybak 备份请通过环境变量 MOTELY_BACKUP_PASSPHRASE 提供口令"
+        prompt_secret BACKUP_PASSPHRASE "请输入备份解密口令"
+        [ -n "$BACKUP_PASSPHRASE" ] || die "备份口令不能为空"
+      fi
+      ;;
+  esac
+
+  if [ -z "$BACKUP_STORAGE_KEY" ] && interactive && confirm "是否需要跨服务器恢复（填写原服务器的 64 位 storage.key）？" n; then
+    prompt_secret BACKUP_STORAGE_KEY "请输入原服务器 64 位 Hex storage.key"
+  fi
+
+  printf '\n%s即将恢复 Motely 数据%s\n' "$C_B" "$C_0" >&2
+  summary_row "备份文件" "$RESTORE_FILE"
+  summary_row "数据目录" "$DATA_DIR（恢复前将自动留底 pre-restore-*.db）"
+  [ -n "$BACKUP_STORAGE_KEY" ] && summary_row "存储密钥" "将按输入的原 storage.key 切换"
+  printf '\n' >&2
+
+  if interactive; then
+    confirm "确认停止服务并恢复数据？" n || { info "已取消恢复"; return 0; }
+  elif [ "$ASSUME_YES" = false ]; then
+    die "非交互模式恢复需要加 -y 确认"
+  fi
+
+  WORK_TMP="$(mktemp -d /tmp/motely-install.XXXXXX)"
+  ADDR="${CUR_ADDR:-127.0.0.1:8080}"
+  info "停止 motely 服务..."
+  systemctl stop motely >/dev/null 2>&1 || true
+
+  _restore_rc=0
+  set -- --data-dir "$DATA_DIR" restore --file "$RESTORE_FILE" --yes
+  [ -n "$AGE_IDENTITY" ] && set -- "$@" --age-identity "$AGE_IDENTITY"
+  [ -n "$BACKUP_STORAGE_KEY" ] && set -- "$@" --backup-storage-key "$BACKUP_STORAGE_KEY"
+  if [ -n "$BACKUP_PASSPHRASE" ]; then
+    MOTELY_BACKUP_PASSPHRASE="$BACKUP_PASSPHRASE" "${INSTALL_DIR}/bin/motely" "$@" || _restore_rc=$?
+  else
+    "${INSTALL_DIR}/bin/motely" "$@" || _restore_rc=$?
+  fi
+
+  chown -R motely:motely "$DATA_DIR"
+  chmod 700 "$DATA_DIR"
+  [ -f "${DATA_DIR}/storage.key" ] && chmod 600 "${DATA_DIR}/storage.key"
+
+  info "重启 motely 服务..."
+  systemctl start motely
+  if ! wait_health; then
+    journalctl -u motely -n 30 --no-pager >&2 || true
+    die "恢复后服务未能通过健康检查"
+  fi
+  [ "$_restore_rc" -eq 0 ] || die "数据恢复失败，已尝试恢复运行原服务"
+  run_doctor
+  ok "数据恢复并校验完成！"
+}
+
 do_uninstall() {
   if [ "$INSTALLED" = false ] && [ ! -f /etc/systemd/system/motely.service ]; then
     info "未检测到已安装的 Motely，无需卸载。"
@@ -1592,6 +1737,8 @@ main() {
 
   case "$ACTION" in
     status) do_status; return 0 ;;
+    backup) do_backup; return 0 ;;
+    restore) do_restore; return 0 ;;
     uninstall) do_uninstall; return 0 ;;
   esac
 
@@ -1602,6 +1749,8 @@ main() {
   decide_mode
   case "$MODE" in
     status) do_status; return 0 ;;
+    backup) do_backup; return 0 ;;
+    restore) do_restore; return 0 ;;
     uninstall) do_uninstall; return 0 ;;
   esac
 

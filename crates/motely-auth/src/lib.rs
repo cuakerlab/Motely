@@ -83,9 +83,10 @@ mod tests {
 
         let dir = tempdir().unwrap();
         let core = MotelyCore::open(dir.path(), None).unwrap();
-        let enc = totp::encrypt_totp_secret(core.storage_key(), &b32).unwrap();
+        let sk = core.storage_key();
+        let enc = totp::encrypt_totp_secret(&sk, &b32).unwrap();
         assert!(!enc.contains(&b32));
-        let dec = totp::decrypt_totp_secret(core.storage_key(), &enc).unwrap();
+        let dec = totp::decrypt_totp_secret(&sk, &enc).unwrap();
         assert_eq!(dec, b32);
     }
 

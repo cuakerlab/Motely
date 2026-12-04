@@ -19,6 +19,8 @@ use crate::routes::{self, auth, ops, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
+/// 备份恢复文件最大上传体积（默认 512 MiB）
+const MAX_RESTORE_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
 
 pub fn build_router(
     core: MotelyCore,
@@ -70,6 +72,19 @@ pub fn build_router(
         .route("/api/audit", get(auth::get_audit_log))
         .route("/api/system/doctor", get(ops::system_doctor))
         .route("/api/export", get(ops::export_zip))
+        .route(
+            "/api/backups",
+            get(ops::list_backups).post(ops::create_backup),
+        )
+        .route(
+            "/api/backups/restore",
+            post(ops::restore_upload_backup).layer(DefaultBodyLimit::max(MAX_RESTORE_UPLOAD_BYTES)),
+        )
+        .route(
+            "/api/backups/:name",
+            get(ops::download_backup).delete(ops::delete_backup),
+        )
+        .route("/api/backups/:name/restore", post(ops::restore_server_backup))
         .route("/api/notebooks", get(routes::list_notebooks))
         .route("/api/tags", get(routes::list_tags))
         .route("/api/trash", get(routes::list_trash))

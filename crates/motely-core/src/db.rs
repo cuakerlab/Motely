@@ -35,6 +35,71 @@ impl Database {
         Ok(db)
     }
 
+    /// 内部占位连接（仅用于在热替换磁盘数据库文件前安全释放旧文件句柄）
+    pub(crate) fn open_in_memory_placeholder() -> CoreResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        Ok(Self { conn })
+    }
+
+    /// 校验快照数据库是否可用目标密钥解密、完整性为 ok 且具备 Motely 核心表结构
+    pub fn verify_snapshot(path: &Path, key: &StorageKey) -> CoreResult<(i64, i64, i64, i64)> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "key", format!("x'{}'", key.to_hex()))?;
+        let _: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .map_err(|e| {
+                CoreError::Crypto(format!(
+                    "SQLCipher 解密备份失败（若为跨服务器恢复，请填写原服务器的 storage.key）: {e}"
+                ))
+            })?;
+
+        let integrity: String =
+            conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if !integrity.eq_ignore_ascii_case("ok") {
+            return Err(CoreError::InvalidInput(format!(
+                "备份数据库完整性校验失败: {integrity}"
+            )));
+        }
+
+        for tbl in ["notebooks", "notes", "attachments", "auth_config", "vault_items"] {
+            let exists: i64 = conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![tbl],
+                |r| r.get(0),
+            )?;
+            if exists == 0 {
+                return Err(CoreError::InvalidInput(format!(
+                    "备份数据库缺少核心表 {tbl}，不是有效的 Motely 快照"
+                )));
+            }
+        }
+
+        let notes_count: i64 = conn.query_row(
+            "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND is_locked = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        let locked_notes_count: i64 = conn.query_row(
+            "SELECT count(*) FROM notes WHERE deleted_at IS NULL AND is_locked = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        let vault_items_count: i64 = conn.query_row(
+            "SELECT count(*) FROM vault_items WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        let attachments_count: i64 =
+            conn.query_row("SELECT count(*) FROM attachments", [], |r| r.get(0))?;
+
+        Ok((
+            notes_count,
+            locked_notes_count,
+            vault_items_count,
+            attachments_count,
+        ))
+    }
+
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

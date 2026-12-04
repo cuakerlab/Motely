@@ -99,6 +99,38 @@ export interface DoctorReport {
   attachments_dir_ok: boolean;
 }
 
+export interface BackupFileInfo {
+  name: string;
+  kind: 'mbk2' | 'mbk1' | 'age' | 'db' | string;
+  size: number;
+  modified_at: number;
+  restorable_in_web: boolean;
+}
+
+export interface BackupManifest {
+  created_at: string;
+  snapshot_file: string;
+  snapshot_sha256: string;
+  snapshot_size: number;
+  notes_count: number;
+  locked_notes_count: number;
+  vault_items_count: number;
+  attachments_count: number;
+  encrypted_with: string;
+  storage_key_included: boolean;
+}
+
+export interface RestoreSummary {
+  restored_from: string;
+  format: string;
+  notes_count: number;
+  locked_notes_count: number;
+  vault_items_count: number;
+  attachments_restored: number;
+  pre_restore_snapshot: string;
+  storage_key_updated: boolean;
+}
+
 export type VaultItemType = 'login' | 'card' | 'wifi' | 'key' | 'apikey' | 'note';
 
 export interface VaultField {
@@ -372,6 +404,33 @@ async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promi
   return res.json() as Promise<T>;
 }
 
+async function downloadBlob(url: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text || `HTTP ${res.status}`;
+    let code: string | undefined;
+    try {
+      const json = JSON.parse(text) as { error?: string; code?: string };
+      if (json.error) msg = json.error;
+      code = json.code;
+    } catch {
+      /* raw */
+    }
+    if (res.status === 403 && code === 'STEP_UP_REQUIRED') {
+      throw new StepUpRequiredError(msg);
+    }
+    if (res.status === 401) {
+      throw new UnauthorizedError(msg);
+    }
+    throw new Error(msg);
+  }
+  const disp = res.headers.get('content-disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : fallbackFilename;
+  return { blob: await res.blob(), filename };
+}
+
 export const api = {
   health: () => req<{ ok: boolean; version: string }>('/api/health', undefined, false),
   authStatus: () => req<AuthStatus>('/api/auth/status', undefined, false),
@@ -617,6 +676,33 @@ export const api = {
     req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
 
   doctor: () => req<DoctorReport>('/api/system/doctor'),
+  listBackups: () => req<BackupFileInfo[]>('/api/backups'),
+  createBackup: (payload: { passphrase: string; include_attachments?: boolean }) =>
+    req<{ file: BackupFileInfo; manifest: BackupManifest }>('/api/backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  downloadBackup: (name: string) =>
+    downloadBlob(`/api/backups/${encodeURIComponent(name)}`, name),
+  deleteBackup: (name: string) =>
+    req<void>(`/api/backups/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  restoreServerBackup: (
+    name: string,
+    payload: { passphrase?: string; storage_key_hex?: string },
+  ) =>
+    req<RestoreSummary>(`/api/backups/${encodeURIComponent(name)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  restoreUploadBackup: (file: File, passphrase?: string, storageKeyHex?: string) => {
+    const fd = new FormData();
+    if (passphrase && passphrase.trim()) fd.append('passphrase', passphrase.trim());
+    if (storageKeyHex && storageKeyHex.trim()) fd.append('storage_key_hex', storageKeyHex.trim());
+    fd.append('file', file);
+    return req<RestoreSummary>('/api/backups/restore', { method: 'POST', body: fd });
+  },
   syncPull: (noteSince: number, vaultSince: number, limit = 200) =>
     req<SyncPullResponse>(
       `/api/sync/pull?note_since=${encodeURIComponent(String(noteSince))}&vault_since=${encodeURIComponent(String(vaultSince))}&limit=${encodeURIComponent(String(limit))}`,
@@ -627,30 +713,5 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  downloadExportZip: async (): Promise<{ blob: Blob; filename: string }> => {
-    const res = await fetch('/api/export');
-    if (!res.ok) {
-      const text = await res.text();
-      let msg = text || `HTTP ${res.status}`;
-      let code: string | undefined;
-      try {
-        const json = JSON.parse(text) as { error?: string; code?: string };
-        if (json.error) msg = json.error;
-        code = json.code;
-      } catch {
-        /* raw */
-      }
-      if (res.status === 403 && code === 'STEP_UP_REQUIRED') {
-        throw new StepUpRequiredError(msg);
-      }
-      if (res.status === 401) {
-        throw new UnauthorizedError(msg);
-      }
-      throw new Error(msg);
-    }
-    const disp = res.headers.get('content-disposition') || '';
-    const match = disp.match(/filename="([^"]+)"/);
-    const filename = match ? match[1] : 'motely-export.zip';
-    return { blob: await res.blob(), filename };
-  },
+  downloadExportZip: () => downloadBlob('/api/export', 'motely-export.zip'),
 };
