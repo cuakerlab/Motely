@@ -67,6 +67,19 @@ export default class EntryAbility extends UIAbility {
    * 再通知 Web 层取件并插入笔记。
    */
   private handleShareWant(want: Want): void {
+    // 打印完整 want，便于定位不同来源应用传入的字段差异
+    try {
+      hilog.info(LOG_DOMAIN, LOG_TAG,
+        '分享 want: action=%{public}s type=%{public}s uri=%{public}s entities=%{public}s',
+        want.action ?? '', want.type ?? '', want.uri ?? '', JSON.stringify(want.entities ?? []));
+      const params = want.parameters;
+      if (params) {
+        const dumped = JSON.stringify(params);
+        hilog.info(LOG_DOMAIN, LOG_TAG, '分享 parameters: %{public}s', dumped.length > 800 ? dumped.substring(0, 800) : dumped);
+      }
+    } catch {
+      // 日志失败不影响主流程
+    }
     const uris = extractSharedUris(want);
     if (uris.length === 0) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '收到分享但未找到文件 URI');
@@ -75,8 +88,9 @@ export default class EntryAbility extends UIAbility {
     hilog.info(LOG_DOMAIN, LOG_TAG, '收到系统分享文件, 数量: %{public}d', uris.length);
     // 逐个落地到缓存，再一次性通知 Web 层取件
     const tasks: Promise<void>[] = [];
+    const fd = extractSharedFd(want);
     for (let i = 0; i < uris.length; i++) {
-      tasks.push(this.systemActions.enqueueSharedFile(uris[i]));
+      tasks.push(this.systemActions.enqueueSharedFile(uris[i], fd));
     }
     Promise.all(tasks).then(() => {
       const cur = AppStorage.get<number>(APP_KEY_SHARED_TICK) ?? 0;
@@ -157,54 +171,103 @@ export default class EntryAbility extends UIAbility {
 }
 
 /**
+ * 部分发送方会直接传文件描述符（parameters.key_fd），
+ * 这种情况下无需依赖 URI 授权，直接从 fd 读。
+ */
+function extractSharedFd(want: Want): number | undefined {
+  try {
+    const params = want.parameters;
+    if (!params) {
+      return undefined;
+    }
+    const raw = params['key_fd'];
+    if (typeof raw === 'number' && raw >= 0) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+const URI_PATTERN = /(file|content|datashare|media):\/\/[^"'\s,}\])]+/g;
+
+/** 把一个参数值（字符串 / 数组 / JSON 字符串）里出现的所有 URI 收集出来 */
+function collectUrisFromRaw(raw: Object, out: string[]): void {
+  let text = '';
+  try {
+    text = JSON.stringify(raw);
+  } catch {
+    return;
+  }
+  if (!text || text.length < 4) {
+    return;
+  }
+  // JSON.stringify 会转义字符串内部的引号与反斜杠，先还原再匹配
+  text = text.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  if (text.startsWith('"') && text.endsWith('"')) {
+    text = text.substring(1, text.length - 1);
+  }
+  URI_PATTERN.lastIndex = 0;
+  let matched = URI_PATTERN.exec(text);
+  while (matched !== null) {
+    const uri = matched[0];
+    if (uri.length > 0 && out.indexOf(uri) < 0) {
+      out.push(uri);
+    }
+    matched = URI_PATTERN.exec(text);
+  }
+}
+
+/**
  * 从分享 Want 中取出文件 URI 列表。
- * 不同来源应用传入的字段不完全一致，这里做兼容：
- * want.uri、parameters.fileUri、parameters.uri、parameters.key_fileUri、
- * parameters.key_uri；批量分享则走 parameters.key_uriList / parameters.uriList。
+ *
+ * 华为图库走的是 picker 分享协议：文件放在 parameters['ability.params.stream']
+ * 这个数组里（数组元素是 file://media/Photo/... 形式的媒体库 URI），
+ * 而 want.uri / want.type / entities 全为空。
+ * 不同来源应用的字段名差异很大，这里不依赖具体 key 名，
+ * 直接把全部参数值里的 URI 扫出来，同时覆盖常见的单文件/批量字段。
  */
 function extractSharedUris(want: Want): string[] {
   const result: string[] = [];
   try {
     const params = want.parameters;
-    const singles: Array<string | undefined> = [
-      want.uri,
-      params ? (params['fileUri'] as string) : undefined,
-      params ? (params['uri'] as string) : undefined,
-      params ? (params['key_fileUri'] as string) : undefined,
-      params ? (params['key_uri'] as string) : undefined,
-    ];
-    for (let i = 0; i < singles.length; i++) {
-      const item = singles[i];
-      if (typeof item === 'string' && item.length > 0 && result.indexOf(item) < 0) {
-        result.push(item);
+    if (params) {
+      // 已知 key 优先命中
+      const knownKeys: string[] = [
+        'ability.params.stream',
+        'ability.params.select-stream',
+        'ability.params.uri',
+        'ability.params.uris',
+        'key_uri',
+        'key_uriList',
+        'key_fileUri',
+        'fileUri',
+        'uri',
+      ];
+      for (let i = 0; i < knownKeys.length; i++) {
+        const raw = params[knownKeys[i]];
+        if (raw !== undefined && raw !== null) {
+          collectUrisFromRaw(raw, result);
+        }
+      }
+      // 兜底：扫描全部参数值，防止遇到没见过的 key
+      let allKeys: string[] = [];
+      try {
+        allKeys = Object.keys(params);
+      } catch {
+        allKeys = [];
+      }
+      for (let i = 0; i < allKeys.length; i++) {
+        const raw = params[allKeys[i]];
+        if (raw !== undefined && raw !== null) {
+          collectUrisFromRaw(raw, result);
+        }
       }
     }
-    // 批量分享：uriList 数组
-    const lists: Array<string | undefined> = [
-      params ? (params['key_uriList'] as string) : undefined,
-      params ? (params['uriList'] as string) : undefined,
-    ];
-    for (let i = 0; i < lists.length; i++) {
-      const raw = lists[i];
-      if (!raw) {
-        continue;
-      }
-      let arr: string[] = [];
-      try {
-        const parsed = JSON.parse(raw) as string[];
-        if (Array.isArray(parsed)) {
-          arr = parsed;
-        }
-      } catch {
-        // 也可能是逗号分隔
-        arr = raw.split(',');
-      }
-      for (let j = 0; j < arr.length; j++) {
-        const u = arr[j];
-        if (typeof u === 'string' && u.length > 0 && result.indexOf(u) < 0) {
-          result.push(u);
-        }
-      }
+    const single = want.uri;
+    if (typeof single === 'string' && single.length > 0 && result.indexOf(single) < 0) {
+      result.push(single);
     }
   } catch {
     // ignore

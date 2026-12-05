@@ -90,7 +90,6 @@ import { StepUpModal } from './components/StepUpModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
 import {
-  base64ToBytes,
   clearNativeSession,
   CloseBehavior,
   copySecretWithTtl,
@@ -98,7 +97,7 @@ import {
   hideMainWindow,
   isDesktopApp,
   isNativeApp,
-  nativeConsumeSharedFile,
+  nativeUploadSharedFiles,
   PlatformInfo,
   quitNativeApp,
   saveFile,
@@ -1269,24 +1268,9 @@ export function App() {
   );
 
   // 系统分享（相册 / 文件管理器 → 分享到 Motely）：
-  // 有打开的笔记就插进去，没有就新建一篇保存。
-  const insertSharedFile = useCallback(
-    async (file: File) => {
-      const snippets = await handleUploadFiles([file]);
-      if (!snippets.length) {
-        return;
-      }
-      const snippet = snippets.join('\n\n');
-      if (activeNote) {
-        setBody((prev) => {
-          const base = prev.trimEnd();
-          return `${base}${base.length > 0 ? '\n\n' : ''}${snippet}\n`;
-        });
-        setDirty(true);
-        setMode((cur) => (cur === 'preview' ? 'edit' : cur));
-        toast('分享内容已插入当前笔记');
-        return;
-      }
+  // 分享的内容总是生成一篇新的快速笔记，不追加到当前打开的笔记。
+  const insertSharedSnippet = useCallback(
+    async (snippet: string) => {
       try {
         const created = await api.createNote('inbox', sharedNoteTitle(), snippet);
         await loadSidebarAndList(filter);
@@ -1297,7 +1281,7 @@ export function App() {
         toast('分享内容保存失败，请稍后重试');
       }
     },
-    [activeNote, filter, handleUploadFiles, loadSidebarAndList, openNote, toast],
+    [filter, loadSidebarAndList, openNote, toast],
   );
 
   // 鸿蒙端系统分享取件：原生层收到分享后派发 motely:shared-file 事件，另加轮询兜底
@@ -1312,19 +1296,35 @@ export function App() {
       }
       busy = true;
       try {
-        const sharedList = await nativeConsumeSharedFile();
-        if (!sharedList || !sharedList.length) {
+        // 鸿蒙端：文件已在原生缓存里，由原生直接上传（避免大文件走 base64 跨桥）
+        const results = await nativeUploadSharedFiles();
+        if (!results.length) {
           return;
         }
-        for (const shared of sharedList) {
-          const bytes = base64ToBytes(shared.bytes_b64);
-          const copy = new Uint8Array(bytes.byteLength);
-          copy.set(bytes);
-          const file = new File([copy.buffer], shared.name || 'shared.bin', {
-            type: shared.mime || 'application/octet-stream',
-          });
-          await insertSharedFile(file);
+        const snippets: string[] = [];
+        for (const r of results) {
+          if (!r.ok) {
+            toast(r.error || '分享内容上传失败');
+            continue;
+          }
+          let meta: AttachmentMeta;
+          try {
+            meta = JSON.parse(r.metaJson) as AttachmentMeta;
+          } catch {
+            toast('分享内容解析失败');
+            continue;
+          }
+          setLocalAtts((prev) => ({ ...prev, [meta.sha256]: meta }));
+          snippets.push(
+            meta.is_image
+              ? `![${meta.orig_name}](attachment://${meta.sha256})`
+              : `[${meta.orig_name}](attachment://${meta.sha256})`,
+          );
         }
+        if (!snippets.length) {
+          return;
+        }
+        await insertSharedSnippet(snippets.join('\n\n'));
       } catch (err) {
         toast(err instanceof Error ? err.message : '接收分享内容失败');
       } finally {
@@ -1344,7 +1344,7 @@ export function App() {
       window.removeEventListener('motely:shared-file', onEvent);
       window.clearInterval(timer);
     };
-  }, [insertSharedFile, toast]);
+  }, [insertSharedSnippet, toast]);
 
   const handleFileInputChange = async (e: ChangeEvent<HTMLInputElement>) => {    const files = [...(e.target.files || [])];
     e.target.value = '';

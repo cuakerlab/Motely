@@ -117,10 +117,25 @@ export class SystemActions {
   }
 
   /**
+   * 打开分享 URI。
+   * 媒体库 URI（file://media/Photo/...）需要 ohos.permission.READ_IMAGEVIDEO 权限，
+   * 拿到授权后 fs 模块即可直接打开，无需额外的媒体库接口。
+   */
+  private openSharedUri(uri: string): fileIo.File | null {
+    try {
+      return fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+    } catch (err) {
+      const msg = (err as Error).message;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '打开分享 URI 失败: %{public}s', msg);
+      return null;
+    }
+  }
+
+  /**
    * 接收系统分享的文件：立刻复制到应用缓存目录。
    * 分享方给的临时授权只在分享瞬间有效，必须当场落地，否则后续读取会失败。
    */
-  async enqueueSharedFile(uri: string): Promise<void> {
+  async enqueueSharedFile(uri: string, sharedFd?: number): Promise<void> {
     if (!this.context) {
       throw new Error('应用上下文尚未就绪');
     }
@@ -135,74 +150,91 @@ export class SystemActions {
 
     const baseName = extractFilenameFromUri(uri, `shared_${Date.now()}`);
     const destPath = `${cacheDir}/shared_${Date.now()}_${sanitizeFilename(baseName)}`;
-    const srcFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-    const dstFile = fileIo.openSync(destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+
+    let buffer: ArrayBuffer = new ArrayBuffer(0);
+    let srcFile: fileIo.File | null = null;
     try {
-      fileIo.copyFileSync(srcFile.fd, dstFile.fd);
+      if (sharedFd !== undefined && sharedFd >= 0) {
+        // 发送方直接传了文件描述符
+        const stat = fileIo.statSync(sharedFd);
+        buffer = new ArrayBuffer(stat.size);
+        fileIo.readSync(sharedFd, buffer);
+      } else {
+        srcFile = this.openSharedUri(uri);
+        if (!srcFile) {
+          throw new Error(`无法打开分享文件: ${uri}`);
+        }
+        const stat = fileIo.statSync(srcFile.fd);
+        buffer = new ArrayBuffer(stat.size);
+        fileIo.readSync(srcFile.fd, buffer);
+      }
+      const dstFile = fileIo.openSync(destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(dstFile.fd, buffer);
+      } finally {
+        fileIo.closeSync(dstFile);
+      }
     } finally {
-      fileIo.closeSync(srcFile);
-      fileIo.closeSync(dstFile);
+      if (srcFile) {
+        try {
+          fileIo.closeSync(srcFile);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    let mime = guessMimeByName(baseName);
+    if (mime === 'application/octet-stream' && uri.indexOf('media/Photo') >= 0) {
+      // 媒体库 URI 的末段可能没有扩展名，按图片处理
+      mime = 'image/jpeg';
     }
     this.pendingShared.push({
       path: destPath,
       name: baseName,
-      mime: guessMimeByName(baseName),
+      mime: mime,
     });
-    hilog.info(LOG_DOMAIN, LOG_TAG, '已缓存分享文件: %{public}s', baseName);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '已缓存分享文件: %{public}s (%{public}d 字节)', baseName, buffer.byteLength);
   }
 
-  /** Web 层取件：返回全部待处理的分享文件（base64），没有则返回空串 */
-  async consumeSharedFile(): Promise<string> {
-    const items = this.pendingShared.splice(0, this.pendingShared.length);
-    if (items.length === 0) {
-      return '';
-    }
-    const payloads: SharedFilePayload[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      let file: fileIo.File | null = null;
+  /**
+   * 取出全部待处理的分享文件（清空队列）。
+   * 由原生侧直接上传，避免把大文件转成 base64 再跨 JS 桥传回来。
+   */
+  takePendingShared(): Array<SharedFileItem> {
+    return this.pendingShared.splice(0, this.pendingShared.length);
+  }
+
+  /** 读取缓存文件内容 */
+  readFileBytes(path: string): Uint8Array {
+    const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+    try {
+      const stat = fileIo.statSync(file.fd);
+      const buffer = new ArrayBuffer(stat.size);
+      fileIo.readSync(file.fd, buffer);
+      return new Uint8Array(buffer);
+    } finally {
       try {
-        file = fileIo.openSync(item.path, fileIo.OpenMode.READ_ONLY);
-        const stat = fileIo.statSync(file.fd);
-        const buffer = new ArrayBuffer(stat.size);
-        fileIo.readSync(file.fd, buffer);
-        const bytes = new Uint8Array(buffer);
-        const b64 = this.base64.encodeToStringSync(bytes);
-        const payload: SharedFilePayload = { name: item.name, mime: item.mime, bytes_b64: b64 };
-        payloads.push(payload);
-      } finally {
-        if (file) {
-          try {
-            fileIo.closeSync(file);
-          } catch {
-            // ignore
-          }
-        }
-        try {
-          fileIo.unlinkSync(item.path);
-        } catch {
-          // 缓存清理失败不影响主流程
-        }
+        fileIo.closeSync(file);
+      } catch {
+        // ignore
       }
     }
-    if (payloads.length === 0) {
-      return '';
+  }
+
+  /** 删除缓存文件 */
+  removeCachedFile(path: string): void {
+    try {
+      fileIo.unlinkSync(path);
+    } catch {
+      // 缓存清理失败不影响主流程
     }
-    return JSON.stringify(payloads);
   }
 }
 
-interface SharedFileItem {
+export interface SharedFileItem {
   path: string;
   name: string;
   mime: string;
-}
-
-/** 交给 Web 层的分享文件载荷 */
-interface SharedFilePayload {
-  name: string;
-  mime: string;
-  bytes_b64: string;
 }
 
 /** 分享文件的常见 MIME 推断（ArkTS 不允许未声明类型的对象字面量，故用分支实现） */

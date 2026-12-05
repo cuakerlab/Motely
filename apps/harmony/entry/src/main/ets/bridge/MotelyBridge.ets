@@ -67,9 +67,42 @@ export class MotelyBridge {
     return await this.systemActions.saveFileB64(filename, b64);
   }
 
-  /** 取走待处理的系统分享文件（JSON），没有则返回空串 */
-  async consumeSharedFile(): Promise<string> {
-    return await this.systemActions.consumeSharedFile();
+  /**
+   * 直接在原生侧上传已缓存的分享文件，返回每个文件的上传结果 JSON 数组。
+   * 文件已经在应用缓存里，没必要再转成 base64 跨 JS 桥传回来再传回去。
+   */
+  async uploadSharedFiles(): Promise<string> {
+    const items = this.systemActions.takePendingShared();
+    const results: SharedUploadResult[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      let metaJson = '';
+      let error = '';
+      try {
+        const bytes = this.systemActions.readFileBytes(item.path);
+        const payload: NativeUploadReqPayload = {
+          path: '/api/attachments',
+          fields: {},
+          file_field: 'file',
+          file_name: item.name,
+          mime_type: item.mime,
+          bytes_b64: '',
+          file_bytes: bytes,
+        };
+        const res = await this.netClient.uploadMultipart(payload);
+        if (res.status < 200 || res.status >= 300) {
+          error = `上传失败 HTTP ${res.status}`;
+        } else {
+          metaJson = res.body;
+        }
+      } catch (err) {
+        error = (err as Error).message;
+      } finally {
+        this.systemActions.removeCachedFile(item.path);
+      }
+      results.push({ ok: error.length === 0, metaJson: metaJson, error: error });
+    }
+    return JSON.stringify(results);
   }
 
   async copySecretWithTtl(text: string, ttlSecs: number): Promise<void> {
@@ -99,9 +132,15 @@ export const HARMONY_BRIDGE_METHODS: Array<string> = [
   'uploadMultipart',
   'downloadBytesB64',
   'saveFileB64',
-  'consumeSharedFile',
+  'uploadSharedFiles',
   'copySecretWithTtl',
   'secureSet',
   'secureGet',
   'secureDelete',
 ];
+
+interface SharedUploadResult {
+  ok: boolean;
+  metaJson: string;
+  error: string;
+}

@@ -39,6 +39,8 @@ export interface NativeUploadReqPayload {
   file_name: string;
   mime_type: string;
   bytes_b64: string;
+  /** 原生侧直接持有的文件字节；与 bytes_b64 二选一，避免大文件再走一次 base64 */
+  file_bytes?: Uint8Array;
 }
 
 export interface AssetFetchResult {

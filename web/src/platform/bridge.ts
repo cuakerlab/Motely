@@ -52,11 +52,10 @@ export interface NativeUploadParams {
   bytes: Uint8Array;
 }
 
-/** 系统分享进来的文件（鸿蒙端） */
-export interface NativeSharedFile {
-  name: string;
-  mime: string;
-  bytes_b64: string;
+export interface SharedUploadResult {
+  ok: boolean;
+  metaJson: string;
+  error: string;
 }
 
 interface TauriInternals {
@@ -77,6 +76,7 @@ interface HarmonyBridgeInternals {
   downloadBytesB64(path: string): Promise<string> | string;
   saveFileB64(filename: string, b64: string): Promise<boolean> | boolean;
   consumeSharedFile(): Promise<string> | string;
+  uploadSharedFiles(): Promise<string> | string;
   copySecretWithTtl(text: string, ttlSecs: number): Promise<void> | void;
   secureSet(account: string, secret: string): Promise<void> | void;
   secureGet(account: string): Promise<string | null> | string | null;
@@ -303,31 +303,20 @@ export async function nativeUploadMultipart(params: NativeUploadParams): Promise
 }
 
 /**
- * 取走系统分享进来的文件（仅鸿蒙端支持）。
- * 没有待处理分享时返回 null；批量分享会一次返回多个。
+ * 原生侧直接上传已缓存的分享文件（仅鸿蒙端支持）。
+ * 返回每个文件的上传结果：ok / metaJson（服务端返回的 AttachmentMeta）/ error。
+ * 这样大文件不必转成 base64 跨桥来回传两遍。
  */
-export async function nativeConsumeSharedFile(): Promise<NativeSharedFile[] | null> {
+export async function nativeUploadSharedFiles(): Promise<SharedUploadResult[]> {
   if (getRuntime() !== 'harmony') {
-    return null;
+    return [];
   }
-  const raw = await getHarmonyInternals()!.consumeSharedFile();
+  const raw = await getHarmonyInternals()!.uploadSharedFiles();
   if (!raw) {
-    return null;
+    return [];
   }
-  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as
-    | NativeSharedFile
-    | NativeSharedFile[]
-    | null;
-  if (!parsed) {
-    return null;
-  }
-  // 原生层返回数组（可能批量分享）；兼容旧版返回单个对象
-  const list = Array.isArray(parsed) ? parsed : [parsed];
-  const valid = list.filter((item) => item && item.bytes_b64);
-  if (!valid.length) {
-    return null;
-  }
-  return valid;
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as SharedUploadResult[];
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 export async function nativeDownloadBytes(path: string): Promise<ArrayBuffer> {

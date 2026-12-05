@@ -250,7 +250,9 @@ export class NetClient {
     const relPath = validateApiPath(req.path);
     const target = `${serverUrl}${relPath}`;
 
-    const fileBytes = this.base64.decodeSync(req.bytes_b64);
+    const fileBytes: Uint8Array = req.file_bytes
+      ? req.file_bytes
+      : this.base64.decodeSync(req.bytes_b64);
     const boundary = `----MotelyHarmonyBoundary${Date.now().toString(16)}`;
     const bodyBuffer = buildMultipartBody(
       boundary,
@@ -284,6 +286,8 @@ export class NetClient {
       const cookieTok = extractSessionFromSetCookies(res.header);
       await this.maybeUpdateSession(serverUrl, relPath, status, body, cookieTok);
 
+      hilog.info(LOG_DOMAIN, LOG_TAG, '上传完成 status=%{public}d 字节=%{public}d', status, fileBytes.byteLength);
+
       return {
         status,
         headers: resHeaders,
@@ -291,6 +295,7 @@ export class NetClient {
         is_base64: false,
       };
     } catch (err) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '上传失败: %{public}s', formatErr(err));
       throw new Error(`上传请求失败: ${formatErr(err)}`);
     } finally {
       client.destroy();
