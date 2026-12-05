@@ -11,7 +11,8 @@ auth.token = "REPLACE_WITH_STRONG_RANDOM_TOKEN"
 
 transport.tls.enable = true
 transport.heartbeatInterval = 30
-transport.heartbeatTimeout = 90
+transport.heartbeatTimeout = 240
+transport.tcpMux = false
 
 log.to = "console"
 log.level = "info"
@@ -22,4 +23,14 @@ type = "tcp"
 localIP = "127.0.0.1"
 localPort = 8080
 remotePort = 18080
-transport.useCompression = true
+
+# 大文件上传稳定性说明：
+# FRP 默认开启 TCP mux（tcpMux = true），所有流量与心跳共用同一条连接。
+# 上传大附件时数据流会挤占心跳通道，导致心跳超时、frpc 主动断线，
+# 正在传输的请求被网关回 502。
+# 因此 frps 与 frpc 必须成对配置 transport.tcpMux = false（两端不一致会直接连不上）。
+# 同时把心跳超时放宽到 240 秒，给家庭宽带偶发抖动留出恢复时间。
+#
+# 修改后需要两端同时重启：
+#   VPS：  systemctl restart motely-frps
+#   家里： sudo systemctl restart motely-frpc   （或重启 frpc 进程）

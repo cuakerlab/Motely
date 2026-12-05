@@ -52,6 +52,13 @@ export interface NativeUploadParams {
   bytes: Uint8Array;
 }
 
+/** 系统分享进来的文件（鸿蒙端） */
+export interface NativeSharedFile {
+  name: string;
+  mime: string;
+  bytes_b64: string;
+}
+
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -69,6 +76,7 @@ interface HarmonyBridgeInternals {
   uploadMultipart(reqJson: string): Promise<string> | string;
   downloadBytesB64(path: string): Promise<string> | string;
   saveFileB64(filename: string, b64: string): Promise<boolean> | boolean;
+  consumeSharedFile(): Promise<string> | string;
   copySecretWithTtl(text: string, ttlSecs: number): Promise<void> | void;
   secureSet(account: string, secret: string): Promise<void> | void;
   secureGet(account: string): Promise<string | null> | string | null;
@@ -292,6 +300,25 @@ export async function nativeUploadMultipart(params: NativeUploadParams): Promise
     return (typeof raw === 'string' ? JSON.parse(raw) : raw) as NativeHttpRes;
   }
   throw new Error('Web 运行时不应调用 nativeUploadMultipart');
+}
+
+/**
+ * 取走系统分享进来的文件（仅鸿蒙端支持）。
+ * 没有待处理分享时返回 null。
+ */
+export async function nativeConsumeSharedFile(): Promise<NativeSharedFile | null> {
+  if (getRuntime() !== 'harmony') {
+    return null;
+  }
+  const raw = await getHarmonyInternals()!.consumeSharedFile();
+  if (!raw) {
+    return null;
+  }
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as NativeSharedFile | null;
+  if (!parsed || !parsed.bytes_b64) {
+    return null;
+  }
+  return parsed;
 }
 
 export async function nativeDownloadBytes(path: string): Promise<ArrayBuffer> {

@@ -67,6 +67,11 @@ export class MotelyBridge {
     return await this.systemActions.saveFileB64(filename, b64);
   }
 
+  /** 取走待处理的系统分享文件（JSON），没有则返回空串 */
+  async consumeSharedFile(): Promise<string> {
+    return await this.systemActions.consumeSharedFile();
+  }
+
   async copySecretWithTtl(text: string, ttlSecs: number): Promise<void> {
     await this.systemActions.copySecretWithTtl(text, ttlSecs);
   }
@@ -94,6 +99,7 @@ export const HARMONY_BRIDGE_METHODS: Array<string> = [
   'uploadMultipart',
   'downloadBytesB64',
   'saveFileB64',
+  'consumeSharedFile',
   'copySecretWithTtl',
   'secureSet',
   'secureGet',

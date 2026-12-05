@@ -16,6 +16,8 @@ export const APP_KEY_TOP_AVOID_PX = 'motely_top_avoid_px';
 export const APP_KEY_BOTTOM_AVOID_PX = 'motely_bottom_avoid_px';
 export const APP_KEY_KEYBOARD_PX = 'motely_keyboard_px';
 export const APP_KEY_HOST_CONTEXT = 'motely_host_context';
+/** 系统分享文件到达计数：每次收到分享自增，页面据此通知 Web 层取件 */
+export const APP_KEY_SHARED_TICK = 'motely_shared_tick';
 
 export default class EntryAbility extends UIAbility {
   private secureStore: SecureStore = new SecureStore();
@@ -44,9 +46,37 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(APP_KEY_TOP_AVOID_PX, 0);
     AppStorage.setOrCreate(APP_KEY_BOTTOM_AVOID_PX, 0);
     AppStorage.setOrCreate(APP_KEY_KEYBOARD_PX, 0);
+    AppStorage.setOrCreate(APP_KEY_SHARED_TICK, 0);
 
     client.init().catch((err: Error) => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'NetClient 初始化失败: %{public}s', err.message);
+    });
+
+    // 冷启动即携带分享数据（从"分享到 Motely"直接唤起）
+    this.handleShareWant(want);
+  }
+
+  /** 应用已在后台时再次分享：走 onNewWant */
+  onNewWant(want: Want): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onNewWant');
+    this.handleShareWant(want);
+  }
+
+  /**
+   * 接收系统分享的文件/图片：立刻复制到应用缓存（避免临时授权过期），
+   * 再通知 Web 层取件并插入笔记。
+   */
+  private handleShareWant(want: Want): void {
+    const uri = extractSharedUri(want);
+    if (!uri) {
+      return;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, '收到系统分享文件');
+    this.systemActions.enqueueSharedFile(uri).then(() => {
+      const cur = AppStorage.get<number>(APP_KEY_SHARED_TICK) ?? 0;
+      AppStorage.setOrCreate(APP_KEY_SHARED_TICK, cur + 1);
+    }).catch((err: Error) => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '接收分享文件失败: %{public}s', err.message);
     });
   }
 
@@ -118,4 +148,30 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'onWindowStageDestroy');
   }
+}
+
+/**
+ * 从分享 Want 中取出文件 URI。
+ * 不同来源应用传入的字段不完全一致，这里做兼容：
+ * want.uri、parameters.fileUri、parameters.uri、parameters.key_fileUri。
+ */
+function extractSharedUri(want: Want): string | null {
+  try {
+    const params = want.parameters;
+    const candidates: Array<string | undefined> = [
+      want.uri,
+      params ? (params['fileUri'] as string) : undefined,
+      params ? (params['uri'] as string) : undefined,
+      params ? (params['key_fileUri'] as string) : undefined,
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const item = candidates[i];
+      if (typeof item === 'string' && item.length > 0) {
+        return item;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }

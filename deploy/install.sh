@@ -1188,6 +1188,9 @@ apply_caddy() {
     printf '\t\theader_up X-Forwarded-Proto {scheme}\n'
     printf '\t\theader_up X-Forwarded-Host {host}\n'
     printf '\t\theader_up X-Real-IP {remote_host}\n'
+    # 内网穿透隧道重建期间上游会拒绝/重置连接，保持重试让请求自动恢复
+    printf '\t\tlb_try_duration 20s\n'
+    printf '\t\tlb_try_interval 5s\n'
     printf '\t}\n}\n'
     printf '# END MOTELY (%s)\n' "$DOMAIN"
   } > "${WORK_TMP}/Caddyfile.next"
@@ -1223,6 +1226,9 @@ write_nginx_conf() {
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_set_header X-Forwarded-Host \$host;
         proxy_read_timeout 120s;
+        proxy_next_upstream error timeout http_502 http_503 http_504;
+        proxy_next_upstream_tries 3;
+        proxy_next_upstream_timeout 20s;
     }"
   if [ -f "$_fullchain" ] && [ -f "$_privkey" ]; then
     cat > "$1" <<EOF

@@ -12,5 +12,9 @@ example.com {
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-Host {host}
 		header_up X-Real-IP {remote_host}
+		# 内网穿透隧道重建期间（frpc 重连约 2~3 秒）上游会拒绝/重置连接，
+		# 保持重试让请求在隧道恢复后自动成功，而不是直接返回 502
+		lb_try_duration 20s
+		lb_try_interval 5s
 	}
 }

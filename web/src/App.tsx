@@ -73,6 +73,7 @@ import { HistoryModal } from './components/HistoryModal';
 import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { NoteContextMenu } from './components/NoteContextMenu';
+import { NoteListItem } from './components/NoteListItem';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import {
   computeNoteHash,
@@ -89,6 +90,7 @@ import { StepUpModal } from './components/StepUpModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
 import {
+  base64ToBytes,
   clearNativeSession,
   CloseBehavior,
   copySecretWithTtl,
@@ -96,6 +98,7 @@ import {
   hideMainWindow,
   isDesktopApp,
   isNativeApp,
+  nativeConsumeSharedFile,
   PlatformInfo,
   quitNativeApp,
   saveFile,
@@ -141,6 +144,13 @@ function extractAttachmentShas(md: string): string[] {
   const re = /attachment:\/\/([a-f0-9]{64})/g;
   for (const m of md.matchAll(re)) out.add(m[1]);
   return [...out];
+}
+
+/** 系统分享新建笔记时的默认标题 */
+function sharedNoteTitle(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `分享 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function EditorSkeleton({ label }: { label: string }) {
@@ -229,6 +239,9 @@ export function App() {
   const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
   const [noteLoading, setNoteLoading] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; note: NoteSummary } | null>(null);
+  const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<NoteSummary | null>(null);
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches);
 
   const cmRef = useRef<CodeMirrorHandle>(null);
   const edScrollRef = useRef<HTMLDivElement>(null);
@@ -355,6 +368,15 @@ export function App() {
     localStorage.setItem('motely-theme', dark ? 'dark' : 'light');
   }, [dark]);
 
+  // 移动端判定（与 tokens.css 的 900px 断点保持一致）
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   const refreshOutboxCount = useCallback(async () => {
     const items = await listOutbox();
     setOutboxCount(items.length);
@@ -405,6 +427,7 @@ export function App() {
 
   const loadSidebarAndList = useCallback(async (f: FilterState = filter) => {
     setListLoading(true);
+    setSwipedNoteId(null);
     try {
       const needNotes = f.type !== 'trash' && f.type !== 'settings' && f.type !== 'vault';
       const noteParams =
@@ -810,6 +833,7 @@ export function App() {
       const targetId = draftRegistryRef.current.getRealId(id);
       // 序号令牌：连点切换时，只有最后一次请求可以写入内容，避免旧响应覆盖新笔记
       const seq = ++openSeqRef.current;
+      setSwipedNoteId(null);
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -1244,8 +1268,83 @@ export function App() {
     [activeNote?.is_locked, requestVaultUnlock, toast, vaultKey],
   );
 
-  const handleFileInputChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = [...(e.target.files || [])];
+  // 系统分享（相册 / 文件管理器 → 分享到 Motely）：
+  // 有打开的笔记就插进去，没有就新建一篇保存。
+  const insertSharedFile = useCallback(
+    async (file: File) => {
+      const snippets = await handleUploadFiles([file]);
+      if (!snippets.length) {
+        return;
+      }
+      const snippet = snippets.join('\n\n');
+      if (activeNote) {
+        setBody((prev) => {
+          const base = prev.trimEnd();
+          return `${base}${base.length > 0 ? '\n\n' : ''}${snippet}\n`;
+        });
+        setDirty(true);
+        setMode((cur) => (cur === 'preview' ? 'edit' : cur));
+        toast('分享内容已插入当前笔记');
+        return;
+      }
+      try {
+        const created = await api.createNote('inbox', sharedNoteTitle(), snippet);
+        await loadSidebarAndList(filter);
+        setMobilePane('editor');
+        await openNote(created.id);
+        toast('分享内容已保存为新笔记');
+      } catch {
+        toast('分享内容保存失败，请稍后重试');
+      }
+    },
+    [activeNote, filter, handleUploadFiles, loadSidebarAndList, openNote, toast],
+  );
+
+  // 鸿蒙端系统分享取件：原生层收到分享后派发 motely:shared-file 事件，另加轮询兜底
+  useEffect(() => {
+    if (!isNativeApp()) {
+      return;
+    }
+    let busy = false;
+    const consume = async () => {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      try {
+        const shared = await nativeConsumeSharedFile();
+        if (!shared) {
+          return;
+        }
+        const bytes = base64ToBytes(shared.bytes_b64);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        const file = new File([copy.buffer], shared.name || 'shared.bin', {
+          type: shared.mime || 'application/octet-stream',
+        });
+        await insertSharedFile(file);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '接收分享内容失败');
+      } finally {
+        busy = false;
+      }
+    };
+    const onEvent = () => {
+      void consume();
+    };
+    window.addEventListener('motely:shared-file', onEvent);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void consume();
+      }
+    }, 2000);
+    return () => {
+      window.removeEventListener('motely:shared-file', onEvent);
+      window.clearInterval(timer);
+    };
+  }, [insertSharedFile, toast]);
+
+  const handleFileInputChange = async (e: ChangeEvent<HTMLInputElement>) => {    const files = [...(e.target.files || [])];
     e.target.value = '';
     if (!files.length || !activeNote) return;
     const snippets = await handleUploadFiles(files);
@@ -1414,7 +1513,10 @@ export function App() {
         setDirty(false);
         setSaveState('READY');
         setSaveStatus('idle');
-        if (remain[0]) {
+        if (isMobile) {
+          // 手机端：删除后回到笔记列表，不自动切到下一篇
+          setMobilePane('list');
+        } else if (remain[0]) {
           void openNote(remain[0].id);
         } else {
           setMobilePane('list');
@@ -1432,7 +1534,10 @@ export function App() {
       setBody('');
       setDirty(false);
       const list = await loadSidebarAndList(filter);
-      if (list[0]) {
+      if (isMobile) {
+        // 手机端：删除后回到上一级笔记列表
+        setMobilePane('list');
+      } else if (list[0]) {
         void openNote(list[0].id);
       } else {
         setMobilePane('list');
@@ -1440,6 +1545,35 @@ export function App() {
       toast('已移入回收站');
     } finally {
       setBusyAction((cur) => (cur === 'delete' ? null : cur));
+    }
+  };
+
+  // 从列表左滑删除：先弹确认框，确认后真正移除
+  const confirmDeleteNote = async (note: NoteSummary) => {
+    setPendingDelete(null);
+    setSwipedNoteId(null);
+    if (activeNote?.id === note.id) {
+      await handleDeleteNote();
+      return;
+    }
+    if (isDraftNoteId(note.id) && !draftRegistryRef.current.getRealNote(note.id)) {
+      draftRegistryRef.current.markDeleted(note.id);
+      setNotes((prev) => prev.filter((n) => n.id !== note.id));
+      setNotebooks((prev) =>
+        prev.map((nb) =>
+          nb.id === note.notebook_id ? { ...nb, note_count: Math.max(0, nb.note_count - 1) } : nb,
+        ),
+      );
+      toast('已移入回收站');
+      return;
+    }
+    try {
+      const realId = draftRegistryRef.current.getRealId(note.id);
+      await api.deleteNote(realId);
+      await loadSidebarAndList(filter);
+      toast('已移入回收站');
+    } catch {
+      toast('删除失败，请检查网络后重试');
     }
   };
 
@@ -2402,34 +2536,25 @@ export function App() {
                   </div>
                 ) : (
                   notes.map((n) => (
-                    <div
+                    <NoteListItem
                       key={n.id}
-                      className={`nl-item${activeNote?.id === n.id ? ' on' : ''}${openingNoteId === n.id ? ' loading' : ''}`}
-                      onClick={() => {
+                      note={n}
+                      active={activeNote?.id === n.id}
+                      opening={openingNoteId === n.id}
+                      swiped={swipedNoteId === n.id}
+                      fmtTime={fmtTime}
+                      onOpen={(id) => {
                         setMobilePane('editor');
-                        void openNote(n.id);
+                        void openNote(id);
                       }}
-                      onContextMenu={(e) => {
+                      onSwipeChange={(id, open) => setSwipedNoteId(open ? id : null)}
+                      onRequestDelete={(note) => setPendingDelete(note)}
+                      onContextMenu={(e, note) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setCtxMenu({ x: e.clientX, y: e.clientY, note: n });
+                        setCtxMenu({ x: e.clientX, y: e.clientY, note });
                       }}
-                    >
-                      <h4>
-                        {openingNoteId === n.id && <Loader2 size={12} className="spin nl-item-spinner" />}
-                        {n.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
-                        {n.pinned && <Pin size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
-                        <span>{n.title || '无标题'}</span>
-                      </h4>
-                      <p>{n.excerpt || '空白笔记'}</p>
-                      <div className="nl-meta">
-                        <span>{fmtTime(n.updated_at)}</span>
-                        {n.is_locked && <span>E2EE</span>}
-                        {n.tags[0] && <span>#{n.tags[0]}</span>}
-                        {n.has_image && <span>IMG</span>}
-                        {n.has_file && <span>FILE</span>}
-                      </div>
-                    </div>
+                    />
                   ))
                 )}
               </div>
@@ -3002,6 +3127,40 @@ export function App() {
             <X size={20} />
           </button>
           <img src={lightbox.url} alt={lightbox.alt} onClick={(e) => e.stopPropagation()} />
+        </div>
+      )}
+
+      {pendingDelete && (
+        <div className="modal-bg" onClick={() => setPendingDelete(null)}>
+          <div
+            className="modal"
+            style={{ width: 'min(430px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="k-label">// MOVE TO TRASH</div>
+              <button type="button" className="icon-btn" onClick={() => setPendingDelete(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <h3 style={{ marginTop: 6 }}>确认删除这篇笔记？</h3>
+            <p className="modal-sub">
+              「{pendingDelete.title || '无标题'}」将被移入回收站，可随时在「回收站」中恢复。
+            </p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+              <button type="button" className="btn-ghost" onClick={() => setPendingDelete(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-red"
+                onClick={() => void confirmDeleteNote(pendingDelete)}
+              >
+                <Trash2 size={13} />
+                移入回收站
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

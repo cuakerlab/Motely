@@ -235,7 +235,9 @@ curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/instal
 | `frpc` 报 `authorization failed` | 公网 VPS `/etc/motely-frp/frps.toml` 与家里 `/etc/motely-frp/frpc.toml` 中的 `auth.token` 不一致；可分别检查后用 `reconfigure` 重新同步。 |
 | 浏览器打不开 HTTPS 或证书签发失败 | 确认域名 A 记录已生效并指向 VPS；`80` 与 `443` 端口均已放行；若启用了 Cloudflare 代理，签发证书时先暂时切为“仅 DNS（灰云）”。 |
 | 访问域名返回 `502 Bad Gateway` | 隧道已通但家里 Motely 未启动或停机：在家里执行 `systemctl status motely` 与 `curl http://127.0.0.1:8080/api/health` 确认服务健康。 |
+| **上传大附件时返回 502，且日志伴随 `failed to get work connection: timeout` / `client exit success`** | **FRP 默认开启 TCP mux**：所有流量与心跳共用同一条连接，上传大文件时数据流挤占心跳通道，frpc 心跳超时后主动断线，正在传输的请求被网关回 502。**修复：frps 与 frpc 两端同时设置 `transport.tcpMux = false` 并放宽心跳（`transport.heartbeatTimeout = 240`）**，两端必须成对修改，否则 frpc 会直接连不上（登录握手失败）。反向代理侧建议同时开启上游重试（Caddy `lb_try_duration 15s` / Nginx `proxy_next_upstream error timeout http_502 http_503 http_504`），让请求在隧道重连后自动恢复。 |
 | 找不到首次启动的 `SETUP TOKEN`（或已过期） | 查看日志 `sudo journalctl -u motely -n 100 --no-pager`；若超过 15 分钟未使用，在家里执行 `sudo -u motely motely --data-dir /var/lib/motely auth reset`（或重启服务在未初始化状态下重新生成）。 |
+| **改完 `tcpMux` 后隧道彻底连不上（frps 侧 0 连接、`client login` 无日志）** | 两端 `tcpMux` 不一致，frpc 登录握手直接失败。必须**成对修改**：VPS `frps.toml` 与家里 `frpc.toml` 同时改、同时重启。家里这台是 macOS 且 frpc 由 launchd 托管时，手工改配置容易踩「路径含空格」和「找错配置」的坑，可直接用仓库自带的一键修复脚本（自动定位配置、备份、校验、失败回滚）：<br>`curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/fix-frpc-mux.py -o /tmp/fix-frpc-mux.py && python3 /tmp/fix-frpc-mux.py`<br>回滚用 `python3 /tmp/fix-frpc-mux.py --mux true`。 |
 | 国内设备下载 GitHub Releases 超时或失败 | 在安装命令后追加 `--github-proxy https://ghfast.top/`（或自建加速前缀），或预先下载压缩包通过 `--frp-package` / `--package` 离线安装。 |
 
 ---

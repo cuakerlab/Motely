@@ -429,7 +429,74 @@ function throwHttpError(status: number, text: string, notifyAuth = true): never 
   if (status === 409) {
     throw new ConflictError(msg, curVer);
   }
-  throw new Error(msg);
+  throw new HttpStatusError(status, msg);
+}
+
+/** 携带 HTTP 状态码的业务错误：用于区分「可重试的网关错误」与「业务错误」 */
+class HttpStatusError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HttpStatusError';
+    this.status = status;
+  }
+}
+
+/**
+ * FRP 内网穿透部署下，家里的 frpc 隧道会周期性重建，
+ * 此刻正在传输的请求会被网关回 502（连接被 reset）。
+ * 这类错误是可恢复的：隧道一般 2~3 秒即可重连，客户端退避重试即可成功。
+ */
+class TunnelError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'TunnelError';
+    this.status = status;
+  }
+}
+
+/** 网关层瞬断状态码：重试有意义 */
+function isRetryableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+/** 原生层抛出的网络异常（连接被 reset / 超时）同样属于隧道抖动 */
+function isNetworkError(e: unknown): boolean {
+  if (e instanceof TunnelError) return isRetryableStatus(e.status);
+  if (e instanceof HttpStatusError) return isRetryableStatus(e.status);
+  if (e instanceof UnauthorizedError) return false;
+  if (e instanceof TotpRequiredError) return false;
+  if (e instanceof StepUpRequiredError) return false;
+  if (e instanceof ConflictError) return false;
+  // 其余 Error 均按网络异常处理（原生层连接重置、fetch 失败等）
+  return e instanceof Error;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/**
+ * 幂等请求的退避重试：读取类请求与附件上传都走这里。
+ * 附件按内容 sha256 去重，重复上传不会产生垃圾数据，重试是安全的。
+ */
+async function withTunnelRetry<T>(
+  fn: () => Promise<T>,
+  attempts = 4,
+  baseDelayMs = 1500,
+): Promise<T> {
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      lastError = e;
+      if (i === attempts - 1 || !isNetworkError(e)) throw e;
+      await sleep(baseDelayMs * Math.pow(2, i));
+    }
+  }
+  throw lastError;
 }
 
 function normalizeHeaders(h?: HeadersInit): Record<string, string> | undefined {
@@ -450,7 +517,8 @@ function normalizeHeaders(h?: HeadersInit): Record<string, string> | undefined {
 }
 
 async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promise<T> {
-  return trackRequest(async () => {
+  const method = (init?.method || 'GET').toUpperCase();
+  const attempt = async (): Promise<T> => {
     if (isNativeApp()) {
       const res = await nativeHttpRequest({
         method: init?.method || 'GET',
@@ -459,6 +527,9 @@ async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promi
         body_text: typeof init?.body === 'string' ? init.body : undefined,
       });
       if (res.status < 200 || res.status >= 300) {
+        if (isRetryableStatus(res.status)) {
+          throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+        }
         throwHttpError(res.status, res.body, notifyAuth);
       }
       if (res.status === 204) return undefined as T;
@@ -468,11 +539,20 @@ async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promi
     const res = await fetch(url, init);
     if (!res.ok) {
       const text = await res.text();
+      if (isRetryableStatus(res.status)) {
+        throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+      }
       throwHttpError(res.status, text, notifyAuth);
     }
     if (res.status === 204) return undefined as T;
     return res.json() as Promise<T>;
-  });
+  };
+
+  // 只对幂等的读取请求自动重试，避免重复创建/删除
+  if (method === 'GET' || method === 'HEAD') {
+    return trackRequest(() => withTunnelRetry(attempt));
+  }
+  return trackRequest(attempt);
 }
 
 async function downloadBlob(url: string, fallbackFilename: string): Promise<{ blob: Blob; filename: string }> {
@@ -691,23 +771,41 @@ export const api = {
     if (isNativeApp()) {
       return trackRequest(async () => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const res = await nativeUploadMultipart({
-          path: '/api/attachments',
-          fields: {},
-          file_field: 'file',
-          file_name: file.name,
-          mime_type: file.type || 'application/octet-stream',
-          bytes,
-        });
-        if (res.status < 200 || res.status >= 300) {
-          throwHttpError(res.status, res.body, true);
-        }
-        return JSON.parse(res.body) as AttachmentMeta;
+        return withTunnelRetry(async () => {
+          const res = await nativeUploadMultipart({
+            path: '/api/attachments',
+            fields: {},
+            file_field: 'file',
+            file_name: file.name,
+            mime_type: file.type || 'application/octet-stream',
+            bytes,
+          });
+          if (res.status < 200 || res.status >= 300) {
+            if (isRetryableStatus(res.status)) {
+              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+            }
+            throwHttpError(res.status, res.body, true);
+          }
+          return JSON.parse(res.body) as AttachmentMeta;
+        }, 3, 8000);
       });
     }
-    const fd = new FormData();
-    fd.append('file', file);
-    return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
+    return trackRequest(() =>
+      withTunnelRetry(async () => {
+        // 每次重试都要重建 FormData：请求体一旦被 fetch 消耗就无法复用
+        const body = new FormData();
+        body.append('file', file);
+        const res = await fetch('/api/attachments', { method: 'POST', body });
+        if (!res.ok) {
+          const text = await res.text();
+          if (isRetryableStatus(res.status)) {
+            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+          }
+          throwHttpError(res.status, text, true);
+        }
+        return (await res.json()) as AttachmentMeta;
+      }, 3, 8000),
+    );
   },
   uploadE2eeAttachment: async (
     origName: string,
@@ -716,38 +814,56 @@ export const api = {
     encNonce: string,
     cipherBytes: Uint8Array,
   ): Promise<AttachmentMeta> => {
+    const fields = {
+      e2ee: '1',
+      enc_nonce: encNonce,
+      orig_name: origName,
+      orig_mime: origMime || 'application/octet-stream',
+      orig_is_image: isImage ? '1' : '0',
+    };
     if (isNativeApp()) {
-      return trackRequest(async () => {
-        const res = await nativeUploadMultipart({
-          path: '/api/attachments',
-          fields: {
-            e2ee: '1',
-            enc_nonce: encNonce,
-            orig_name: origName,
-            orig_mime: origMime || 'application/octet-stream',
-            orig_is_image: isImage ? '1' : '0',
-          },
-          file_field: 'file',
-          file_name: `${origName}.enc`,
-          mime_type: 'application/octet-stream',
-          bytes: cipherBytes,
-        });
-        if (res.status < 200 || res.status >= 300) {
-          throwHttpError(res.status, res.body, true);
-        }
-        return JSON.parse(res.body) as AttachmentMeta;
-      });
+      return trackRequest(async () =>
+        withTunnelRetry(async () => {
+          const res = await nativeUploadMultipart({
+            path: '/api/attachments',
+            fields,
+            file_field: 'file',
+            file_name: `${origName}.enc`,
+            mime_type: 'application/octet-stream',
+            bytes: cipherBytes,
+          });
+          if (res.status < 200 || res.status >= 300) {
+            if (isRetryableStatus(res.status)) {
+              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+            }
+            throwHttpError(res.status, res.body, true);
+          }
+          return JSON.parse(res.body) as AttachmentMeta;
+        }, 3, 8000),
+      );
     }
-    const fd = new FormData();
-    fd.append('e2ee', '1');
-    fd.append('enc_nonce', encNonce);
-    fd.append('orig_name', origName);
-    fd.append('orig_mime', origMime || 'application/octet-stream');
-    fd.append('orig_is_image', isImage ? '1' : '0');
-    const copy = new Uint8Array(cipherBytes.byteLength);
-    copy.set(cipherBytes);
-    fd.append('file', new Blob([copy.buffer], { type: 'application/octet-stream' }), `${origName}.enc`);
-    return req<AttachmentMeta>('/api/attachments', { method: 'POST', body: fd });
+    return trackRequest(() =>
+      withTunnelRetry(async () => {
+        const fd = new FormData();
+        fd.append('e2ee', fields.e2ee);
+        fd.append('enc_nonce', fields.enc_nonce);
+        fd.append('orig_name', fields.orig_name);
+        fd.append('orig_mime', fields.orig_mime);
+        fd.append('orig_is_image', fields.orig_is_image);
+        const copy = new Uint8Array(cipherBytes.byteLength);
+        copy.set(cipherBytes);
+        fd.append('file', new Blob([copy.buffer], { type: 'application/octet-stream' }), `${origName}.enc`);
+        const res = await fetch('/api/attachments', { method: 'POST', body: fd });
+        if (!res.ok) {
+          const text = await res.text();
+          if (isRetryableStatus(res.status)) {
+            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+          }
+          throwHttpError(res.status, text, true);
+        }
+        return (await res.json()) as AttachmentMeta;
+      }, 3, 8000),
+    );
   },
   fetchAttachmentBytes: async (sha256: string): Promise<ArrayBuffer> => {
     return trackRequest(async () => {
@@ -831,31 +947,48 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   restoreUploadBackup: async (file: File, passphrase?: string, storageKeyHex?: string) => {
+    const fields: Record<string, string> = {};
+    if (passphrase && passphrase.trim()) fields.passphrase = passphrase.trim();
+    if (storageKeyHex && storageKeyHex.trim()) fields.storage_key_hex = storageKeyHex.trim();
     if (isNativeApp()) {
       return trackRequest(async () => {
-        const fields: Record<string, string> = {};
-        if (passphrase && passphrase.trim()) fields.passphrase = passphrase.trim();
-        if (storageKeyHex && storageKeyHex.trim()) fields.storage_key_hex = storageKeyHex.trim();
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const res = await nativeUploadMultipart({
-          path: '/api/backups/restore',
-          fields,
-          file_field: 'file',
-          file_name: file.name,
-          mime_type: file.type || 'application/octet-stream',
-          bytes,
-        });
-        if (res.status < 200 || res.status >= 300) {
-          throwHttpError(res.status, res.body, true);
-        }
-        return JSON.parse(res.body) as RestoreSummary;
+        return withTunnelRetry(async () => {
+          const res = await nativeUploadMultipart({
+            path: '/api/backups/restore',
+            fields,
+            file_field: 'file',
+            file_name: file.name,
+            mime_type: file.type || 'application/octet-stream',
+            bytes,
+          });
+          if (res.status < 200 || res.status >= 300) {
+            if (isRetryableStatus(res.status)) {
+              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+            }
+            throwHttpError(res.status, res.body, true);
+          }
+          return JSON.parse(res.body) as RestoreSummary;
+        }, 3, 8000);
       });
     }
-    const fd = new FormData();
-    if (passphrase && passphrase.trim()) fd.append('passphrase', passphrase.trim());
-    if (storageKeyHex && storageKeyHex.trim()) fd.append('storage_key_hex', storageKeyHex.trim());
-    fd.append('file', file);
-    return req<RestoreSummary>('/api/backups/restore', { method: 'POST', body: fd });
+    return trackRequest(() =>
+      withTunnelRetry(async () => {
+        const fd = new FormData();
+        if (fields.passphrase) fd.append('passphrase', fields.passphrase);
+        if (fields.storage_key_hex) fd.append('storage_key_hex', fields.storage_key_hex);
+        fd.append('file', file);
+        const res = await fetch('/api/backups/restore', { method: 'POST', body: fd });
+        if (!res.ok) {
+          const text = await res.text();
+          if (isRetryableStatus(res.status)) {
+            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+          }
+          throwHttpError(res.status, text, true);
+        }
+        return (await res.json()) as RestoreSummary;
+      }, 3, 8000),
+    );
   },
   syncPull: (noteSince: number, vaultSince: number, limit = 200) =>
     req<SyncPullResponse>(

@@ -1287,7 +1287,9 @@ auth.method = "token"
 auth.token = "${FRP_TOKEN}"
 
 transport.tls.force = true
-transport.heartbeatTimeout = 90
+transport.heartbeatTimeout = 240
+# 必须与 frpc 端成对配置：两端不一致会直接连不上
+transport.tcpMux = false
 
 allowPorts = [
   { single = ${REMOTE_PORT} },
@@ -1320,7 +1322,9 @@ auth.token = "${FRP_TOKEN}"
 
 transport.tls.enable = true
 transport.heartbeatInterval = 30
-transport.heartbeatTimeout = 90
+transport.heartbeatTimeout = 240
+# 必须与 frps 端成对配置：两端不一致会直接连不上
+transport.tcpMux = false
 
 log.to = "console"
 log.level = "info"
@@ -1331,7 +1335,6 @@ type = "tcp"
 localIP = "${_local_ip}"
 localPort = ${_local_port}
 remotePort = ${REMOTE_PORT}
-transport.useCompression = true
 EOF
   umask "$_old_umask"
   chown root:"$FRP_USER" "$FRPC_CONF"

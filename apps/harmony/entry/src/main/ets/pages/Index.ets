@@ -5,12 +5,14 @@ import { url as ohosUrl } from '@kit.ArkTS';
 import { HARMONY_BRIDGE_METHODS, MotelyBridge } from '../bridge/MotelyBridge';
 import { NetClient } from '../bridge/NetClient';
 import { SystemActions } from '../bridge/SystemActions';
+import { AssetFetchResult } from '../bridge/Types';
 import {
   APP_KEY_BOTTOM_AVOID_PX,
   APP_KEY_BRIDGE,
   APP_KEY_HOST_CONTEXT,
   APP_KEY_KEYBOARD_PX,
   APP_KEY_NET_CLIENT,
+  APP_KEY_SHARED_TICK,
   APP_KEY_SYSTEM_ACTIONS,
   APP_KEY_TOP_AVOID_PX,
 } from '../entryability/EntryAbility';
@@ -33,8 +35,24 @@ struct Index {
   @StorageProp(APP_KEY_TOP_AVOID_PX) @Watch('syncViewportInsets') topAvoidPx: number = 0;
   @StorageProp(APP_KEY_BOTTOM_AVOID_PX) @Watch('syncViewportInsets') bottomAvoidPx: number = 0;
   @StorageProp(APP_KEY_KEYBOARD_PX) @Watch('syncViewportInsets') keyboardPx: number = 0;
+  @StorageProp(APP_KEY_SHARED_TICK) @Watch('notifySharedFile') sharedTick: number = 0;
   @State webMissingError: boolean = false;
   private pageLoaded: boolean = false;
+
+  /** 系统分享到达：通知 Web 层取件并插入笔记 */
+  private notifySharedFile(): void {
+    if (!this.pageLoaded) {
+      return;
+    }
+    try {
+      this.controller.runJavaScript(
+        "window.dispatchEvent(new CustomEvent('motely:shared-file'));",
+        () => {},
+      );
+    } catch {
+      // 控制器尚未绑定 Web 组件时忽略，Web 层有轮询兜底
+    }
+  }
 
   onBackPress(): boolean | void {
     // 兜底：网页未处理返回时后退；无历史则退到后台
@@ -209,7 +227,7 @@ struct Index {
     }
 
     res.setResponseIsReady(false);
-    this.netClient.fetchAssetBytes(apiPath).then((fetched) => {
+    this.fetchAssetWithRetry(apiPath).then((fetched) => {
       const copy = new Uint8Array(fetched.bytes.byteLength);
       copy.set(fetched.bytes);
       res.setResponseData(copy.buffer);
@@ -232,6 +250,29 @@ struct Index {
       res.setResponseIsReady(true);
     });
     return res;
+  }
+
+  /**
+   * 拉取附件字节：内网穿透隧道抖动时网关会直接断开连接，
+   * 这里退避重试几次，隧道重连后即可正常取到附件。
+   */
+  private async fetchAssetWithRetry(apiPath: string, attempts: number = 3): Promise<AssetFetchResult> {
+    let lastErr: Error = new Error('附件加载失败');
+    for (let i = 0; i < attempts; i++) {
+      try {
+        if (!this.netClient) {
+          throw new Error('NetClient 不可用');
+        }
+        return await this.netClient.fetchAssetBytes(apiPath);
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error(JSON.stringify(err));
+        if (i === attempts - 1) {
+          break;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 800 * (i + 1)));
+      }
+    }
+    throw lastErr;
   }
 
   private handleShowFileSelector(event: OnShowFileSelectorEvent): boolean {

@@ -11,6 +11,7 @@
 - **硬件级凭据保存**：`SecureStore` 基于 `@kit.AssetStoreKit` 持久化保存会话凭证与保险库解锁密语（在不支持 AssetStore 的模拟器环境中自动回退沙箱 `preferences`）。
 - **加密附件安全代理**：通过 `onInterceptRequest` 拦截 `https://motely-asset.local/a/...` 携带会话凭证加载缩略图与原图；支持原生 `DocumentViewPicker` 上传/保存附件与 `.motelybak` 备份文件。
 - **安全剪贴板与系统避让**：支持敏感文本定时自动清空（`copySecretWithTtl`）、状态栏/底部导航条避让区注入、软键盘内容避让及系统侧滑返回逐层拦截。
+- **系统分享直达笔记**：在系统「分享」面板中选择 Motely（或从相册/文件管理器分享到 Motely），App 通过 `onNewWant` 接收分享文件，立刻复制到应用缓存（避免分享临时授权过期），再由 Web 层取件并插入当前笔记；没有打开笔记时自动新建一篇并写入。
 
 ---
 

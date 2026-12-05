@@ -274,7 +274,9 @@ export class NetClient {
         extraData: bodyBuffer,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 15000,
-        readTimeout: 120000,
+        // 隧道僵死时读超时会一直等到 120 秒才失败，这里收紧到 60 秒，
+        // 让 Web 层能更快感知失败并触发退避重试
+        readTimeout: 60000,
       });
       const status = res.responseCode;
       const resHeaders = normalizeResponseHeaders(res.header);
