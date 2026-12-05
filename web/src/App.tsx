@@ -121,6 +121,9 @@ const SAFE_IMAGE_MIMES = new Set([
   'image/avif',
 ]);
 
+// 笔记切换时骨架屏的最短展示时长：避免本地秒开时骨架屏一闪而过，反而显得卡顿
+const NOTE_LOAD_MIN_MS = 170;
+
 function fmtTime(ms: number): string {
   const diff = Date.now() - ms;
   if (diff < 60_000) return '刚刚';
@@ -138,6 +141,24 @@ function extractAttachmentShas(md: string): string[] {
   const re = /attachment:\/\/([a-f0-9]{64})/g;
   for (const m of md.matchAll(re)) out.add(m[1]);
   return [...out];
+}
+
+function EditorSkeleton({ label }: { label: string }) {
+  return (
+    <div className="ed-inner ed-skeleton" aria-busy="true" aria-label="正在加载笔记内容">
+      <div className="ed-skeleton-pill">
+        <Loader2 size={14} className="spin" />
+        <span>{label}</span>
+      </div>
+      <div className="sk-line sk-ed-title" />
+      <div className="sk-line sk-ed-meta" />
+      <div className="sk-line sk-ed-p" style={{ width: '92%' }} />
+      <div className="sk-line sk-ed-p" style={{ width: '78%' }} />
+      <div className="sk-line sk-ed-p" style={{ width: '86%' }} />
+      <div className="sk-line sk-ed-p" style={{ width: '64%' }} />
+      <div className="sk-line sk-ed-block" />
+    </div>
+  );
 }
 
 export function App() {
@@ -206,9 +227,12 @@ export function App() {
   const [showGlobalProgress, setShowGlobalProgress] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
+  const [noteLoading, setNoteLoading] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; note: NoteSummary } | null>(null);
 
   const cmRef = useRef<CodeMirrorHandle>(null);
+  const edScrollRef = useRef<HTMLDivElement>(null);
+  const openSeqRef = useRef(0);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -784,6 +808,8 @@ export function App() {
   const openNote = useCallback(
     async (id: string, lineNo: number | null = null) => {
       const targetId = draftRegistryRef.current.getRealId(id);
+      // 序号令牌：连点切换时，只有最后一次请求可以写入内容，避免旧响应覆盖新笔记
+      const seq = ++openSeqRef.current;
       if (saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -802,7 +828,12 @@ export function App() {
 
       if (isDraftNoteId(targetId)) {
         const entry = draftRegistryRef.current.getEntry(targetId);
-        if (!entry || entry.deleted) return;
+        if (!entry || entry.deleted) {
+          // 草稿已失效：退出加载态，避免骨架屏卡住
+          setNoteLoading(false);
+          setOpeningNoteId(null);
+          return;
+        }
         const draftTitle = entry.pendingDraft?.title ?? entry.note.title;
         const draftBody = entry.pendingDraft?.bodyMd ?? entry.note.body_md;
         activeNoteIdRef.current = entry.note.id;
@@ -824,34 +855,78 @@ export function App() {
         setSaveState(entry.failed ? 'ERROR' : 'CREATING…');
         setSaveStatus(entry.failed ? 'error' : 'saving');
         setSavedPulse(false);
+        setNoteLoading(false);
+        setOpeningNoteId(null);
         return;
       }
 
+      // 立刻进入加载态：旧笔记内容不再挂在屏幕上，避免误读为"打开没反应"
+      setNoteLoading(true);
       setOpeningNoteId(targetId);
+      const startedAt = performance.now();
       try {
         if (saveCoordRef.current.isBusy(targetId)) {
           await saveCoordRef.current.waitForIdle(targetId);
         }
         const n = await api.getNote(targetId);
+        if (seq !== openSeqRef.current) return;
         setOnline(true);
         if (!n.is_locked) {
           void cachePlainNote(n);
         }
         await applyOpenedNote(n, vaultKey, lineNo, false);
       } catch {
+        if (seq !== openSeqRef.current) return;
         setOnline(false);
         const cached = await loadCachedNote(targetId);
+        if (seq !== openSeqRef.current) return;
         if (cached) {
           await applyOpenedNote(cached, null, lineNo, true);
         } else {
+          // 打不开就回到空白编辑区，绝不继续显示上一封笔记的内容
+          setActiveNote(null);
+          setTitle('');
+          setBody('');
+          setDirty(false);
+          setConflictVer(null);
+          setHighlightLine(null);
+          setMode('preview');
+          setSaveState('NOT FOUND');
+          setSaveStatus('idle');
           toast('离线模式：该笔记尚未缓存或已上锁');
         }
       } finally {
-        setOpeningNoteId((cur) => (cur === targetId ? null : cur));
+        if (seq === openSeqRef.current) {
+          // 骨架屏至少展示一小段时间，避免秒开时闪烁
+          const remain = NOTE_LOAD_MIN_MS - (performance.now() - startedAt);
+          if (remain > 0) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, remain));
+          }
+          if (seq === openSeqRef.current) {
+            setNoteLoading(false);
+            setOpeningNoteId((cur) => (cur === targetId ? null : cur));
+          }
+        }
       }
     },
     [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, title, toast, vaultKey],
   );
+
+  // 正在打开的笔记摘要（用于顶部面包屑与加载文案，避免显示上一封笔记的标题）
+  const openingSummary = useMemo<NoteSummary | null>(() => {
+    if (!openingNoteId) return null;
+    return (
+      notes.find((n) => n.id === openingNoteId) ??
+      trashList.find((n) => n.id === openingNoteId) ??
+      null
+    );
+  }, [openingNoteId, notes, trashList]);
+
+  // 切换笔记后回到顶部，否则会停在上一个笔记的滚动位置
+  useEffect(() => {
+    const el = edScrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [activeNote?.id]);
 
   // 解锁保险库后，如果当前停留在一篇已上锁笔记上且正处于锁定预览态，则自动解密打开
   useEffect(() => {
@@ -1579,6 +1654,71 @@ export function App() {
     };
   }, [cmdkOpen, quickCaptureOpen, mobileNavOpen, mobilePane, filter.type]);
 
+  useEffect(() => {
+    let baseWidth = window.innerWidth;
+    let baseHeight = window.innerHeight;
+    let nativeKbHeight = 0;
+    let settleTimer: number | null = null;
+    let rafId: number | null = null;
+
+    const applyMetrics = () => {
+      if (Math.abs(window.innerWidth - baseWidth) > 40) {
+        baseWidth = window.innerWidth;
+        if (nativeKbHeight === 0) {
+          baseHeight = window.innerHeight;
+        }
+      }
+      const vv = window.visualViewport;
+      const vvShrunk = vv ? Math.max(0, baseHeight - vv.height) : 0;
+      if (nativeKbHeight === 0 && vvShrunk < 80 && window.innerHeight > baseHeight) {
+        baseHeight = window.innerHeight;
+      }
+      const shrunkBySystem = Math.max(0, baseHeight - window.innerHeight);
+      const effectiveKb = Math.max(nativeKbHeight, vvShrunk > 120 ? vvShrunk : 0);
+      const overlap = effectiveKb > 0 ? Math.max(0, Math.round(effectiveKb - shrunkBySystem)) : 0;
+
+      const root = document.documentElement;
+      root.style.setProperty('--kb-overlap', `${overlap}px`);
+      root.dataset.keyboardOpen = effectiveKb > 0 ? '1' : '0';
+      window.dispatchEvent(new CustomEvent('motely:viewport-resized'));
+    };
+
+    const scheduleSync = () => {
+      applyMetrics();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        applyMetrics();
+      });
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        applyMetrics();
+      }, 140);
+    };
+
+    const onNativeKeyboard = (e: Event) => {
+      const detail = (e as CustomEvent<{ height?: number }>).detail;
+      nativeKbHeight = Math.max(0, Number(detail?.height || 0));
+      scheduleSync();
+    };
+
+    const vv = window.visualViewport;
+    window.addEventListener('motely:keyboard-change', onNativeKeyboard);
+    window.addEventListener('resize', scheduleSync);
+    vv?.addEventListener('resize', scheduleSync);
+
+    return () => {
+      window.removeEventListener('motely:keyboard-change', onNativeKeyboard);
+      window.removeEventListener('resize', scheduleSync);
+      vv?.removeEventListener('resize', scheduleSync);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      document.documentElement.style.setProperty('--kb-overlap', '0px');
+      delete document.documentElement.dataset.keyboardOpen;
+    };
+  }, []);
+
   const attachmentMap = useMemo(() => {
     const map: Record<string, AttachmentMeta> = { ...localAtts };
     if (activeNote) {
@@ -2276,6 +2416,7 @@ export function App() {
                       }}
                     >
                       <h4>
+                        {openingNoteId === n.id && <Loader2 size={12} className="spin nl-item-spinner" />}
                         {n.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
                         {n.pinned && <Pin size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
                         <span>{n.title || '无标题'}</span>
@@ -2328,7 +2469,9 @@ export function App() {
                       ))}
                     </select>
                     <span>/</span>
-                    <b>{title || '无标题'}</b>
+                    <b className={noteLoading ? 'is-opening' : undefined}>
+                      {noteLoading ? openingSummary?.title || '正在打开…' : title || '无标题'}
+                    </b>
                     <button
                       type="button"
                       className={`note-save-indicator is-${!online ? 'offline' : saveStatus}${savedPulse ? ' is-pulse' : ''}`}
@@ -2510,6 +2653,7 @@ export function App() {
               )}
 
               <div
+                ref={edScrollRef}
                 className={`ed-scroll${dragOver ? ' drag' : ''}`}
                 onDragOver={(e) => {
                   if (activeNote && !isLockedNoteBlocked && [...e.dataTransfer.items].some((i) => i.kind === 'file')) {
@@ -2537,8 +2681,18 @@ export function App() {
                   });
                 }}
               >
-                {activeNote ? (
-                  <div className="ed-inner">
+                {noteLoading ? (
+                  <EditorSkeleton
+                    label={
+                      openingSummary?.is_locked && vaultKey
+                        ? '正在解密私密笔记…'
+                        : openingSummary
+                          ? `正在打开「${openingSummary.title || '无标题'}」…`
+                          : '正在加载笔记内容…'
+                    }
+                  />
+                ) : activeNote ? (
+                  <div className="ed-inner ed-enter" key={activeNote.id}>
                     {activeNote.is_locked && !isLockedNoteBlocked && (
                       <div className="locked-note-banner">
                         <Lock size={14} style={{ color: 'var(--red)' }} />
@@ -2671,19 +2825,7 @@ export function App() {
                     )}
                   </div>
                 ) : workspaceLoading || openingNoteId !== null ? (
-                  <div className="ed-inner ed-skeleton" aria-busy="true" aria-label="正在加载笔记内容">
-                    <div className="ed-skeleton-pill">
-                      <Loader2 size={14} className="spin" />
-                      <span>正在加载笔记内容…</span>
-                    </div>
-                    <div className="sk-line sk-ed-title" />
-                    <div className="sk-line sk-ed-meta" />
-                    <div className="sk-line sk-ed-p" style={{ width: '92%' }} />
-                    <div className="sk-line sk-ed-p" style={{ width: '78%' }} />
-                    <div className="sk-line sk-ed-p" style={{ width: '86%' }} />
-                    <div className="sk-line sk-ed-p" style={{ width: '64%' }} />
-                    <div className="sk-line sk-ed-block" />
-                  </div>
+                  <EditorSkeleton label="正在加载笔记内容…" />
                 ) : (
                   <div className="nl-empty" style={{ marginTop: 120 }}>
                     选择一篇笔记，或点击左上角 + 新建
@@ -2694,7 +2836,7 @@ export function App() {
               <div className="ed-status">
                 <span>
                   <i className="dot" style={{ background: online ? 'var(--green)' : 'var(--red)' }} />
-                  {saveState}
+                  {noteLoading ? 'OPENING…' : saveState}
                 </span>
                 <span>SQLCIPHER · AES-GCM</span>
                 <button

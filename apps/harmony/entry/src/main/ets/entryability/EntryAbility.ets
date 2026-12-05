@@ -1,5 +1,5 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SecureStore } from '../bridge/SecureStore';
 import { NetClient } from '../bridge/NetClient';
@@ -14,6 +14,7 @@ export const APP_KEY_NET_CLIENT = 'motely_net_client';
 export const APP_KEY_SYSTEM_ACTIONS = 'motely_system_actions';
 export const APP_KEY_TOP_AVOID_PX = 'motely_top_avoid_px';
 export const APP_KEY_BOTTOM_AVOID_PX = 'motely_bottom_avoid_px';
+export const APP_KEY_KEYBOARD_PX = 'motely_keyboard_px';
 export const APP_KEY_HOST_CONTEXT = 'motely_host_context';
 
 export default class EntryAbility extends UIAbility {
@@ -42,6 +43,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(APP_KEY_BRIDGE, bridge);
     AppStorage.setOrCreate(APP_KEY_TOP_AVOID_PX, 0);
     AppStorage.setOrCreate(APP_KEY_BOTTOM_AVOID_PX, 0);
+    AppStorage.setOrCreate(APP_KEY_KEYBOARD_PX, 0);
 
     client.init().catch((err: Error) => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'NetClient 初始化失败: %{public}s', err.message);
@@ -70,18 +72,26 @@ export default class EntryAbility extends UIAbility {
       }
       win.setWindowLayoutFullScreen(true).catch(() => {});
       win.setWindowSystemBarProperties({
-        statusBarColor: '#F8F6F2',
+        statusBarColor: '#00000000',
         statusBarContentColor: '#141417',
-        navigationBarColor: '#F8F6F2',
+        navigationBarColor: '#00000000',
         navigationBarContentColor: '#141417',
       }).catch(() => {});
+
+      try {
+        win.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+      } catch (kbModeErr) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '设置键盘避让模式失败: %{public}s', JSON.stringify(kbModeErr));
+      }
 
       const updateAvoid = () => {
         try {
           const sysArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
           const navArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+          const kbArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD);
           AppStorage.setOrCreate(APP_KEY_TOP_AVOID_PX, sysArea.topRect.height);
           AppStorage.setOrCreate(APP_KEY_BOTTOM_AVOID_PX, navArea.bottomRect.height);
+          AppStorage.setOrCreate(APP_KEY_KEYBOARD_PX, kbArea.bottomRect.height);
         } catch (areaErr) {
           hilog.warn(LOG_DOMAIN, LOG_TAG, '获取避让区失败: %{public}s', JSON.stringify(areaErr));
         }
@@ -91,6 +101,13 @@ export default class EntryAbility extends UIAbility {
       try {
         win.on('avoidAreaChange', () => {
           updateAvoid();
+        });
+      } catch {
+        // ignore
+      }
+      try {
+        win.on('keyboardHeightChange', (kbPx: number) => {
+          AppStorage.setOrCreate(APP_KEY_KEYBOARD_PX, kbPx);
         });
       } catch {
         // ignore

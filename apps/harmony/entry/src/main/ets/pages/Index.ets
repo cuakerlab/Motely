@@ -9,6 +9,7 @@ import {
   APP_KEY_BOTTOM_AVOID_PX,
   APP_KEY_BRIDGE,
   APP_KEY_HOST_CONTEXT,
+  APP_KEY_KEYBOARD_PX,
   APP_KEY_NET_CLIENT,
   APP_KEY_SYSTEM_ACTIONS,
   APP_KEY_TOP_AVOID_PX,
@@ -29,9 +30,11 @@ struct Index {
   private netClient: NetClient | undefined = AppStorage.get<NetClient>(APP_KEY_NET_CLIENT);
   private systemActions: SystemActions | undefined = AppStorage.get<SystemActions>(APP_KEY_SYSTEM_ACTIONS);
 
-  @StorageProp(APP_KEY_TOP_AVOID_PX) topAvoidPx: number = 0;
-  @StorageProp(APP_KEY_BOTTOM_AVOID_PX) bottomAvoidPx: number = 0;
+  @StorageProp(APP_KEY_TOP_AVOID_PX) @Watch('syncViewportInsets') topAvoidPx: number = 0;
+  @StorageProp(APP_KEY_BOTTOM_AVOID_PX) @Watch('syncViewportInsets') bottomAvoidPx: number = 0;
+  @StorageProp(APP_KEY_KEYBOARD_PX) @Watch('syncViewportInsets') keyboardPx: number = 0;
   @State webMissingError: boolean = false;
+  private pageLoaded: boolean = false;
 
   onBackPress(): boolean | void {
     // 兜底：网页未处理返回时后退；无历史则退到后台
@@ -65,25 +68,32 @@ struct Index {
     return true;
   }
 
-  private getSafeTopVp(): number {
-    if (this.topAvoidPx <= 0) {
+  private pxToVp(px: number): number {
+    if (px <= 0) {
       return 0;
     }
     try {
-      return this.getUIContext().px2vp(this.topAvoidPx);
+      return Math.round(this.getUIContext().px2vp(px) * 100) / 100;
     } catch {
       return 0;
     }
   }
 
-  private getSafeBottomVp(): number {
-    if (this.bottomAvoidPx <= 0) {
-      return 0;
+  private syncViewportInsets(): void {
+    if (!this.pageLoaded) {
+      return;
     }
+    const topVp = this.pxToVp(this.topAvoidPx);
+    const bottomVp = this.pxToVp(this.bottomAvoidPx);
+    const kbVp = this.pxToVp(this.keyboardPx);
+    const script =
+      `(function(){var r=document.documentElement;if(r){r.style.setProperty('--safe-top','${topVp}px');` +
+      `r.style.setProperty('--safe-bottom','${bottomVp}px');}` +
+      `window.dispatchEvent(new CustomEvent('motely:keyboard-change',{detail:{height:${kbVp}}}));})();`;
     try {
-      return this.getUIContext().px2vp(this.bottomAvoidPx);
+      this.controller.runJavaScript(script, () => {});
     } catch {
-      return 0;
+      // 控制器尚未绑定 Web 组件时忽略
     }
   }
 
@@ -282,6 +292,10 @@ struct Index {
             }
             return this.handleInterceptRequest(event.request);
           })
+          .onPageEnd(() => {
+            this.pageLoaded = true;
+            this.syncViewportInsets();
+          })
           .onShowFileSelector((event) => {
             if (!event) {
               return false;
@@ -292,11 +306,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F8F6F2')
-    .padding({
-      top: this.getSafeTopVp(),
-      bottom: this.getSafeBottomVp(),
-    })
+    .backgroundColor('#F3EDE2')
   }
 }
 

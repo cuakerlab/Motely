@@ -86,6 +86,35 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       });
     };
 
+    const ensureCaretVisible = (view: EditorView) => {
+      if (!view.hasFocus) return;
+      const scrollEl = view.dom.closest('.ed-scroll') as HTMLElement | null;
+      if (!scrollEl) return;
+      const coords = view.coordsAtPos(view.state.selection.main.head);
+      if (!coords) return;
+
+      const rect = scrollEl.getBoundingClientRect();
+      if (rect.height <= 0) return;
+
+      const topMargin = 20;
+      const bottomMargin = Math.min(110, Math.max(44, rect.height * 0.24));
+
+      if (coords.bottom > rect.bottom - bottomMargin) {
+        scrollEl.scrollTop += coords.bottom - (rect.bottom - bottomMargin);
+      } else if (coords.top < rect.top + topMargin) {
+        scrollEl.scrollTop -= (rect.top + topMargin) - coords.top;
+      }
+    };
+
+    const timers: number[] = [];
+    const scheduleCaretReveal = (view: EditorView, delays: number[]) => {
+      window.requestAnimationFrame(() => ensureCaretVisible(view));
+      for (const ms of delays) {
+        const id = window.setTimeout(() => ensureCaretVisible(view), ms);
+        timers.push(id);
+      }
+    };
+
     const state = EditorState.create({
       doc: value,
       extensions: [
@@ -99,8 +128,23 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
           if (u.docChanged) {
             onChangeRef.current(u.state.doc.toString());
           }
+          if ((u.selectionSet || u.docChanged) && u.view.hasFocus) {
+            window.requestAnimationFrame(() => ensureCaretVisible(u.view));
+          }
         }),
         EditorView.domEventHandlers({
+          focus(_e, view) {
+            scheduleCaretReveal(view, [80, 260]);
+            return false;
+          },
+          click(_e, view) {
+            scheduleCaretReveal(view, [80, 260]);
+            return false;
+          },
+          touchend(_e, view) {
+            scheduleCaretReveal(view, [100, 280]);
+            return false;
+          },
           keydown(e, view) {
             if (
               e.key === 'ArrowUp' &&
@@ -148,7 +192,24 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
+
+    const onViewportChange = () => {
+      scheduleCaretReveal(view, [80, 220]);
+    };
+    const vv = window.visualViewport;
+    window.addEventListener('motely:keyboard-change', onViewportChange);
+    window.addEventListener('motely:viewport-resized', onViewportChange);
+    window.addEventListener('resize', onViewportChange);
+    vv?.addEventListener('resize', onViewportChange);
+
     return () => {
+      window.removeEventListener('motely:keyboard-change', onViewportChange);
+      window.removeEventListener('motely:viewport-resized', onViewportChange);
+      window.removeEventListener('resize', onViewportChange);
+      vv?.removeEventListener('resize', onViewportChange);
+      for (const id of timers) {
+        window.clearTimeout(id);
+      }
       view.destroy();
       viewRef.current = null;
     };

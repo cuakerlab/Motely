@@ -24,6 +24,10 @@
   --display: "Anton", "Arial Narrow", sans-serif;
   --sans: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --kb-overlap: 0px;
 }
 
 [data-theme="dark"] {
@@ -76,8 +80,9 @@ a { color: inherit; text-decoration: none; }
 .app-shell {
   display: grid;
   grid-template-columns: 248px 1fr;
-  height: 100vh;
-  height: 100dvh;
+  grid-template-rows: minmax(0, 1fr);
+  height: calc(100vh - var(--kb-overlap, 0px));
+  height: calc(100dvh - var(--kb-overlap, 0px));
   overflow: hidden;
   transition: grid-template-columns .22s ease;
 }
@@ -151,22 +156,37 @@ a { color: inherit; text-decoration: none; }
 .sb-bottom { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 
 /* Notes layout */
-.workspace { min-width: 0; height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; }
-.workspace > :not(.offline-banner):not(.mobile-topbar) { flex: 1; min-height: 0; }
-.notes-layout { display: grid; grid-template-columns: 320px 1fr; height: 100%; transition: grid-template-columns .22s ease; }
+.workspace {
+  min-width: 0;
+  height: calc(100vh - var(--kb-overlap, 0px));
+  height: calc(100dvh - var(--kb-overlap, 0px));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.workspace > :not(.offline-banner):not(.mobile-topbar) { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.notes-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  transition: grid-template-columns .22s ease;
+}
 .notes-layout.zen { grid-template-columns: 0 1fr; }
 
 .notelist {
   border-right: 1px solid var(--line); display: flex; flex-direction: column;
-  min-width: 0; overflow: hidden; background: var(--bg);
+  min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--bg);
 }
 .nl-head {
   display: flex; align-items: center; gap: 8px; padding: 14px 14px 14px 18px;
-  border-bottom: 1px solid var(--line); min-height: 66px;
+  border-bottom: 1px solid var(--line); min-height: 66px; flex: none;
 }
 .nl-title { font-size: 16px; font-weight: 800; }
 .nl-sub { font-family: var(--mono); font-size: 10.5px; color: var(--faint); letter-spacing: .08em; margin-top: 2px; }
-.nl-items { overflow-y: auto; flex: 1; }
+.nl-items { overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1 1 0; min-height: 0; }
 .nl-item {
   padding: 13px 16px 13px 18px; border-bottom: 1px solid var(--line);
   cursor: pointer; position: relative;
@@ -216,7 +236,7 @@ a { color: inherit; text-decoration: none; }
 
 /* Editor */
 .editor {
-  display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--surface);
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--surface);
   container-type: inline-size; container-name: editor;
 }
 .ed-bar {
@@ -311,7 +331,7 @@ a { color: inherit; text-decoration: none; }
 .seg button { padding: 0 12px; font-size: 12.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0; word-break: keep-all; }
 .seg button.on { background: var(--text); color: var(--surface); }
 
-.ed-scroll { flex: 1; overflow-y: auto; position: relative; }
+.ed-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; }
 .ed-scroll.drag::after {
   content: "松开以上传图片或文件 · 落盘 AES-256-GCM 加密";
   position: absolute; inset: 12px; border: 2px dashed var(--red); background: #f43d3f0d;
@@ -683,7 +703,7 @@ a { color: inherit; text-decoration: none; }
 .vl-sub { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; color: #918f9e; margin-top: 8px; }
 .vl-meta { font-size: 10px; letter-spacing: .12em; color: #5d5b66; margin-top: 24px; }
 
-.vault-shell { display: grid; grid-template-columns: 320px 1fr; height: 100%; min-height: 0; }
+.vault-shell { display: grid; grid-template-columns: 320px 1fr; grid-template-rows: minmax(0, 1fr); height: 100%; min-height: 0; overflow: hidden; }
 .vault-list-pane {
   border-right: 1px solid var(--line);
   background: var(--bg);
@@ -986,8 +1006,8 @@ a { color: inherit; text-decoration: none; }
     align-items: center;
     gap: 6px;
     flex: none;
-    height: calc(48px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 8px 0;
+    height: calc(48px + var(--safe-top));
+    padding: var(--safe-top) 8px 0;
     background: var(--side);
     border-bottom: 1px solid var(--line);
   }
@@ -1032,7 +1052,7 @@ a { color: inherit; text-decoration: none; }
     z-index: 95;
     transform: translateX(-100%);
     transition: transform .22s cubic-bezier(.22, 1, .36, 1);
-    padding: calc(14px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));
+    padding: calc(14px + var(--safe-top)) 12px calc(16px + var(--safe-bottom));
     box-shadow: 16px 0 40px rgba(15, 14, 21, 0.32);
   }
   .app-shell.mobile-nav-open .sidebar {
@@ -1059,7 +1079,9 @@ a { color: inherit; text-decoration: none; }
   .notes-layout.zen,
   .vault-shell {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr);
     min-height: 0;
+    overflow: hidden;
   }
   .notelist,
   .vault-list-pane {
@@ -1097,6 +1119,9 @@ a { color: inherit; text-decoration: none; }
   /* 笔记列表 & 编辑器工具栏拆两行 */
   .nl-head {
     display: none;
+  }
+  .nl-items {
+    padding-bottom: calc(20px + var(--safe-bottom));
   }
   .nl-item {
     padding: 12px 14px;
@@ -1137,7 +1162,7 @@ a { color: inherit; text-decoration: none; }
     padding-top: 6px;
     border-top: 1px solid var(--line);
   }
-  .ed-inner { padding: 18px 16px calc(88px + env(safe-area-inset-bottom)); }
+  .ed-inner { padding: 18px 16px calc(42vh + var(--safe-bottom)); }
   .ed-title { font-size: 24px; }
   .ed-meta { margin: 10px 0 18px; gap: 10px; padding-bottom: 12px; }
   .ed-status {
@@ -1145,7 +1170,11 @@ a { color: inherit; text-decoration: none; }
     min-height: 30px;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+    background: var(--surface);
+    padding: 6px 12px calc(6px + var(--safe-bottom));
+  }
+  html[data-keyboard-open="1"] .ed-status {
+    display: none;
   }
   .md { font-size: 15px; }
   .md pre { padding: 12px; font-size: 12.5px; }
@@ -1157,7 +1186,7 @@ a { color: inherit; text-decoration: none; }
   .crumb select { font-size: 14px; max-width: 120px; }
 
   /* 设置页 */
-  .st-inner { padding: 20px 14px calc(72px + env(safe-area-inset-bottom)); }
+  .st-inner { padding: 20px 14px calc(72px + var(--safe-bottom)); }
   .st-title { font-size: 34px; }
   .st-lead { margin: 8px 0 22px; }
   .st-sec { margin-bottom: 28px; }
@@ -1169,7 +1198,7 @@ a { color: inherit; text-decoration: none; }
   .doc-grid { grid-template-columns: repeat(2, 1fr); }
 
   /* 密码保险库详情 */
-  .vd-inner { padding: 16px 14px calc(72px + env(safe-area-inset-bottom)); }
+  .vd-inner { padding: 16px 14px calc(72px + var(--safe-bottom)); }
   .vd-head { flex-wrap: wrap; }
   .vd-head h2 { font-size: 21px; }
   .vd-field { flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 12px; }
@@ -1185,19 +1214,19 @@ a { color: inherit; text-decoration: none; }
   .vl-title { font-size: 36px; }
 
   /* 回收站、横幅、登录与弹窗 */
-  .trash-pane { padding: 20px 14px calc(72px + env(safe-area-inset-bottom)); }
+  .trash-pane { padding: 20px 14px calc(72px + var(--safe-bottom)); }
   .trash-row { flex-wrap: wrap; }
   .offline-banner,
   .conflict-bar { flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
 
   .auth-shell {
-    padding: calc(74px + env(safe-area-inset-top)) 14px calc(82px + env(safe-area-inset-bottom));
+    padding: calc(74px + var(--safe-top)) 14px calc(82px + var(--safe-bottom));
   }
   .auth-foot {
-    bottom: calc(12px + env(safe-area-inset-bottom));
+    bottom: calc(12px + var(--safe-bottom));
   }
   .auth-top {
-    padding: calc(12px + env(safe-area-inset-top)) 14px 12px;
+    padding: calc(12px + var(--safe-top)) 14px 12px;
     gap: 8px;
     flex-wrap: wrap;
   }
@@ -1222,7 +1251,7 @@ a { color: inherit; text-decoration: none; }
   .codes-grid { grid-template-columns: 1fr; }
   .pair-code-big { font-size: 26px; letter-spacing: .14em; }
 
-  .cmdk { padding-top: max(12px, env(safe-area-inset-top)); }
+  .cmdk { padding-top: max(12px, var(--safe-top)); }
   .ck-panel { width: calc(100vw - 16px); }
   .ck-input { padding: 0 12px; height: 50px; }
   .ck-filters { padding: 8px 12px; }
@@ -1231,7 +1260,7 @@ a { color: inherit; text-decoration: none; }
 
   .modal-bg { padding: 12px; }
   .modal { padding: 18px 16px; max-height: 90dvh; }
-  .toast-root { width: calc(100vw - 24px); bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .toast-root { width: calc(100vw - 24px); bottom: calc(16px + var(--safe-bottom)); }
   .toast { justify-content: center; text-align: center; }
 }
 
@@ -1714,6 +1743,31 @@ html[data-theme="dark"] .sk-line {
 .sk-ed-p { height: 15px; }
 .sk-ed-block { height: 120px; width: 100%; margin-top: 8px; opacity: 0.72; }
 
+/* 笔记切换动效：骨架屏渐入 → 内容渐入上浮，避免切换时闪一下旧内容 */
+@keyframes motely-skeleton-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes motely-ed-enter {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: none; }
+}
+.ed-skeleton { animation: motely-skeleton-in .16s ease-out both; }
+.ed-enter { animation: motely-ed-enter .26s cubic-bezier(.22, .75, .28, 1) both; }
+
+/* 顶栏标题随笔记切换同步刷新 */
+.crumb b.is-opening {
+  color: var(--muted);
+  animation: motely-skeleton-in .2s ease-out both;
+}
+
+/* 列表项加载指示：正在打开的那条笔记 */
+.nl-item-spinner {
+  color: var(--red);
+  flex: none;
+  animation: motely-spin .7s linear infinite;
+}
+
 /* 关闭主窗口选择确认弹窗 */
 .close-remember {
   display: flex;
@@ -1751,6 +1805,10 @@ html[data-theme="dark"] .sk-line {
   .toast,
   .ctx-menu,
   .sk-line,
+  .ed-skeleton,
+  .ed-enter,
+  .crumb b.is-opening,
+  .nl-item-spinner,
   .note-save-indicator.is-saving::before,
   .note-save-indicator.is-saving svg,
   .note-save-indicator.is-dirty .dirty-dot,
