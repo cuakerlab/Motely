@@ -7,23 +7,6 @@ Motely frpc 一键修复脚本
   3) 用 frpc verify 校验，失败自动回滚
   4) 重启 frpc（launchd / brew services / 手工启动三种方式自动识别）
   5) 清理上次误创建的垃圾文件，并做端到端连通性自检
-
-用途：修复「上传大附件返回 502 / 隧道频繁掉线」。根因是 FRP 默认开启 TCP mux，
-大文件上传占满链路导致 frpc 心跳超时断线。frps 与 frpc 必须成对设置
-transport.tcpMux = false，两端不一致时 frpc 会直接连不上。
-
-用法：
-  # 关闭 tcpMux（根治 502，需与 VPS 端 frps 保持一致）
-  python3 deploy/fix-frpc-mux.py
-
-  # 回滚：切回 tcpMux = true
-  python3 deploy/fix-frpc-mux.py --mux true
-
-  # 手动指定配置文件路径（自动定位失败时）
-  python3 deploy/fix-frpc-mux.py '/path/to/frpc.toml'
-
-在 VPS 上修改完 frps.toml 后需要重启：
-  systemctl restart motely-frps
 """
 
 import glob
@@ -376,7 +359,8 @@ def find_binary(config_path):
 
 DOTTED_RE = re.compile(r"^\s*transport\.(tcp_?mux|heartbeat_?interval|heartbeat_?timeout)\s*=", re.I)
 BARE_RE = re.compile(r"^\s*(tcp_?mux|heartbeat_?interval|heartbeat_?timeout)\s*=", re.I)
-TABLE_RE = re.compile(r"^\s*\[\s*([A-Za-z0-9_.\-]+)\s*\]\s*$")
+# 既要匹配 [transport] 普通表，也要匹配 [[proxies]] 数组表 —— 两者都是「表的起点」
+TABLE_RE = re.compile(r"^\s*\[\[?\s*([A-Za-z0-9_.\-]+)\s*\]\]?\s*$")
 
 
 def patch_config(path, mux="false"):
@@ -413,7 +397,8 @@ def patch_config(path, mux="false"):
             continue
         if DOTTED_RE.match(l):
             continue
-        if BARE_RE.match(l) and cur in ("transport", "common"):
+        if BARE_RE.match(l) and cur in ("transport", "common", "proxies"):
+            # transport 表 / INI common 段 / 误落到 proxy 块里的无效键，都要清掉
             continue
         cleaned.append(l)
     lines = cleaned
@@ -444,17 +429,26 @@ def patch_config(path, mux="false"):
         new_lines = ["transport.tcpMux = %s" % mux,
                      "transport.heartbeatInterval = 30",
                      "transport.heartbeatTimeout = 240"]
+        # 第一张表（含 [[proxies]] 数组表）的位置：根级键必须写在它之前
         first_tbl = len(lines)
         for i, l in enumerate(lines):
             if TABLE_RE.match(l):
                 first_tbl = i
                 break
+        # 在第一张表之前，找最后一行根级 transport.*，插在它后面；找不到就插在表前面
         anchor = first_tbl
         for i in range(first_tbl - 1, -1, -1):
             if re.match(r"^\s*transport\.", lines[i]):
                 anchor = i + 1
                 break
         lines[anchor:anchor] = new_lines
+        # 自检：新增的键必须位于所有表头之前（即属于根表），不能落进任何表内部
+        for nl in new_lines:
+            idx = lines.index(nl)
+            for j in range(idx - 1, -1, -1):
+                if TABLE_RE.match(lines[j]):
+                    raise ValueError("插入位置错误：%s 落在了表 %s 内部"
+                                     % (nl, lines[j].strip()))
     else:  # toml-new
         new_lines = ["", "[transport]", "tcpMux = %s" % mux,
                      "heartbeatInterval = 30", "heartbeatTimeout = 240"]
