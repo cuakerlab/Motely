@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Motely 微记客户端主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Motely 主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Motely 微记"
+    }
+  ]
+}

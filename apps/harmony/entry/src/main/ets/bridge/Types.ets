@@ -1,0 +1,48 @@
+export interface PlatformInfoPayload {
+  runtime: 'harmony';
+  os: string;
+  arch: string;
+  version: string;
+  is_mobile: boolean;
+  shortcut: string;
+  shortcut_registered: boolean;
+  asset_origin: string;
+  server_url: string | null;
+  has_session: boolean;
+}
+
+export interface ServerProbePayload {
+  ok: boolean;
+  version: string;
+  normalized_url: string;
+}
+
+export interface NativeHttpReqPayload {
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body_text?: string;
+  response_type?: 'text' | 'base64';
+}
+
+export interface NativeHttpResPayload {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+  is_base64: boolean;
+}
+
+export interface NativeUploadReqPayload {
+  path: string;
+  fields: Record<string, string>;
+  file_field: string;
+  file_name: string;
+  mime_type: string;
+  bytes_b64: string;
+}
+
+export interface AssetFetchResult {
+  status: number;
+  mimeType: string;
+  bytes: Uint8Array;
+}

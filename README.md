@@ -46,7 +46,9 @@ Motely 是一个专为**解决个人笔记与敏感信息安全问题**而设计
 ### 3. 多端协同、移动浏览与离线增量同步
 
 - **Web 端（桌面 + 手机浏览器自适应 + PWA）**：桌面端为三栏工作区；移动端（`<= 900px`）自动切换为侧边滑出抽屉、笔记/保险库主从全屏切换、双行编辑器工具栏、横向可滚表格与刘海屏安全区适配，并自带 PWA 离线外壳。
-- **跨端轻客户端（`apps/client`）**：基于 Tauri 2（macOS / Windows / Android / iOS 工程骨架），支持系统钥匙串保存/快速解锁主密语、`⌥Space` 全局速记、断网只读缓存与离线待发队列。
+- **跨端轻客户端（`apps/client` / `apps/harmony`）**：
+  - Tauri 2 桌面与移动端（`apps/client`）：支持系统钥匙串保存/快速解锁主密语、`⌥Space` 全局速记、断网只读缓存与离线待发队列。
+  - HarmonyOS NEXT 原生壳（`apps/harmony`）：基于 ArkTS + ArkWeb，对接 `AssetStoreKit` 安全凭据存储、加密附件拦截代理、原生文件选择器与定时清空剪贴板，见 [apps/harmony/README.md](apps/harmony/README.md)。
 - **增量双向同步**：基于单调递增 `sync_seq` 游标的 `GET /api/sync/pull` 与 `POST /api/sync/push` 接口，支持断网重连批量提交与按条目的乐观锁冲突提示。
 
 ### 4. 可视化与自动化加密备份
@@ -263,7 +265,8 @@ Motely/
 │   ├── motely-server/         # Axum HTTP 服务、认证中间件与静态前端托管
 │   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / backup / restore / auth reset）
 ├── apps/
-│   └── client/                # Tauri 2 跨端客户端（macOS/Windows/Android/iOS 工程；钥匙串与全局速记）
+│   ├── client/                # Tauri 2 跨端客户端（macOS/Windows/Android/iOS 工程；钥匙串与全局速记）
+│   └── harmony/               # HarmonyOS NEXT 原生客户端（ArkTS + ArkWeb + AssetStoreKit）
 ├── web/                       # React 19 + Vite + CodeMirror 6 前端（含桌面/移动端自适应、PWA 与离线同步）
 ├── deploy/                    # 一键安装、frp 内网穿透指南与脚本、Docker Compose、Caddy/Nginx/systemd 模板
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）

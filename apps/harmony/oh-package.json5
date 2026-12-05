@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.0",
+  "description": "Motely (微记) HarmonyOS client",
+  "dependencies": {
+  },
+  "devDependencies": {
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.1",
+  "description": "Motely HarmonyOS entry HAP module",
+  "main": "",
+  "author": "aiepoch",
+  "license": "",
+  "dependencies": {}
+}

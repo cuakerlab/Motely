@@ -1251,6 +1251,12 @@ a { color: inherit; text-decoration: none; }
   }
 }
 
+/* 鸿蒙原生容器（安全区由宿主 Window 避让处理，触控体验优化） */
+[data-platform="harmonyos"] .app-shell,
+[data-platform="harmonyos"] .workspace {
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* 光晕呼吸连接等待页 */
 .connect-shell {
   background: radial-gradient(circle at 50% 42%, #191926 0%, #0F0E15 70%);

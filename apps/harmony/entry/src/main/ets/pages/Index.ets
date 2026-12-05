@@ -1,0 +1,291 @@
+import { webview } from '@kit.ArkWeb';
+import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { url as ohosUrl } from '@kit.ArkTS';
+import { HARMONY_BRIDGE_METHODS, MotelyBridge } from '../bridge/MotelyBridge';
+import { NetClient } from '../bridge/NetClient';
+import { SystemActions } from '../bridge/SystemActions';
+import {
+  APP_KEY_BOTTOM_AVOID_PX,
+  APP_KEY_BRIDGE,
+  APP_KEY_HOST_CONTEXT,
+  APP_KEY_NET_CLIENT,
+  APP_KEY_SYSTEM_ACTIONS,
+  APP_KEY_TOP_AVOID_PX,
+} from '../entryability/EntryAbility';
+
+const LOG_DOMAIN = 0x0001;
+const LOG_TAG = 'MotelyIndexPage';
+const VIRTUAL_APP_ORIGIN = 'https://motely-app.local';
+const VIRTUAL_ASSET_ORIGIN = 'https://motely-asset.local';
+
+@Entry
+@Component
+struct Index {
+  private controller: webview.WebviewController = new webview.WebviewController();
+  private hostContext: common.UIAbilityContext | undefined =
+    AppStorage.get<common.UIAbilityContext>(APP_KEY_HOST_CONTEXT);
+  private bridge: MotelyBridge | undefined = AppStorage.get<MotelyBridge>(APP_KEY_BRIDGE);
+  private netClient: NetClient | undefined = AppStorage.get<NetClient>(APP_KEY_NET_CLIENT);
+  private systemActions: SystemActions | undefined = AppStorage.get<SystemActions>(APP_KEY_SYSTEM_ACTIONS);
+
+  @StorageProp(APP_KEY_TOP_AVOID_PX) topAvoidPx: number = 0;
+  @StorageProp(APP_KEY_BOTTOM_AVOID_PX) bottomAvoidPx: number = 0;
+  @State webMissingError: boolean = false;
+
+  onBackPress(): boolean | void {
+    this.controller.runJavaScript(
+      '(function(){return (typeof window.__MOTELY_HANDLE_BACK__ === "function" && window.__MOTELY_HANDLE_BACK__()) ? "1" : "0";})()',
+      (err, result) => {
+        if (!err && result === '"1"') {
+          return;
+        }
+        if (this.controller.accessBackward()) {
+          this.controller.backward();
+          return;
+        }
+        this.hostContext?.moveAbilityToBackground().catch(() => {
+          this.hostContext?.terminateSelf().catch(() => {});
+        });
+      },
+    );
+    return true;
+  }
+
+  private getSafeTopVp(): number {
+    if (this.topAvoidPx <= 0) {
+      return 0;
+    }
+    try {
+      return this.getUIContext().px2vp(this.topAvoidPx);
+    } catch {
+      return 0;
+    }
+  }
+
+  private getSafeBottomVp(): number {
+    if (this.bottomAvoidPx <= 0) {
+      return 0;
+    }
+    try {
+      return this.getUIContext().px2vp(this.bottomAvoidPx);
+    } catch {
+      return 0;
+    }
+  }
+
+  private handleInterceptRequest(req: WebResourceRequest): WebResourceResponse | null {
+    const reqUrl = req.getRequestUrl();
+    if (reqUrl.startsWith(VIRTUAL_APP_ORIGIN)) {
+      return this.serveBundledWebAsset(reqUrl);
+    }
+    if (reqUrl.startsWith(VIRTUAL_ASSET_ORIGIN)) {
+      return this.serveRemoteEncryptedAsset(reqUrl);
+    }
+    return null;
+  }
+
+  private serveBundledWebAsset(reqUrl: string): WebResourceResponse {
+    const res = new WebResourceResponse();
+    if (!this.hostContext) {
+      res.setResponseCode(500);
+      res.setReasonMessage('Missing Host Context');
+      res.setResponseData('Host context unavailable');
+      res.setResponseMimeType('text/plain');
+      res.setResponseEncoding('utf-8');
+      res.setResponseIsReady(true);
+      return res;
+    }
+
+    let path = '/index.html';
+    try {
+      const parsed = ohosUrl.URL.parseURL(reqUrl);
+      path = parsed.pathname || '/index.html';
+    } catch {
+      path = '/index.html';
+    }
+    if (path === '/' || path.length === 0) {
+      path = '/index.html';
+    }
+    const cleanRel = path.replace(/^\/+/, '');
+    let rawFilePath = `web/${cleanRel}`;
+    let bytes: Uint8Array | null = null;
+    try {
+      bytes = this.hostContext.resourceManager.getRawFileContentSync(rawFilePath);
+    } catch {
+      // SPA 路由回退 index.html
+      rawFilePath = 'web/index.html';
+      try {
+        bytes = this.hostContext.resourceManager.getRawFileContentSync(rawFilePath);
+      } catch (err) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, '缺少 rawfile/web 静态资源: %{public}s', JSON.stringify(err));
+        this.webMissingError = true;
+      }
+    }
+
+    if (!bytes) {
+      res.setResponseCode(404);
+      res.setReasonMessage('Not Found');
+      res.setResponseData('Web bundle not synced. Run apps/harmony/scripts/sync-web.sh');
+      res.setResponseMimeType('text/plain');
+      res.setResponseEncoding('utf-8');
+      res.setResponseIsReady(true);
+      return res;
+    }
+
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    res.setResponseData(copy.buffer);
+    res.setResponseEncoding('utf-8');
+    res.setResponseMimeType(guessMimeType(rawFilePath));
+    res.setResponseCode(200);
+    res.setReasonMessage('OK');
+    res.setResponseHeader([
+      { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
+      { headerKey: 'Cache-Control', headerValue: 'no-cache' },
+    ]);
+    res.setResponseIsReady(true);
+    return res;
+  }
+
+  private serveRemoteEncryptedAsset(reqUrl: string): WebResourceResponse {
+    const res = new WebResourceResponse();
+    if (!this.netClient) {
+      res.setResponseCode(503);
+      res.setReasonMessage('NetClient Unavailable');
+      res.setResponseData('');
+      res.setResponseMimeType('text/plain');
+      res.setResponseEncoding('utf-8');
+      res.setResponseIsReady(true);
+      return res;
+    }
+
+    let apiPath = '';
+    try {
+      const parsed = ohosUrl.URL.parseURL(reqUrl);
+      apiPath = `${parsed.pathname}${parsed.search || ''}`;
+    } catch {
+      res.setResponseCode(400);
+      res.setReasonMessage('Bad Request');
+      res.setResponseData('');
+      res.setResponseMimeType('text/plain');
+      res.setResponseEncoding('utf-8');
+      res.setResponseIsReady(true);
+      return res;
+    }
+
+    res.setResponseIsReady(false);
+    this.netClient.fetchAssetBytes(apiPath).then((fetched) => {
+      const copy = new Uint8Array(fetched.bytes.byteLength);
+      copy.set(fetched.bytes);
+      res.setResponseData(copy.buffer);
+      res.setResponseMimeType(fetched.mimeType);
+      res.setResponseEncoding('utf-8');
+      res.setResponseCode(fetched.status);
+      res.setReasonMessage(fetched.status >= 200 && fetched.status < 300 ? 'OK' : 'Error');
+      res.setResponseHeader([
+        { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
+        { headerKey: 'Cache-Control', headerValue: 'private, max-age=300' },
+      ]);
+      res.setResponseIsReady(true);
+    }).catch((err: Error) => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '附件拦截加载失败: %{public}s', err.message);
+      res.setResponseData('');
+      res.setResponseMimeType('text/plain');
+      res.setResponseEncoding('utf-8');
+      res.setResponseCode(502);
+      res.setReasonMessage('Bad Gateway');
+      res.setResponseIsReady(true);
+    });
+    return res;
+  }
+
+  private handleShowFileSelector(event: OnShowFileSelectorEvent): boolean {
+    if (!this.systemActions) {
+      event.result.handleFileList([]);
+      return true;
+    }
+    const acceptTypes = event.fileSelector.getAcceptType();
+    const allowMultiple = event.fileSelector.getMode() === FileSelectorMode.FileOpenMultipleMode;
+    this.systemActions.selectFilesToCache(acceptTypes, allowMultiple).then((paths) => {
+      event.result.handleFileList(paths);
+    }).catch((err: Error) => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '选择文件失败: %{public}s', err.message);
+      event.result.handleFileList([]);
+    });
+    return true;
+  }
+
+  build() {
+    Column() {
+      if (this.webMissingError) {
+        Column({ space: 12 }) {
+          Text('Motely 微记 · 未检测到内置前端资源')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#141417')
+          Text('请先在项目根目录执行 ./apps/harmony/scripts/sync-web.sh 同步 web/dist 资源后再构建。')
+            .fontSize(13)
+            .fontColor('#6E6D76')
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding(24)
+      } else {
+        Web({ src: `${VIRTUAL_APP_ORIGIN}/index.html`, controller: this.controller })
+          .width('100%')
+          .height('100%')
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .databaseAccess(true)
+          .fileAccess(true)
+          .mixedMode(MixedMode.Compatible)
+          .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_CONTENT)
+          .javaScriptProxy(this.bridge ? {
+            object: this.bridge,
+            name: '__MOTELY_HARMONY__',
+            methodList: [],
+            asyncMethodList: HARMONY_BRIDGE_METHODS,
+            controller: this.controller,
+          } : undefined)
+          .onInterceptRequest((event) => {
+            if (!event) {
+              return null;
+            }
+            return this.handleInterceptRequest(event.request);
+          })
+          .onShowFileSelector((event) => {
+            if (!event) {
+              return false;
+            }
+            return this.handleShowFileSelector(event);
+          })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor('#F8F6F2')
+    .padding({
+      top: this.getSafeTopVp(),
+      bottom: this.getSafeBottomVp(),
+    })
+  }
+}
+
+function guessMimeType(path: string): string {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.html')) return 'text/html';
+  if (lower.endsWith('.js') || lower.endsWith('.mjs')) return 'application/javascript';
+  if (lower.endsWith('.css')) return 'text/css';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.json') || lower.endsWith('.webmanifest')) return 'application/json';
+  if (lower.endsWith('.woff2')) return 'font/woff2';
+  if (lower.endsWith('.woff')) return 'font/woff';
+  if (lower.endsWith('.ttf')) return 'font/ttf';
+  return 'application/octet-stream';
+}

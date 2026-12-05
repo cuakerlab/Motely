@@ -1553,6 +1553,32 @@ export function App() {
     };
   }, [auth?.authenticated, activeNote, body, handleNewNote, lockVault, online, outboxCount, persistNote, title, toast, vaultKey]);
 
+  useEffect(() => {
+    const w = window as unknown as { __MOTELY_HANDLE_BACK__?: () => boolean };
+    w.__MOTELY_HANDLE_BACK__ = () => {
+      if (cmdkOpen) {
+        setCmdkOpen(false);
+        return true;
+      }
+      if (quickCaptureOpen) {
+        setQuickCaptureOpen(false);
+        return true;
+      }
+      if (mobileNavOpen) {
+        setMobileNavOpen(false);
+        return true;
+      }
+      if (filter.type !== 'vault' && filter.type !== 'settings' && mobilePane === 'editor') {
+        setMobilePane('list');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete w.__MOTELY_HANDLE_BACK__;
+    };
+  }, [cmdkOpen, quickCaptureOpen, mobileNavOpen, mobilePane, filter.type]);
+
   const attachmentMap = useMemo(() => {
     const map: Record<string, AttachmentMeta> = { ...localAtts };
     if (activeNote) {

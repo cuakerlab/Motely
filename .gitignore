@@ -7,3 +7,13 @@ target/
 *.key
 *.age
 *.tsbuildinfo
+
+# HarmonyOS (DevEco Studio / hvigor / ohpm / synced web bundle)
+apps/harmony/.hvigor/
+apps/harmony/build/
+apps/harmony/**/build/
+apps/harmony/oh_modules/
+apps/harmony/**/oh_modules/
+apps/harmony/local.properties
+apps/harmony/.idea/
+apps/harmony/entry/src/main/resources/rawfile/web/
