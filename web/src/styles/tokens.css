@@ -994,11 +994,23 @@ a { color: inherit; text-decoration: none; }
   .mobile-topbar-title {
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .mobile-topbar-name {
     font-size: 15px;
     font-weight: 750;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .mobile-topbar-count {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--faint);
+    flex-shrink: 0;
   }
   .mobile-dot-badge {
     position: absolute;
@@ -1084,8 +1096,7 @@ a { color: inherit; text-decoration: none; }
 
   /* 笔记列表 & 编辑器工具栏拆两行 */
   .nl-head {
-    padding: 10px 12px 10px 14px;
-    min-height: 54px;
+    display: none;
   }
   .nl-item {
     padding: 12px 14px;

@@ -2056,7 +2056,14 @@ export function App() {
           >
             <Menu size={18} />
           </button>
-          <div className="mobile-topbar-title">{filterTitle}</div>
+          <div className="mobile-topbar-title">
+            <span className="mobile-topbar-name">{filterTitle}</span>
+            {filter.type !== 'vault' && filter.type !== 'settings' && filter.type !== 'trash' && (
+              <span className="mobile-topbar-count">
+                {(workspaceLoading || listLoading) && notes.length === 0 ? '…' : notes.length}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="icon-btn"
@@ -2075,6 +2082,18 @@ export function App() {
             <Send size={15} />
             {outboxCount > 0 && <span className="mobile-dot-badge" />}
           </button>
+          {filter.type !== 'vault' && filter.type !== 'settings' && filter.type !== 'trash' && (
+            <button
+              type="button"
+              className="icon-btn red"
+              disabled={!online}
+              onClick={() => handleNewNote()}
+              title="新建笔记 ⌘N"
+              aria-label="新建笔记"
+            >
+              <Plus size={16} />
+            </button>
+          )}
         </header>
         {(!online || outboxCount > 0) && (
           <div className="offline-banner">
