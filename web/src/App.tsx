@@ -1924,7 +1924,7 @@ export function App() {
         <div className="brand" data-tauri-drag-region>
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">微记</span>
+          <span className="brand-cn">私笺</span>
           <button
             type="button"
             className="icon-btn mobile-only"

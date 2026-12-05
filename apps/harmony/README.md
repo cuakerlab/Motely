@@ -1,6 +1,6 @@
 # Motely 鸿蒙客户端（HarmonyOS NEXT / API 12+）
 
-基于 **ArkTS + ArkWeb（Stage 模型）** 构建的 Motely（微记）鸿蒙原生轻客户端，离线内置前端资源并通过 `window.__MOTELY_HARMONY__` 对接鸿蒙原生安全存储、网络请求、文件选择器与剪贴板能力。
+基于 **ArkTS + ArkWeb（Stage 模型）** 构建的 Motely（私笺）鸿蒙原生轻客户端（CuakerLab / 歘客实验室出品，仓库地址：[github.com/cuakerlab/Motely](https://github.com/cuakerlab/Motely)），离线内置前端资源并通过 `window.__MOTELY_HARMONY__` 对接鸿蒙原生安全存储、网络请求、文件选择器与剪贴板能力。
 
 ---
 

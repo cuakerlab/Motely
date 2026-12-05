@@ -344,7 +344,7 @@ function renderSidebar() {
   S.notes.forEach((n) => tagsOf(n.body).forEach((t) => { tagCount[t] = (tagCount[t] || 0) + 1; }));
   const tags = Object.entries(tagCount).sort((a, b) => b[1] - a[1]);
   $('#sidebar').innerHTML = `
-    <a class="sb-brand brand" data-to="#/"><span class="brand-mark">M</span><span class="brand-word">MOTELY</span><span class="brand-cn">微记</span></a>
+    <a class="sb-brand brand" data-to="#/"><span class="brand-mark">M</span><span class="brand-word">MOTELY</span><span class="brand-cn">私笺</span></a>
     <button class="sb-search" data-act="cmdk">${ic('search', 15)}<span>搜索笔记、命令…</span><span class="kbd">⌘K</span></button>
     <button class="nav-item${on(sec === 'notes' && f.type === 'all')}" data-act="filter" data-type="all">${ic('grid', 15)}全部笔记<span class="count">${S.notes.length}</span></button>
     <button class="nav-item${on(sec === 'notes' && f.type === 'pinned')}" data-act="filter" data-type="pinned">${ic('pin', 15)}置顶<span class="count">${S.notes.filter((n) => n.pinned).length}</span></button>
@@ -748,12 +748,12 @@ function pairModal() {
 
 /* ---------------- setup & login ---------------- */
 const RECOVERY = (() => { const r = prng('motely-recovery'); const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return Array.from({ length: 10 }, () => { let s = ''; for (let i = 0; i < 8; i++) s += A[Math.floor(r() * A.length)] + (i === 3 ? '-' : ''); return s; }); })();
-const authTop = () => `<div class="auth-top"><a class="brand" data-to="#/" style="color:#f3ede2"><span class="brand-mark">M</span><span class="brand-word">MOTELY</span><span class="brand-cn">微记</span></a><span class="server-pill"><i class="d"></i>motely.aiepoch.space · TLS 1.3</span></div>`;
+const authTop = () => `<div class="auth-top"><a class="brand" data-to="#/" style="color:#f3ede2"><span class="brand-mark">M</span><span class="brand-word">MOTELY</span><span class="brand-cn">私笺</span></a><span class="server-pill"><i class="d"></i>motely.aiepoch.space · TLS 1.3</span></div>`;
 function renderSetup() {
   const st = S.setupStep; const steps = ['令牌', '访问方式', '恢复码', '保险库'];
   const head = `<div class="stepper">${steps.map((s, i) => `<div class="step ${i + 1 < st ? 'done' : i + 1 === st ? 'on' : ''}">0${i + 1} · ${s}</div>`).join('')}</div>`;
   let body = '';
-  if (st === 1) body = `<div class="k-label">// FIRST RUN</div><h1>初始化你的微记</h1>
+  if (st === 1) body = `<div class="k-label">// PRIVATE BESPOKE EDITION · FIRST RUN</div><h1>启封你的专属私笺</h1>
     <p class="sub">Motely 首次启动时，会在服务器终端打印一次性<b>初始化令牌</b>（15 分钟有效）。只有能访问服务器的人，才能完成初始化。</p>
 <pre class="term term-mini"><span class="p">$</span> motely serve
 <span class="c">[motely] listening on http://192.168.1.20:8080</span>
@@ -779,7 +779,7 @@ function renderSetup() {
     <p class="sub">主密语是保险库的<b>根密钥</b>，不依赖域名或特定设备，只在本机经过 Argon2id 派生加密密码条目，<b>不会上传到服务器</b>。</p>
     <label class="field"><span class="field-label"><span>保险库主密语（必填）</span><a data-act="setup-genpass" style="color:var(--red)">生成易记密语</a></span><input class="input" id="pp" placeholder="例如：sunny-otter-maple-42" spellcheck="false" autocomplete="off"></label>
     <div class="strength" id="pp-bar"><i></i><i></i><i></i><i></i></div><div class="strength-label" id="pp-lbl">ARGON2ID · m=64MB · t=3 · 可在进应用后叠加指纹解锁</div>
-    <button class="btn btn-red fp-btn" data-act="setup-finish">${ic('lock', 17)}启用保险库并进入微记</button>`;
+    <button class="btn btn-red fp-btn" data-act="setup-finish">${ic('lock', 17)}启用保险库并进入私笺</button>`;
   $('#view-setup').innerHTML = `<div class="auth"><div class="grid-bg"></div>${authTop()}<div class="auth-card wide"><span class="cross tl"></span><span class="cross br"></span>${head}${body}</div><div class="auth-foot">STEP 0${st} / 04 · ZERO-HARDWARE AUTH · ARGON2ID</div></div>`;
   const ap = $('#setup-access'); if (ap) { updateStrength(ap.value, '#ap-bar', '#ap-lbl'); ap.oninput = () => { S.setupAuthPass = ap.value; updateStrength(ap.value, '#ap-bar', '#ap-lbl'); }; }
   const chk = $('#saved-chk'); if (chk) chk.onchange = () => { S.setupSaved = chk.checked; $('#codes-next').disabled = !chk.checked; };
@@ -1044,7 +1044,7 @@ const ACTIONS = {
       await sleep(700);
     }
     S.setupStep = 1; S.setupPk = false; S.setupSaved = false;
-    go('#/app'); toast('初始化完成', '欢迎使用微记 · 初始化令牌已作废', 'check');
+    go('#/app'); toast('启封完成', '欢迎进入专属私笺 · 初始化令牌已作废', 'check');
   },
   // login
   'login-mode': (a) => { S.loginMode = a.dataset.mode; renderLogin(); },

@@ -9,7 +9,7 @@ use motely_core::MotelyCore;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
-#[command(name = "motely", version, about = "Motely（微记）—— 做减法的自托管笔记服务")]
+#[command(name = "motely", version, about = "Motely（私笺）—— CuakerLab（歘客实验室）出品，专为你一人而设的自托管加密笔记服务")]
 struct Cli {
     /// 数据目录（存放 motely.db、attachments/、cache/、storage.key）
     #[arg(long, global = true, env = "MOTELY_DATA_DIR", default_value = "./data")]

@@ -284,7 +284,7 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
 
     #[cfg(target_os = "macos")]
     let app_submenu = SubmenuBuilder::new(app, "Motely")
-        .item(&PredefinedMenuItem::about(app, Some("关于 Motely · 微记"), None)?)
+        .item(&PredefinedMenuItem::about(app, Some("关于 Motely · 私笺"), None)?)
         .separator()
         .item(&PredefinedMenuItem::hide(app, Some("隐藏 Motely"))?)
         .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
@@ -342,7 +342,7 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
 
     let mut tray_builder = TrayIconBuilder::with_id("main-tray")
         .menu(&tray_menu)
-        .tooltip("Motely · 微记")
+        .tooltip("Motely · 私笺")
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(cleaned, "MacBook Pro");
         assert!(HeaderValue::from_str(&cleaned).is_ok());
 
-        let fallback = net::sanitize_ascii_header_value("微记电脑", "Mac App");
+        let fallback = net::sanitize_ascii_header_value("私笺电脑", "Mac App");
         assert_eq!(fallback, "Mac App");
 
         let dev = net::detect_device_name();

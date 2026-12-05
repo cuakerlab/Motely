@@ -5,6 +5,7 @@ import {
   Archive,
   Copy,
   Download,
+  ExternalLink,
   Key,
   Laptop,
   LogOut,
@@ -250,7 +251,7 @@ export function SettingsView({
       <div className="st-inner">
         <div className="st-title" data-tauri-drag-region>SETTINGS</div>
         <p className="st-lead">
-          无账号、零硬件依赖的身份与安全中心。访问口令在任意内网与设备开箱即用；可在下方开启 TOTP、管理设备或创建只写速记 Token。
+          Motely · 私笺 —— 专为你一人定制的私有加密笔记与零知识金库中心。数据留于自有内网，访问口令与加密资产完全受你掌控。
         </p>
 
         {native && (
@@ -1050,6 +1051,35 @@ export function SettingsView({
                 >
                   <Download size={13} /> {exporting ? '打包中…' : '导出 ZIP'}
                 </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="st-sec">
+          <div className="st-head">
+            <span>// 06</span> 关于 Motely · 私笺
+          </div>
+          <div className="st-card">
+            <div className="st-row">
+              <span className="st-ico"><Shield size={16} /></span>
+              <div className="st-main">
+                <h4>
+                  Motely · 私笺 <span className="st-badge">BESPOKE PRIVATE EDITION</span>
+                </h4>
+                <p>
+                  <b>CuakerLab（歘客实验室）出品</b> · 专为你一人而设的私有加密笺簿与零知识金库，数据留于内网，思想只归自己。
+                </p>
+              </div>
+              <div className="st-acts">
+                <a
+                  className="btn-ghost"
+                  href="https://github.com/cuakerlab/Motely"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink size={13} /> 开源仓库
+                </a>
               </div>
             </div>
           </div>

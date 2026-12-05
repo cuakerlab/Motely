@@ -50,7 +50,7 @@ export function ServerConnectView({
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">微记</span>
+          <span className="brand-cn">私笺</span>
         </div>
         <span className="server-pill">
           <i className="d" />
@@ -62,10 +62,10 @@ export function ServerConnectView({
         <span className="cross tl" />
         <span className="cross br" />
 
-        <div className="k-label">// CONNECT SERVER</div>
-        <h1>连接你的微记服务器</h1>
+        <div className="k-label">// CONNECT PRIVATE SANCTUARY</div>
+        <h1>连接你的私笺领地</h1>
         <p className="auth-sub">
-          Motely 是个人自托管应用。请输入你部署的服务器地址（支持公网 HTTPS 域名或内网 IP）。
+          Motely 私笺是专为你一人定制的私有加密笔记。请输入你的专属内网穿透域名或私有局域网入口地址。
         </p>
 
         <label className="auth-field">
@@ -131,7 +131,12 @@ export function ServerConnectView({
         </div>
       </div>
 
-      <div className="auth-foot">MULTI-PLATFORM CLIENT · BEARER TOKEN + SYSTEM KEYCHAIN</div>
+      <div className="auth-foot">
+        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
+          github.com/cuakerlab/Motely
+        </a>
+      </div>
     </div>
   );
 }

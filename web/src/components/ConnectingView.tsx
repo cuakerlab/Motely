@@ -65,7 +65,7 @@ export function ConnectingView({
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">微记</span>
+          <span className="brand-cn">私笺</span>
         </div>
         {onSwitchServer && (
           <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
@@ -137,7 +137,12 @@ export function ConnectingView({
         )}
       </div>
 
-      <div className="auth-foot">MOTELY · ZERO-KNOWLEDGE PERSONAL WORKSPACE</div>
+      <div className="auth-foot">
+        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
+          github.com/cuakerlab/Motely
+        </a>
+      </div>
     </div>
   );
 }

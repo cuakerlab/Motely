@@ -1,7 +1,7 @@
 {
-  "name": "Motely · 微记",
+  "name": "Motely · 私笺",
   "short_name": "Motely",
-  "description": "克制的个人自托管 Markdown 笔记与零知识密码保险库",
+  "description": "专为你一人定制的私有加密笺簿与零知识金库",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

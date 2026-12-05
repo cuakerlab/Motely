@@ -108,7 +108,7 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">微记</span>
+          <span className="brand-cn">私笺</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="server-pill"><i className="d" />{domain}</span>
@@ -126,9 +126,9 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
 
         {mode === 'passphrase' && (
           <>
-            <div className="k-label">// WELCOME BACK</div>
-            <h1>登录微记</h1>
-            <p className="auth-sub">单用户自托管实例，输入访问口令即可进入。</p>
+            <div className="k-label">// PRIVATE BESPOKE VAULT · SINGLE OWNER</div>
+            <h1>进入你的私笺</h1>
+            <p className="auth-sub">专为你一人定制的私有加密笺簿与金库，数据留于内网，验证口令即刻归位。</p>
             <label className="auth-field">
               <span className="auth-field-lbl"><span>实例访问口令</span></span>
               <input
@@ -238,7 +238,12 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
         )}
       </div>
 
-      <div className="auth-foot">ZERO-HARDWARE AUTH · PASSPHRASE + TOTP + DEVICE PAIRING</div>
+      <div className="auth-foot">
+        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
+          github.com/cuakerlab/Motely
+        </a>
+      </div>
     </div>
   );
 }

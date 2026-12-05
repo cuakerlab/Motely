@@ -1,8 +1,11 @@
-# Motely（微记）
+# Motely · 私笺
 
-> 只做四件事：**写**（Markdown）、**收**（图片 / 文件）、**藏**（零知识密码保险库 / 私密笔记）、**找**（CJK 全文检索），每件都做精。
+> **专为你一人而设的私有加密笺簿与零知识金库——一库仅侍一主，数据留于自家内网，思想与密钥唯你可阅。**
+>
+> **CuakerLab（歘客实验室）出品** · 开源仓库：<https://github.com/cuakerlab/Motely>
 
-Motely 是一个专为**解决个人笔记与敏感信息安全问题**而设计的单用户自托管应用。
+Motely（私笺）不是面向公众的协同云笔记，而是一套克制的**私人定制型单用户加密笔记本**，只专注做精四件事：**写**（Markdown）、**收**（图片 / 文件）、**藏**（零知识密码保险库 / 私密笔记）、**找**（CJK 全文检索）。
+
 针对传统云笔记的隐私泄露、平台审查与停服风险，以及普通自托管方案“裸库存储、公网端口直接暴露”的安全隐患，Motely 从存储底层到网络接入做了系统级加固，并**主推「数据留在家里内网 + 公网 VPS 仅作无状态内网穿透」的部署架构**——所有笔记、附件与加密密钥始终留在你自己掌控的家庭或内网设备中，公网中转节点只负责加密转发与 HTTPS 接入。
 
 ---
@@ -331,4 +334,12 @@ cd apps/client/src-tauri && cargo test
 - **M3 保险库与私密笔记 ✅**：零知识密码保险库（PBKDF2 + AES-256-GCM + AAD + 5 次密文历史 + 回收站）、`secret:` 引用、单篇私密笔记及附件客户端上锁（WebAuthn Passkey 实时签名待生产 HTTPS 环境进一步验证）
 - **M4 打磨 ✅**：一致性热备（`VACUUM INTO` + `age` / Argon2id+AES-GCM 备份封装）、Obsidian 兼容导出、存储自检面板、PWA 离线外壳与手机浏览器响应式兼容（系统 `age` 加密分支依赖宿主机安装 `age`）
 - **M5 桌面端 ✅**：Tauri 2 轻客户端（系统钥匙串快速解锁、`⌥Space` 全局速记、断网只读缓存与待发队列；未做 macOS `.dmg` 公证签名）
-- **M6 同步与跨端 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`）与 Tauri 2 移动端工程配置就绪（尚未在真实 iOS/Android 移动端真机交叉编译运行 `cargo tauri ios/android build`）
+- **M6 同步与跨端 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`）、Tauri 2 移动端工程配置，以及 HarmonyOS NEXT（`apps/harmony`，ArkTS + ArkWeb + `AssetStoreKit`）原生壳工程编译就绪（尚未在真实 iOS / Android / HarmonyOS 物理设备运行联调）
+
+---
+
+## 开源与出品
+
+- **出品团队**：**CuakerLab（歘客实验室）**
+- **项目定位**：专为你一人定制的私有加密笔记与零知识密码金库（*Bespoke Single-Owner Private Notes & Vault*）
+- **开源仓库**：<https://github.com/cuakerlab/Motely>

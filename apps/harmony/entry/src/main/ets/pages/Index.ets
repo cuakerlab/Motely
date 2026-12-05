@@ -244,7 +244,7 @@ struct Index {
     Column() {
       if (this.webMissingError) {
         Column({ space: 12 }) {
-          Text('Motely 微记 · 未检测到内置前端资源')
+          Text('Motely 私笺 · 未检测到内置前端资源')
             .fontSize(18)
             .fontWeight(FontWeight.Bold)
             .fontColor('#141417')

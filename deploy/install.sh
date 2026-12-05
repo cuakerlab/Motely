@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 #
-# Motely（微记）一键安装 / 升级 / 卸载脚本（systemd 原生部署）
+# Motely（私笺）一键安装 / 升级 / 卸载脚本（systemd 原生部署）
 # 兼容 Debian / Ubuntu / RHEL / AlmaLinux / Rocky / Fedora / openSUSE，x86_64 与 aarch64。
 #
 # 一键安装（交互式向导，缺什么问什么）：
@@ -390,7 +390,7 @@ caddy_bin() {
 # ───────────────────────────── 环境检查 ─────────────────────────────
 
 banner() {
-  printf '\n%s  Motely（微记）一键部署%s  %s自托管加密 Markdown 笔记%s\n\n' "$C_B" "$C_0" "$C_D" "$C_0" >&2
+  printf '\n%s  Motely（私笺）一键部署%s  %s自托管加密 Markdown 笔记%s\n\n' "$C_B" "$C_0" "$C_D" "$C_0" >&2
 }
 
 require_root() {

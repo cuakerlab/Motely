@@ -1,7 +1,7 @@
 #!/bin/sh
 # shellcheck shell=sh
 #
-# Motely（微记）frp 内网穿透一键部署脚本（systemd 原生部署）
+# Motely（私笺）frp 内网穿透一键部署脚本（systemd 原生部署）
 # 兼容 Debian / Ubuntu / RHEL / AlmaLinux / Rocky / Fedora / openSUSE，x86_64 与 aarch64。
 #
 # 一键部署（交互向导，自动区分 公网 VPS 服务端 / 家里内网客户端）：
@@ -131,7 +131,7 @@ safe_rm() {
 
 usage() {
   cat <<EOF
-Motely（微记）frp 内网穿透一键部署脚本
+Motely（私笺）frp 内网穿透一键部署脚本
 
 用法:
   curl -fsSL ${SCRIPT_URL} | sudo sh
@@ -435,7 +435,7 @@ probe_tcp() {
 # ───────────────────────────── 环境检查 ─────────────────────────────
 
 banner() {
-  printf '\n%s  Motely（微记）frp 内网穿透部署%s  %s家庭服务器 ◄─TLS─► 公网 VPS%s\n\n' "$C_B" "$C_0" "$C_D" "$C_0" >&2
+  printf '\n%s  Motely（私笺）frp 内网穿透部署%s  %s家庭服务器 ◄─TLS─► 公网 VPS%s\n\n' "$C_B" "$C_0" "$C_D" "$C_0" >&2
 }
 
 require_root() {

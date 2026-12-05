@@ -71,7 +71,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">微记</span>
+          <span className="brand-cn">私笺</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="server-pill"><i className="d" />{domain} · ZERO-HARDWARE AUTH</span>
@@ -97,10 +97,10 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
 
         {step === 1 && (
           <>
-            <div className="k-label">// FIRST RUN</div>
-            <h1>初始化你的微记</h1>
+            <div className="k-label">// PRIVATE BESPOKE EDITION · FIRST RUN</div>
+            <h1>启封你的专属私笺</h1>
             <p className="auth-sub">
-              首次启动时，服务器终端会打印一次性 <b>SETUP TOKEN</b>（15 分钟有效）。只有能访问服务器的人才能完成初始化。
+              一库仅侍一主。首次启动时，服务器终端会打印一次性 <b>SETUP TOKEN</b>（15 分钟有效），唯有持钥主人可完成启封。
             </p>
             <label className="auth-field">
               <span className="auth-field-lbl"><span>初始化令牌</span><span>MTLY-XXXX-XXXX-XXXX</span></span>
@@ -211,13 +211,18 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
               我已将恢复码妥善保存在安全位置
             </label>
             <button className="btn-red auth-btn" disabled={!savedConfirmed} onClick={onDone}>
-              进入微记 <ArrowRight size={16} />
+              进入我的私笺 <ArrowRight size={16} />
             </button>
           </>
         )}
       </div>
 
-      <div className="auth-foot">STEP 0{step} / 03 · ZERO-HARDWARE AUTH · ARGON2ID</div>
+      <div className="auth-foot">
+        <span>STEP 0{step} / 03 · CuakerLab（歘客实验室）出品</span>
+        <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
+          github.com/cuakerlab/Motely
+        </a>
+      </div>
     </div>
   );
 }
