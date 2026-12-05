@@ -1,6 +1,7 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Book,
   CheckCircle2,
   Clock,
@@ -11,6 +12,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Menu,
   Moon,
   PanelLeft,
   Paperclip,
@@ -149,6 +151,8 @@ export function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem('motely-theme') === 'dark');
   const [zen, setZen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'list' | 'editor'>('list');
   const [online, setOnline] = useState(true);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
   const [tags, setTags] = useState<TagCount[]>([]);
@@ -1094,6 +1098,8 @@ export function App() {
     setConflictVer(null);
     setLockedNoteDecryptErr(null);
     setMode('edit');
+    setMobilePane('editor');
+    setMobileNavOpen(false);
     setSaveState('CREATING…');
     setSaveStatus('saving');
     setSavedPulse(false);
@@ -1333,7 +1339,11 @@ export function App() {
         setDirty(false);
         setSaveState('READY');
         setSaveStatus('idle');
-        if (remain[0]) void openNote(remain[0].id);
+        if (remain[0]) {
+          void openNote(remain[0].id);
+        } else {
+          setMobilePane('list');
+        }
         toast('已移入回收站');
         return;
       }
@@ -1347,7 +1357,11 @@ export function App() {
       setBody('');
       setDirty(false);
       const list = await loadSidebarAndList(filter);
-      if (list[0]) void openNote(list[0].id);
+      if (list[0]) {
+        void openNote(list[0].id);
+      } else {
+        setMobilePane('list');
+      }
       toast('已移入回收站');
     } finally {
       setBusyAction((cur) => (cur === 'delete' ? null : cur));
@@ -1471,6 +1485,9 @@ export function App() {
     window.addEventListener('focus', onFocus);
 
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileNavOpen(false);
+      }
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       if (e.altKey && (e.code === 'Space' || (e.shiftKey && k === 'n'))) {
@@ -1859,18 +1876,47 @@ export function App() {
                 ? `#${filter.value}`
                 : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
 
+  const selectSidebarFilter = (next: FilterState, reloadList = true) => {
+    setMobileNavOpen(false);
+    setMobilePane('list');
+    setFilter(next);
+    if (next.type === 'vault') {
+      void api.vaultKeys().then(setVaultMeta).catch(() => {});
+    } else if (reloadList) {
+      void loadSidebarAndList(next);
+    }
+  };
+
   return (
     <>
     {progressBar}
-    <div className={`app-shell${zen && filter.type !== 'settings' && filter.type !== 'vault' ? ' zen' : ''}`}>
+    <div
+      className={`app-shell${zen && filter.type !== 'settings' && filter.type !== 'vault' ? ' zen' : ''}${mobileNavOpen ? ' mobile-nav-open' : ''}`}
+    >
+      <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
       <aside className="sidebar">
         <div className="brand" data-tauri-drag-region>
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
           <span className="brand-cn">微记</span>
+          <button
+            type="button"
+            className="icon-btn mobile-only"
+            style={{ marginLeft: 'auto' }}
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="关闭菜单"
+          >
+            <X size={16} />
+          </button>
         </div>
 
-        <button className="sb-search" onClick={() => setCmdkOpen(true)}>
+        <button
+          className="sb-search"
+          onClick={() => {
+            setMobileNavOpen(false);
+            setCmdkOpen(true);
+          }}
+        >
           <Search size={15} />
           <span>搜索笔记、命令…</span>
           <span className="kbd">⌘K</span>
@@ -1878,11 +1924,7 @@ export function App() {
 
         <button
           className={`nav-item${filter.type === 'all' ? ' on' : ''}`}
-          onClick={() => {
-            const f: FilterState = { type: 'all' };
-            setFilter(f);
-            void loadSidebarAndList(f);
-          }}
+          onClick={() => selectSidebarFilter({ type: 'all' })}
         >
           <Book size={15} />
           全部笔记
@@ -1891,11 +1933,7 @@ export function App() {
 
         <button
           className={`nav-item${filter.type === 'pinned' ? ' on' : ''}`}
-          onClick={() => {
-            const f: FilterState = { type: 'pinned' };
-            setFilter(f);
-            void loadSidebarAndList(f);
-          }}
+          onClick={() => selectSidebarFilter({ type: 'pinned' })}
         >
           <Pin size={15} />
           置顶
@@ -1903,10 +1941,7 @@ export function App() {
 
         <button
           className={`nav-item${filter.type === 'vault' ? ' on' : ''}`}
-          onClick={() => {
-            setFilter({ type: 'vault' });
-            void api.vaultKeys().then(setVaultMeta).catch(() => {});
-          }}
+          onClick={() => selectSidebarFilter({ type: 'vault' }, false)}
         >
           <KeyRound size={15} style={{ color: 'var(--red)' }} />
           密码保险库
@@ -1918,7 +1953,10 @@ export function App() {
 
         <button
           className="nav-item"
-          onClick={() => setQuickCaptureOpen(true)}
+          onClick={() => {
+            setMobileNavOpen(false);
+            setQuickCaptureOpen(true);
+          }}
           title="快速速记（支持断网队列）"
         >
           <Send size={15} />
@@ -1926,7 +1964,7 @@ export function App() {
           {outboxCount > 0 ? (
             <span className="outbox-badge" style={{ marginLeft: 'auto' }}>{outboxCount}</span>
           ) : (
-            <span className="count">⌥Space</span>
+            <span className="count kbd-hint">⌥Space</span>
           )}
         </button>
 
@@ -1935,11 +1973,7 @@ export function App() {
           <button
             key={nb.id}
             className={`nav-item${filter.type === 'nb' && filter.value === nb.id ? ' on' : ''}`}
-            onClick={() => {
-              const f: FilterState = { type: 'nb', value: nb.id };
-              setFilter(f);
-              void loadSidebarAndList(f);
-            }}
+            onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
           >
             {nb.id === 'inbox' ? <Inbox size={15} /> : <Book size={15} />}
             {nb.name}
@@ -1955,11 +1989,7 @@ export function App() {
                 <button
                   key={t.tag}
                   className={`sb-tag${filter.type === 'tag' && filter.value === t.tag ? ' on' : ''}`}
-                  onClick={() => {
-                    const f: FilterState = { type: 'tag', value: t.tag };
-                    setFilter(f);
-                    void loadSidebarAndList(f);
-                  }}
+                  onClick={() => selectSidebarFilter({ type: 'tag', value: t.tag })}
                 >
                   #{t.tag}
                 </button>
@@ -1971,18 +2001,14 @@ export function App() {
         <div className="sb-bottom">
           <button
             className={`nav-item${filter.type === 'trash' ? ' on' : ''}`}
-            onClick={() => {
-              const f: FilterState = { type: 'trash' };
-              setFilter(f);
-              void loadSidebarAndList(f);
-            }}
+            onClick={() => selectSidebarFilter({ type: 'trash' })}
           >
             <Trash2 size={15} />
             回收站
           </button>
           <button
             className={`nav-item${filter.type === 'settings' ? ' on' : ''}`}
-            onClick={() => setFilter({ type: 'settings' })}
+            onClick={() => selectSidebarFilter({ type: 'settings' }, false)}
           >
             <Shield size={15} />
             设置与安全
@@ -1995,6 +2021,35 @@ export function App() {
       </aside>
 
       <main className="workspace">
+        <header className="mobile-topbar">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="打开导航菜单"
+          >
+            <Menu size={18} />
+          </button>
+          <div className="mobile-topbar-title">{filterTitle}</div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setCmdkOpen(true)}
+            aria-label="搜索"
+          >
+            <Search size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setQuickCaptureOpen(true)}
+            aria-label="快速速记"
+            style={{ position: 'relative' }}
+          >
+            <Send size={15} />
+            {outboxCount > 0 && <span className="mobile-dot-badge" />}
+          </button>
+        </header>
         {(!online || outboxCount > 0) && (
           <div className="offline-banner">
             <WifiOff size={14} style={{ color: online ? 'var(--green)' : 'var(--red)' }} />
@@ -2085,6 +2140,7 @@ export function App() {
                         await loadSidebarAndList({ type: 'trash' });
                         setFilter({ type: 'all' });
                         await loadSidebarAndList({ type: 'all' });
+                        setMobilePane('editor');
                         await openNote(restored.id);
                         toast('笔记已恢复');
                       } finally {
@@ -2117,7 +2173,7 @@ export function App() {
             )}
           </div>
         ) : (
-          <div className={`notes-layout${zen ? ' zen' : ''}`}>
+          <div className={`notes-layout${zen ? ' zen' : ''} mobile-pane-${mobilePane}`}>
             <section className="notelist">
               <div className="nl-head" data-tauri-drag-region>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -2164,7 +2220,10 @@ export function App() {
                     <div
                       key={n.id}
                       className={`nl-item${activeNote?.id === n.id ? ' on' : ''}${openingNoteId === n.id ? ' loading' : ''}`}
-                      onClick={() => void openNote(n.id)}
+                      onClick={() => {
+                        setMobilePane('editor');
+                        void openNote(n.id);
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -2197,7 +2256,16 @@ export function App() {
                 onContextMenu={openContextForActiveNote}
               >
                 <button
-                  className={`icon-btn${zen ? ' active' : ''}`}
+                  type="button"
+                  className="icon-btn mobile-back-btn"
+                  onClick={() => setMobilePane('list')}
+                  title="返回笔记列表"
+                  aria-label="返回笔记列表"
+                >
+                  <ArrowLeft size={17} />
+                </button>
+                <button
+                  className={`icon-btn desktop-only${zen ? ' active' : ''}`}
                   onClick={() => setZen((z) => !z)}
                   title="专注模式 ⌘\"
                 >
@@ -2287,6 +2355,7 @@ export function App() {
                     </button>
                   </div>
                   <input ref={fileRef} type="file" multiple hidden onChange={(e) => void handleFileInputChange(e)} />
+                  <div className="ed-action-strip">
                   <button
                     className="icon-btn"
                     disabled={!activeNote || isLockedNoteBlocked || !online}
@@ -2355,6 +2424,7 @@ export function App() {
                   >
                     {busyAction === 'delete' ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}
                   </button>
+                  </div>
                   <button
                     className={`btn-red${saveStatus === 'saving' ? ' is-busy' : ''}`}
                     style={{ height: 30, marginLeft: 4 }}
@@ -2592,7 +2662,7 @@ export function App() {
                   <RefreshCw size={10} className={syncing ? 'spin' : undefined} />
                   SYNC #{syncCursor.noteCursor}
                 </button>
-                <span className="r">⌘K 检索 · ⌘/ 切换预览 · ⌘\ 专注</span>
+                <span className="r desktop-only">⌘K 检索 · ⌘/ 切换预览 · ⌘\ 专注</span>
               </div>
             </section>
           </div>
@@ -2606,31 +2676,29 @@ export function App() {
         vaultUnlocked={Boolean(vaultKey)}
         onClose={() => setCmdkOpen(false)}
         onSelectNote={(id, lineNo) => {
+          setMobileNavOpen(false);
           if (filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault') {
             setFilter({ type: 'all' });
             void loadSidebarAndList({ type: 'all' });
           }
+          setMobilePane('editor');
           void openNote(id, lineNo);
         }}
         onNewNote={() => void handleNewNote()}
         onToggleMode={() => setMode((m) => (m === 'preview' ? 'edit' : 'preview'))}
         onToggleZen={() => setZen((z) => !z)}
         onToggleTheme={() => setDark((d) => !d)}
-        onOpenVault={() => {
-          setFilter({ type: 'vault' });
-          void api.vaultKeys().then(setVaultMeta).catch(() => {});
-        }}
+        onOpenVault={() => selectSidebarFilter({ type: 'vault' }, false)}
         onLockVault={() => {
           lockVault();
           toast('已立即锁定密码保险库');
         }}
-        onOpenSettings={() => setFilter({ type: 'settings' })}
-        onQuickCapture={() => setQuickCaptureOpen(true)}
-        onOpenTrash={() => {
-          const f: FilterState = { type: 'trash' };
-          setFilter(f);
-          void loadSidebarAndList(f);
+        onOpenSettings={() => selectSidebarFilter({ type: 'settings' }, false)}
+        onQuickCapture={() => {
+          setMobileNavOpen(false);
+          setQuickCaptureOpen(true);
         }}
+        onOpenTrash={() => selectSidebarFilter({ type: 'trash' })}
       />
 
       <QuickCaptureModal

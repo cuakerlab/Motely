@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   Copy,
   Edit3,
@@ -113,6 +114,7 @@ export function VaultView({
     notes: '',
   });
   const [saving, setSaving] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [revOpen, setRevOpen] = useState(false);
   const [revisions, setRevisions] = useState<
@@ -130,6 +132,7 @@ export function VaultView({
       setSelectedId(focusItemId);
       setShowTrash(false);
       setEditingId(null);
+      setMobileDetailOpen(true);
     }
   }, [focusItemId]);
 
@@ -201,6 +204,7 @@ export function VaultView({
     setShowTrash(false);
     setRevOpen(false);
     setEditingId('new');
+    setMobileDetailOpen(true);
     setDraft({
       type: 'login',
       title: '',
@@ -218,6 +222,7 @@ export function VaultView({
   const startEdit = (item: DecryptedVaultItem) => {
     setRevOpen(false);
     setEditingId(item.id);
+    setMobileDetailOpen(true);
     setDraft({
       type: item.payload.type,
       title: item.payload.title,
@@ -346,7 +351,7 @@ export function VaultView({
   const pwStrength = secretPw ? calcPasswordStrength(secretPw.v) : null;
 
   return (
-    <div className="vault-shell">
+    <div className={`vault-shell ${mobileDetailOpen ? 'mobile-detail-open' : 'mobile-detail-closed'}`}>
       <div className="vault-list-pane">
         <div className="vh">
           <div className="vh-top" data-tauri-drag-region>
@@ -372,7 +377,10 @@ export function VaultView({
                 const next = !showTrash;
                 setShowTrash(next);
                 setEditingId(null);
-                if (next) void loadTrash();
+                if (next) {
+                  setMobileDetailOpen(true);
+                  void loadTrash();
+                }
               }}
             >
               <Trash2 size={15} />
@@ -420,6 +428,7 @@ export function VaultView({
                   setEditingId(null);
                   setRevOpen(false);
                   setSelectedId(it.id);
+                  setMobileDetailOpen(true);
                 }}
               >
                 <span className="v-avatar" style={{ background: pickColor(it.id) }}>
@@ -437,6 +446,19 @@ export function VaultView({
       </div>
 
       <div className="vault-detail-pane">
+        <div className="mobile-subbar">
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={() => {
+              setMobileDetailOpen(false);
+              setShowTrash(false);
+              setEditingId(null);
+            }}
+          >
+            <ArrowLeft size={14} /> 返回列表
+          </button>
+        </div>
         {showTrash ? (
           <div className="vd-inner">
             <div className="k-label">// VAULT TRASH</div>

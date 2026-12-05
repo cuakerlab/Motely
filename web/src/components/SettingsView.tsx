@@ -574,8 +574,8 @@ export function SettingsView({
               <div className="nl-empty">暂无审计记录</div>
             ) : (
               auditList.map((a) => (
-                <div key={a.id} className="st-row" style={{ paddingBlock: 10 }}>
-                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)', width: 150, flex: 'none' }}>
+                <div key={a.id} className="st-row st-audit-row" style={{ paddingBlock: 10 }}>
+                  <span className="mono st-audit-time" style={{ fontSize: 11.5, color: 'var(--faint)', width: 150, flex: 'none' }}>
                     {new Date(a.at).toLocaleString()}
                   </span>
                   <span style={{ flex: 1, color: a.ok ? 'var(--text)' : 'var(--red)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -784,9 +784,9 @@ export function SettingsView({
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          <div style={{ flex: 1, minWidth: 200 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <code style={{ fontSize: 12 }}>{b.name}</code>
+                              <code style={{ fontSize: 12, wordBreak: 'break-all' }}>{b.name}</code>
                               <span className={`st-badge ${badge.tone ?? ''}`}>{badge.text}</span>
                             </div>
                             <div style={{ fontSize: 11.5, color: 'var(--faint)', marginTop: 2 }}>
