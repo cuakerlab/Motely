@@ -34,21 +34,34 @@ struct Index {
   @State webMissingError: boolean = false;
 
   onBackPress(): boolean | void {
-    this.controller.runJavaScript(
-      '(function(){return (typeof window.__MOTELY_HANDLE_BACK__ === "function" && window.__MOTELY_HANDLE_BACK__()) ? "1" : "0";})()',
-      (err, result) => {
-        if (!err && result === '"1"') {
-          return;
-        }
+    // 兜底：网页未处理返回时后退；无历史则退到后台
+    const fallback = (): void => {
+      try {
         if (this.controller.accessBackward()) {
           this.controller.backward();
           return;
         }
-        this.hostContext?.moveAbilityToBackground().catch(() => {
-          this.hostContext?.terminateSelf().catch(() => {});
-        });
-      },
-    );
+      } catch {
+        // 控制器尚未绑定 Web 组件，忽略
+      }
+      this.hostContext?.moveAbilityToBackground().catch(() => {
+        this.hostContext?.terminateSelf().catch(() => {});
+      });
+    };
+    try {
+      this.controller.runJavaScript(
+        '(function(){return (typeof window.__MOTELY_HANDLE_BACK__ === "function" && window.__MOTELY_HANDLE_BACK__()) ? "1" : "0";})()',
+        (err, result) => {
+          if (!err && result === '"1"') {
+            return;
+          }
+          fallback();
+        },
+      );
+    } catch {
+      // runJavaScript 在控制器未绑定时抛 17100001，此时直接走兜底
+      fallback();
+    }
     return true;
   }
 
@@ -113,7 +126,18 @@ struct Index {
     try {
       bytes = this.hostContext.resourceManager.getRawFileContentSync(rawFilePath);
     } catch {
-      // SPA 路由回退 index.html
+      // 仅对 SPA 路由（无扩展名）回退 index.html；
+      // 静态资源缺失必须显式 404，否则会以 text/html 返回，MIME 被浏览器拦截导致整页白屏
+      if (/\.[a-z0-9]+$/i.test(cleanRel)) {
+        hilog.error(LOG_DOMAIN, LOG_TAG, '缺少内置静态资源: %{public}s', rawFilePath);
+        res.setResponseCode(404);
+        res.setReasonMessage('Not Found');
+        res.setResponseData('Web bundle asset missing. Run apps/harmony/scripts/sync-web.sh');
+        res.setResponseMimeType('text/plain');
+        res.setResponseEncoding('utf-8');
+        res.setResponseIsReady(true);
+        return res;
+      }
       rawFilePath = 'web/index.html';
       try {
         bytes = this.hostContext.resourceManager.getRawFileContentSync(rawFilePath);
@@ -246,8 +270,10 @@ struct Index {
           .javaScriptProxy(this.bridge ? {
             object: this.bridge,
             name: '__MOTELY_HARMONY__',
-            methodList: [],
-            asyncMethodList: HARMONY_BRIDGE_METHODS,
+            // 关键：ArkWeb 的 asyncMethodList 方法无法把返回值送达 JS（JS 侧只会拿到调用句柄 0），
+            // 需要返回值的桥方法必须注册在同步 methodList 中；原生方法返回 Promise，
+            // 由 JS 侧 await / .then() 承接。
+            methodList: HARMONY_BRIDGE_METHODS,
             controller: this.controller,
           } : undefined)
           .onInterceptRequest((event) => {

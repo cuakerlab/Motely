@@ -33,16 +33,19 @@ export class NetClient {
 
   async init(): Promise<void> {
     const savedUrl = this.store.getServerUrl();
-    if (savedUrl) {
-      try {
-        const normalized = normalizeServerUrl(savedUrl);
-        this.cachedServerUrl = normalized;
-        await this.preloadSession(normalized);
-      } catch {
-        this.cachedServerUrl = null;
-        this.cachedSessionToken = null;
-      }
+    if (!savedUrl) {
+      return;
     }
+    let normalized: string;
+    try {
+      normalized = normalizeServerUrl(savedUrl);
+    } catch {
+      this.cachedServerUrl = null;
+      this.cachedSessionToken = null;
+      return;
+    }
+    this.cachedServerUrl = normalized;
+    await this.preloadSession(normalized);
   }
 
   getServerUrl(): string | null {
@@ -50,8 +53,19 @@ export class NetClient {
       return this.cachedServerUrl;
     }
     const stored = this.store.getServerUrl();
-    this.cachedServerUrl = stored;
-    return stored;
+    if (!stored) {
+      return null;
+    }
+    // 必须与 setServerUrl 写入时使用同一套规范化结果，
+    // 否则会话账号键（SHA256(serverUrl)）不一致会导致登出删错键、令牌读不回来
+    let normalized = stored;
+    try {
+      normalized = normalizeServerUrl(stored);
+    } catch {
+      normalized = stored;
+    }
+    this.cachedServerUrl = normalized;
+    return normalized;
   }
 
   hasSession(): boolean {
@@ -78,6 +92,11 @@ export class NetClient {
   private async preloadSession(serverUrl: string): Promise<void> {
     const account = await sessionAccountFor(serverUrl);
     const token = await this.store.getSecret(account);
+    // 服务器地址在读取期间被并发改写时，丢弃这次过期的结果，
+    // 否则旧服务器的令牌会覆盖新服务器刚载入的会话
+    if (this.cachedServerUrl !== serverUrl) {
+      return;
+    }
     this.cachedSessionToken = token && token.trim().length > 0 ? token.trim() : null;
   }
 
@@ -128,6 +147,11 @@ export class NetClient {
         }
       } catch {
         throw new Error('目标地址不是有效的 Motely 服务');
+      }
+      if (!ok) {
+        // 与 Tauri 端 (net.rs probe_server) 语义对齐：
+        // 能返回 JSON 但 ok != true 说明不是 Motely 服务端，必须明确报错而不是当作连接成功
+        throw new Error('目标服务未返回 ok: true，请确认是否为 Motely 服务端');
       }
       return {
         ok,
@@ -183,6 +207,7 @@ export class NetClient {
       const status = res.responseCode;
       const resHeaders = normalizeResponseHeaders(res.header);
       const cookieTok = extractSessionFromSetCookies(res.header);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'httpRequest %{public}s %{public}s -> %{public}d', req.method, relPath, status);
 
       let body = '';
       if (expectBase64) {
@@ -192,10 +217,16 @@ export class NetClient {
           await this.maybeUpdateSession(serverUrl, relPath, status, '', cookieTok);
         } else {
           const decodedErr = this.decoder.decodeToString(bytes);
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'httpRequest %{public}s %{public}s 失败 %{public}d: %{public}s',
+            req.method, relPath, status, decodedErr.slice(0, 300));
           await this.maybeUpdateSession(serverUrl, relPath, status, decodedErr, cookieTok);
         }
       } else {
         body = responseResultToText(res.result, this.decoder);
+        if (status < 200 || status >= 300) {
+          hilog.error(LOG_DOMAIN, LOG_TAG, 'httpRequest %{public}s %{public}s 失败 %{public}d: %{public}s',
+            req.method, relPath, status, body.slice(0, 300));
+        }
         await this.maybeUpdateSession(serverUrl, relPath, status, body, cookieTok);
       }
 
@@ -206,6 +237,8 @@ export class NetClient {
         is_base64: expectBase64,
       };
     } catch (err) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'httpRequest %{public}s %{public}s 异常: %{public}s',
+        req.method, relPath, formatErr(err));
       throw new Error(`网络请求失败: ${formatErr(err)}`);
     } finally {
       client.destroy();
@@ -282,7 +315,9 @@ export class NetClient {
       const resHeaders = normalizeResponseHeaders(res.header);
       const mimeType = resHeaders['content-type'] || 'application/octet-stream';
       const bytes = responseResultToBytes(res.result, this.encoder);
-      if (res.responseCode === 401) {
+      if (res.responseCode < 200 || res.responseCode >= 300) {
+        // 与 Tauri 端 (net.rs) 语义对齐：非 2xx 时同步刷新会话状态，
+        // 401 会清掉本地令牌，Web 侧据此跳回登录页
         const errText = this.decoder.decodeToString(bytes);
         await this.maybeUpdateSession(serverUrl, relPath, res.responseCode, errText, undefined);
       }
@@ -299,7 +334,10 @@ export class NetClient {
   async downloadBytesB64(path: string): Promise<string> {
     const fetched = await this.fetchAssetBytes(path);
     if (fetched.status < 200 || fetched.status >= 300) {
-      throw new Error(`下载失败: HTTP ${fetched.status}`);
+      // 必须使用 __MOTELY_HTTP__:{status}:{text} 契约，
+      // Web 侧 (api/client.ts) 依赖该前缀还原状态码并触发 401 登出处理
+      const text = this.decoder.decodeToString(fetched.bytes);
+      throw new Error(`__MOTELY_HTTP__:${fetched.status}:${text}`);
     }
     return this.base64.encodeToStringSync(fetched.bytes);
   }
@@ -456,6 +494,18 @@ function sanitizeAsciiHeaderValue(raw: string, fallback: string): string {
   return collapsed.length > 0 ? collapsed : fallback;
 }
 
+/**
+ * 取 PATCH 方法值。
+ * http.RequestMethod.PATCH 自 API 26 起才由系统 http 模块导出，
+ * 在更早的运行时上取到的是 undefined；此处回落到同值字符串，
+ * 保证 compatibleSdkVersion = 12 的设备也能正确发送 PATCH。
+ */
+function patchRequestMethod(): http.RequestMethod {
+  const methods = http.RequestMethod as Record<string, string>;
+  const value = methods['PATCH'];
+  return (value ?? 'PATCH') as http.RequestMethod;
+}
+
 function mapHttpMethod(method: string): http.RequestMethod {
   const upper = method.trim().toUpperCase();
   switch (upper) {
@@ -463,6 +513,12 @@ function mapHttpMethod(method: string): http.RequestMethod {
       return http.RequestMethod.POST;
     case 'PUT':
       return http.RequestMethod.PUT;
+    case 'PATCH':
+      // 笔记保存走 PATCH /api/notes/:id，缺少此分支会被降级成 GET，
+      // 请求虽然返回 200，但内容根本不会落库
+      // http.RequestMethod.PATCH 自 API 26 起才出现在运行时枚举中，
+      // 而本工程 compatibleSdkVersion 为 12，故对缺失场景回落到同值字符串
+      return patchRequestMethod();
     case 'DELETE':
       return http.RequestMethod.DELETE;
     case 'HEAD':
@@ -474,8 +530,7 @@ function mapHttpMethod(method: string): http.RequestMethod {
   }
 }
 
-function hasHeaderCaseInsensitive(headers: Record<string, string>, targetKey: string): boolean {
-  const lower = targetKey.toLowerCase();
+function hasHeaderCaseInsensitive(headers: Record<string, string>, targetKey: string): boolean {  const lower = targetKey.toLowerCase();
   const keys = Object.keys(headers);
   for (let i = 0; i < keys.length; i++) {
     if (keys[i].toLowerCase() === lower) {

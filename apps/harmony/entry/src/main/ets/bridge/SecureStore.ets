@@ -76,6 +76,15 @@ export class SecureStore {
       return;
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'AssetStore 写入降级至沙箱存储: %{public}s', JSON.stringify(err));
+      // AssetStore 里可能还留着同 alias 的旧条目，
+      // 而 getSecret 优先读 AssetStore —— 不清掉的话会读回旧令牌，导致重新登录后仍 401
+      try {
+        const staleQuery: asset.AssetMap = new Map();
+        staleQuery.set(asset.Tag.ALIAS, this.textEncoder.encodeInto(aliasKey));
+        await asset.remove(staleQuery);
+      } catch {
+        // 无旧条目或移除失败，忽略
+      }
     }
     this.setFallbackSecret(aliasKey, secret);
   }
@@ -107,7 +116,9 @@ export class SecureStore {
       query.set(asset.Tag.ALIAS, this.textEncoder.encodeInto(aliasKey));
       await asset.remove(query);
     } catch (err) {
-      hilog.debug(LOG_DOMAIN, LOG_TAG, 'AssetStore 删除跳过: %{public}s', JSON.stringify(err));
+      // 24000002 = NOT_FOUND 属正常情况；其余情况需可见，
+      // 否则 AssetStore 残留令牌会在下次启动时被读回来，导致「注销后会话复活」
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'AssetStore 删除跳过: %{public}s', JSON.stringify(err));
     }
     this.removeFallbackSecret(aliasKey);
   }
