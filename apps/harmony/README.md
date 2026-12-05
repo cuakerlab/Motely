@@ -27,7 +27,9 @@ apps/harmony/
 │       │   └── pages/         # Index.ets ArkWeb 容器与资源/文件拦截器
 │       └── resources/rawfile/web/  # 由 scripts/sync-web.sh 同步的 web/dist（git 忽略）
 ├── hvigor/                    # Hvigor 构建配置
-└── scripts/sync-web.sh        # 构建 web/ 并同步至鸿蒙 rawfile 资源目录
+└── scripts/
+    ├── sync-web.sh            # 构建 web/ 并同步至鸿蒙 rawfile 资源目录
+    └── build-install.sh       # 一键构建签名 HAP + 安装到真机
 ```
 
 ---
@@ -48,7 +50,19 @@ cd /path/to/Motely
 ./apps/harmony/scripts/sync-web.sh
 ```
 
-### 2. 命令行编译未签名调试包（HAP）
+### 2. 一键构建 + 安装到真机（推荐）
+
+```bash
+cd /path/to/Motely
+./apps/harmony/scripts/build-install.sh            # 构建 + 安装 + 启动
+./apps/harmony/scripts/build-install.sh --sync     # 先重新同步 web/dist 再构建
+./apps/harmony/scripts/build-install.sh --build-only
+```
+
+脚本会自动完成：定位 DevEco Studio 工具链 → 编译签名 HAP → 打印当前签名到期时间 → 用 `hdc` 安装到已连接设备并拉起应用。
+产物位于 `apps/harmony/entry/build/default/outputs/default/entry-default-signed.hap`。
+
+### 3. 命令行编译未签名调试包（HAP）
 
 以 macOS 默认安装的 DevEco Studio 工具链为例：
 
@@ -63,6 +77,56 @@ hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-dae
 
 编译产物位于 `apps/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
-### 3. 真机或模拟器运行
+### 4. 真机或模拟器运行
 
 用 **DevEco Studio** 打开 `apps/harmony` 目录，配置自动签名（`File → Project Structure → Signing Configs → Automatically generate signature`）后直接点击 **Run** 即可安装到真机或鸿蒙模拟器调试。
+
+---
+
+## 打包分发与签名有效期
+
+### 调试签名的有效期限制
+
+DevEco Studio 自动生成的**调试签名**由两部分组成：
+
+| 凭据 | 位置 | 有效期 |
+|---|---|---|
+| 调试证书 `.cer` | `~/.ohos/config/default_harmony_*.cer` | 长期（签发即长期有效） |
+| 调试描述文件 `.p7b` | `~/.ohos/config/default_harmony_*.p7b` | **约 30 天** |
+
+**描述文件到期后签名即失效**，已安装的应用无法再启动或更新，必须重新签名并重装。
+`build-install.sh` 每次执行都会打印当前描述文件的到期时间，避免装完才发现包已过期。
+
+调试签名的包在设备上还需开启**开发者模式**才能安装与运行。
+
+### 长期自用：不需要上架官方商店
+
+个人长期使用**无需发布到 AppGallery**。只要用「发布证书 + 发布描述文件」自签名，即可直接 `hdc install` 侧载：
+
+1. 注册 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html) 个人开发者账号并完成实名认证；
+2. 在「我的应用 → 应用管理 → 证书管理」中创建**发布证书**（下载 `.cer` 与 `.p12`）；
+3. 在「版本管理 → 描述文件」中创建**发布描述文件**（`.p7b`），绑定目标设备 UDID，类型选「预览」或「正式」；
+4. 将两份凭据填入 `apps/harmony/build-profile.json5` 的 `signingConfigs`：
+
+```json5
+{
+  "name": "default",
+  "type": "HarmonyOS",
+  "material": {
+    "certpath": "/path/to/release.cer",
+    "keyAlias": "releaseKey",
+    "keyPassword": "<p12 密码>",
+    "profile": "/path/to/release.p7b",
+    "signAlg": "SHA256withECDSA",
+    "storeFile": "/path/to/release.p12",
+    "storePassword": "<p12 密码>"
+  }
+}
+```
+
+5. 重新执行 `./apps/harmony/scripts/build-install.sh`。
+
+发布描述文件有效期最长可达 **3 年**，期间可直接覆盖安装升级，**不需要上架、不需要审核**。
+若使用发布证书签名，设备也可以**关闭开发者模式**正常运行。
+
+> 提示：发布描述文件绑定了设备 UDID，换机需要重新创建并填写新的 UDID。

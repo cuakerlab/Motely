@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#
+# 一键构建并安装 Motely 鸿蒙客户端到已连接设备。
+#
+#   ./apps/harmony/scripts/build-install.sh            # 构建 + 安装 + 启动
+#   ./apps/harmony/scripts/build-install.sh --sync     # 先重新同步 web/dist 再构建
+#   ./apps/harmony/scripts/build-install.sh --build-only
+#
+# 产物：apps/harmony/entry/build/default/outputs/default/entry-default-signed.hap
+#
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HARMONY_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+ROOT_DIR="$(cd "${HARMONY_DIR}/../.." && pwd)"
+
+DEVECO_APP="${DEVECO_APP:-/Applications/DevEco-Studio.app}"
+export DEVECO_SDK_HOME="${DEVECO_SDK_HOME:-${DEVECO_APP}/Contents/sdk}"
+export PATH="${DEVECO_APP}/Contents/tools/node/bin:${DEVECO_APP}/Contents/tools/hvigor/bin:${DEVECO_APP}/Contents/tools/ohpm/bin:${PATH}"
+
+HDC="${DEVECO_APP}/Contents/sdk/default/openharmony/toolchains/hdc"
+BUNDLE="space.aiepoch.motely"
+HAP="${HARMONY_DIR}/entry/build/default/outputs/default/entry-default-signed.hap"
+
+SYNC_WEB=0
+BUILD_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --sync) SYNC_WEB=1 ;;
+    --build-only) BUILD_ONLY=1 ;;
+    *) echo "未知参数: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if [[ ! -d "${DEVECO_SDK_HOME}" ]]; then
+  echo "✗ 未找到 HarmonyOS SDK: ${DEVECO_SDK_HOME}" >&2
+  echo "  请安装 DevEco Studio，或用 DEVECO_APP / DEVECO_SDK_HOME 指定路径。" >&2
+  exit 1
+fi
+
+if [[ "${SYNC_WEB}" -eq 1 ]]; then
+  echo "==> 同步 web 前端产物 ..."
+  "${SCRIPT_DIR}/sync-web.sh"
+fi
+
+echo "==> 构建 HAP ..."
+cd "${HARMONY_DIR}"
+hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+
+if [[ ! -f "${HAP}" ]]; then
+  echo "✗ 未生成签名包: ${HAP}" >&2
+  exit 1
+fi
+
+# 打印签名有效期，避免装完才发现包已过期
+PROFILE="$(ls "${HOME}/.ohos/config/"*"${BUNDLE}"*".p7b" 2>/dev/null | head -1 || true)"
+if [[ -z "${PROFILE}" ]]; then
+  PROFILE="$(ls -t "${HOME}/.ohos/config/"*.p7b 2>/dev/null | head -1 || true)"
+fi
+if [[ -n "${PROFILE}" ]]; then
+  EXPIRY="$(python3 - "${PROFILE}" <<'PY' 2>/dev/null || true
+import json, re, subprocess, sys, datetime
+out = subprocess.run(['openssl', 'pkcs7', '-inform', 'DER', '-in', sys.argv[1], '-print', '-noout'],
+                     capture_output=True, text=True).stdout
+m = re.search(r'd\.data:(.*)', out, re.S)
+if not m:
+    raise SystemExit(0)
+hexs = []
+for line in m.group(1).split('\n'):
+    # 行格式： "  0000 - 7b 22 ... 6f-6e 2d 6e 61 6d 65 22   {"version-name""
+    # 十六进制列与 ASCII 列之间用 2 个以上空格分隔，'-' 是列内折行标记
+    mm = re.match(r'^\s*[0-9a-f]{4}\s*-\s*(.*)$', line)
+    if mm:
+        hexs.append(re.sub(r'[^0-9a-f]', '', re.split(r'\s{2,}', mm.group(1))[0]))
+raw = bytes.fromhex(''.join(hexs)).decode('utf-8', 'ignore')
+d = json.JSONDecoder().raw_decode(raw.lstrip())[0]
+v = d.get('validity', {})
+print(datetime.datetime.fromtimestamp(int(v['not-after'])).strftime('%Y-%m-%d %H:%M'))
+PY
+)"
+  if [[ -n "${EXPIRY}" ]]; then
+    echo "==> 签名描述文件到期时间: ${EXPIRY}"
+    echo "    (调试签名有效期约 30 天；到期后需在 DevEco Studio 重新自动签名并重装)"
+  fi
+fi
+
+if [[ "${BUILD_ONLY}" -eq 1 ]]; then
+  echo "✔ 构建完成（未安装）: ${HAP}"
+  exit 0
+fi
+
+if [[ ! -x "${HDC}" ]]; then
+  echo "✗ 未找到 hdc: ${HDC}" >&2
+  exit 1
+fi
+
+TARGETS="$("${HDC}" list targets 2>/dev/null | tr -d '\r' | grep -v '^$')"
+if [[ -z "${TARGETS}" ]]; then
+  echo "✗ 没有检测到已连接的设备，请插好数据线并开启 USB 调试。" >&2
+  echo "  构建产物: ${HAP}"
+  exit 1
+fi
+echo "==> 目标设备: $(echo "${TARGETS}" | tr '\n' ' ')"
+
+echo "==> 安装 ..."
+"${HDC}" install -r "${HAP}"
+
+echo "==> 启动 ..."
+"${HDC}" shell aa start -a EntryAbility -b "${BUNDLE}" || true
+
+echo
+echo "✔ 完成"
+echo "  安装包: ${HAP}"
+echo "  包名:   ${BUNDLE}"
