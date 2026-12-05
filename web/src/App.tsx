@@ -1312,17 +1312,19 @@ export function App() {
       }
       busy = true;
       try {
-        const shared = await nativeConsumeSharedFile();
-        if (!shared) {
+        const sharedList = await nativeConsumeSharedFile();
+        if (!sharedList || !sharedList.length) {
           return;
         }
-        const bytes = base64ToBytes(shared.bytes_b64);
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        const file = new File([copy.buffer], shared.name || 'shared.bin', {
-          type: shared.mime || 'application/octet-stream',
-        });
-        await insertSharedFile(file);
+        for (const shared of sharedList) {
+          const bytes = base64ToBytes(shared.bytes_b64);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const file = new File([copy.buffer], shared.name || 'shared.bin', {
+            type: shared.mime || 'application/octet-stream',
+          });
+          await insertSharedFile(file);
+        }
       } catch (err) {
         toast(err instanceof Error ? err.message : '接收分享内容失败');
       } finally {

@@ -304,9 +304,9 @@ export async function nativeUploadMultipart(params: NativeUploadParams): Promise
 
 /**
  * 取走系统分享进来的文件（仅鸿蒙端支持）。
- * 没有待处理分享时返回 null。
+ * 没有待处理分享时返回 null；批量分享会一次返回多个。
  */
-export async function nativeConsumeSharedFile(): Promise<NativeSharedFile | null> {
+export async function nativeConsumeSharedFile(): Promise<NativeSharedFile[] | null> {
   if (getRuntime() !== 'harmony') {
     return null;
   }
@@ -314,11 +314,20 @@ export async function nativeConsumeSharedFile(): Promise<NativeSharedFile | null
   if (!raw) {
     return null;
   }
-  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as NativeSharedFile | null;
-  if (!parsed || !parsed.bytes_b64) {
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as
+    | NativeSharedFile
+    | NativeSharedFile[]
+    | null;
+  if (!parsed) {
     return null;
   }
-  return parsed;
+  // 原生层返回数组（可能批量分享）；兼容旧版返回单个对象
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  const valid = list.filter((item) => item && item.bytes_b64);
+  if (!valid.length) {
+    return null;
+  }
+  return valid;
 }
 
 export async function nativeDownloadBytes(path: string): Promise<ArrayBuffer> {

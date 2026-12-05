@@ -67,12 +67,18 @@ export default class EntryAbility extends UIAbility {
    * 再通知 Web 层取件并插入笔记。
    */
   private handleShareWant(want: Want): void {
-    const uri = extractSharedUri(want);
-    if (!uri) {
+    const uris = extractSharedUris(want);
+    if (uris.length === 0) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '收到分享但未找到文件 URI');
       return;
     }
-    hilog.info(LOG_DOMAIN, LOG_TAG, '收到系统分享文件');
-    this.systemActions.enqueueSharedFile(uri).then(() => {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '收到系统分享文件, 数量: %{public}d', uris.length);
+    // 逐个落地到缓存，再一次性通知 Web 层取件
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < uris.length; i++) {
+      tasks.push(this.systemActions.enqueueSharedFile(uris[i]));
+    }
+    Promise.all(tasks).then(() => {
       const cur = AppStorage.get<number>(APP_KEY_SHARED_TICK) ?? 0;
       AppStorage.setOrCreate(APP_KEY_SHARED_TICK, cur + 1);
     }).catch((err: Error) => {
@@ -151,27 +157,57 @@ export default class EntryAbility extends UIAbility {
 }
 
 /**
- * 从分享 Want 中取出文件 URI。
+ * 从分享 Want 中取出文件 URI 列表。
  * 不同来源应用传入的字段不完全一致，这里做兼容：
- * want.uri、parameters.fileUri、parameters.uri、parameters.key_fileUri。
+ * want.uri、parameters.fileUri、parameters.uri、parameters.key_fileUri、
+ * parameters.key_uri；批量分享则走 parameters.key_uriList / parameters.uriList。
  */
-function extractSharedUri(want: Want): string | null {
+function extractSharedUris(want: Want): string[] {
+  const result: string[] = [];
   try {
     const params = want.parameters;
-    const candidates: Array<string | undefined> = [
+    const singles: Array<string | undefined> = [
       want.uri,
       params ? (params['fileUri'] as string) : undefined,
       params ? (params['uri'] as string) : undefined,
       params ? (params['key_fileUri'] as string) : undefined,
+      params ? (params['key_uri'] as string) : undefined,
     ];
-    for (let i = 0; i < candidates.length; i++) {
-      const item = candidates[i];
-      if (typeof item === 'string' && item.length > 0) {
-        return item;
+    for (let i = 0; i < singles.length; i++) {
+      const item = singles[i];
+      if (typeof item === 'string' && item.length > 0 && result.indexOf(item) < 0) {
+        result.push(item);
+      }
+    }
+    // 批量分享：uriList 数组
+    const lists: Array<string | undefined> = [
+      params ? (params['key_uriList'] as string) : undefined,
+      params ? (params['uriList'] as string) : undefined,
+    ];
+    for (let i = 0; i < lists.length; i++) {
+      const raw = lists[i];
+      if (!raw) {
+        continue;
+      }
+      let arr: string[] = [];
+      try {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) {
+          arr = parsed;
+        }
+      } catch {
+        // 也可能是逗号分隔
+        arr = raw.split(',');
+      }
+      for (let j = 0; j < arr.length; j++) {
+        const u = arr[j];
+        if (typeof u === 'string' && u.length > 0 && result.indexOf(u) < 0) {
+          result.push(u);
+        }
       }
     }
   } catch {
     // ignore
   }
-  return null;
+  return result;
 }

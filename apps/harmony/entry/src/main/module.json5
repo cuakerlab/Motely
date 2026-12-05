@@ -25,18 +25,275 @@
         "skills": [
           {
             "entities": [
-              "entity.system.home"
-            ],
-            "actions": [
-              "action.system.home"
-            ]
-          },
-          {
-            "entities": [
               "entity.system.share"
             ],
             "actions": [
               "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "image/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "utd": "general.image",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "video/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.video",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "audio/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.audio",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "text/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "application/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.archive",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.document",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.composite-object",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "image/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "utd": "general.image",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "video/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.video",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "type": "audio/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.audio",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "type": "text/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "utd": "general.text",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "application/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.archive",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.document",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.composite-object",
+                "maxFileSupported": 9
+              }
+            ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "image/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "utd": "general.image",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "video/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.video",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "audio/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.audio",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "type": "text/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "utd": "general.text",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "file",
+                "type": "application/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.archive",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.document",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "file",
+                "utd": "general.composite-object",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "image/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "utd": "general.image",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "video/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.video",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "type": "audio/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.audio",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "type": "text/*",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "utd": "general.text",
+                "maxFileSupported": 9
+              },
+              {
+                "scheme": "content",
+                "type": "application/*",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.archive",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.document",
+                "maxFileSupported": 1
+              },
+              {
+                "scheme": "content",
+                "utd": "general.composite-object",
+                "maxFileSupported": 9
+              }
             ]
           }
         ]

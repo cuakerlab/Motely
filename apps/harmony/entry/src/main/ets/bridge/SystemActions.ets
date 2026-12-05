@@ -151,36 +151,44 @@ export class SystemActions {
     hilog.info(LOG_DOMAIN, LOG_TAG, '已缓存分享文件: %{public}s', baseName);
   }
 
-  /** Web 层取件：返回最近一个待处理的分享文件（base64），没有则返回空串 */
+  /** Web 层取件：返回全部待处理的分享文件（base64），没有则返回空串 */
   async consumeSharedFile(): Promise<string> {
-    const item = this.pendingShared.shift();
-    if (!item) {
+    const items = this.pendingShared.splice(0, this.pendingShared.length);
+    if (items.length === 0) {
       return '';
     }
-    let file: fileIo.File | null = null;
-    try {
-      file = fileIo.openSync(item.path, fileIo.OpenMode.READ_ONLY);
-      const stat = fileIo.statSync(file.fd);
-      const buffer = new ArrayBuffer(stat.size);
-      fileIo.readSync(file.fd, buffer);
-      const bytes = new Uint8Array(buffer);
-      const b64 = this.base64.encodeToStringSync(bytes);
-      const payload: SharedFilePayload = { name: item.name, mime: item.mime, bytes_b64: b64 };
-      return JSON.stringify(payload);
-    } finally {
-      if (file) {
+    const payloads: SharedFilePayload[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      let file: fileIo.File | null = null;
+      try {
+        file = fileIo.openSync(item.path, fileIo.OpenMode.READ_ONLY);
+        const stat = fileIo.statSync(file.fd);
+        const buffer = new ArrayBuffer(stat.size);
+        fileIo.readSync(file.fd, buffer);
+        const bytes = new Uint8Array(buffer);
+        const b64 = this.base64.encodeToStringSync(bytes);
+        const payload: SharedFilePayload = { name: item.name, mime: item.mime, bytes_b64: b64 };
+        payloads.push(payload);
+      } finally {
+        if (file) {
+          try {
+            fileIo.closeSync(file);
+          } catch {
+            // ignore
+          }
+        }
         try {
-          fileIo.closeSync(file);
+          fileIo.unlinkSync(item.path);
         } catch {
-          // ignore
+          // 缓存清理失败不影响主流程
         }
       }
-      try {
-        fileIo.unlinkSync(item.path);
-      } catch {
-        // 缓存清理失败不影响主流程
-      }
     }
+    if (payloads.length === 0) {
+      return '';
+    }
+    return JSON.stringify(payloads);
   }
 }
 
