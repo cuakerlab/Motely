@@ -438,18 +438,50 @@ export function App() {
               ? { pinned: true }
               : undefined;
 
-      const [h, nbs, tagList, trashOrNotes] = await Promise.all([
-        api.health(),
-        api.notebooks(),
-        api.tags(),
-        f.type === 'trash'
-          ? api.trash()
-          : needNotes
-            ? api.notes(noteParams)
-            : Promise.resolve(null),
-      ]);
+      // 健康检查不阻塞列表渲染：每次刷新都探活会白白多付一次跨洋握手，
+      // 而链路健康与否由下面这些真实业务请求自己就能反映出来。
+      void api
+        .health()
+        .then((h) => setOnline(h.ok))
+        .catch(() => setOnline(false));
 
-      setOnline(h.ok);
+      // 首屏（全部笔记）走聚合接口：一次请求拿回列表 + 笔记本 + 标签，
+      // 省掉两次跨洋握手与隧道建连。服务端尚未升级到该接口时自动降级。
+      let nbs: Notebook[];
+      let tagList: TagCount[];
+      let trashOrNotes: NoteSummary[] | null;
+
+      if (f.type === 'all' && needNotes) {
+        try {
+          const bs = await api.bootstrap();
+          nbs = bs.notebooks;
+          tagList = bs.tags;
+          trashOrNotes = bs.notes;
+        } catch {
+          const [n, t, list] = await Promise.all([
+            api.notebooks(),
+            api.tags(),
+            api.notes(noteParams),
+          ]);
+          nbs = n;
+          tagList = t;
+          trashOrNotes = list;
+        }
+      } else {
+        const [n, t, list] = await Promise.all([
+          api.notebooks(),
+          api.tags(),
+          f.type === 'trash'
+            ? api.trash()
+            : needNotes
+              ? api.notes(noteParams)
+              : Promise.resolve(null),
+        ]);
+        nbs = n;
+        tagList = t;
+        trashOrNotes = list;
+      }
+
       setNotebooks(nbs);
       setTags(tagList);
       void saveNotebooksCache(nbs);
@@ -1049,11 +1081,16 @@ export function App() {
     if (st?.initialized && st.authenticated) {
       setWorkspaceLoading(true);
       try {
-        const [list, vm] = await Promise.all([
-          loadSidebarAndList({ type: 'all' }),
-          api.vaultKeys().catch(() => null),
-        ]);
-        if (vm) setVaultMeta(vm);
+        // 保险库元数据不参与首屏阻塞：它只影响保险库入口的展示，
+        // 晚一点拿到也不影响笔记列表先出来。
+        void api
+          .vaultKeys()
+          .then((vm) => {
+            if (vm) setVaultMeta(vm);
+          })
+          .catch(() => null);
+
+        const list = await loadSidebarAndList({ type: 'all' });
         if (list[0]) {
           setOpeningNoteId(list[0].id);
           void openNote(list[0].id);

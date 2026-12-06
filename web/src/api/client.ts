@@ -703,6 +703,14 @@ export const api = {
   notebooks: () => req<Notebook[]>('/api/notebooks'),
   tags: () => req<TagCount[]>('/api/tags'),
   trash: () => req<NoteSummary[]>('/api/trash'),
+  /**
+   * 首屏聚合接口：一次拿回笔记列表、笔记本与标签。
+   * 客户端与服务端隔着跨洋链路，每个请求都要付一次 TLS 握手加隧道建连，
+   * 把首屏的三个查询合成一次能明显缩短加载时间。
+   * 服务端未升级到支持该接口时会返回 404，调用方需要能降级。
+   */
+  bootstrap: () =>
+    req<{ notes: NoteSummary[]; notebooks: Notebook[]; tags: TagCount[] }>('/api/bootstrap'),
   notes: (params?: { notebook?: string; tag?: string; pinned?: boolean }) => {
     const sp = new URLSearchParams();
     if (params?.notebook) sp.set('notebook', params.notebook);

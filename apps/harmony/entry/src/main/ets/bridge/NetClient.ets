@@ -4,6 +4,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SecureStore } from './SecureStore';
+import { compressImageIfNeeded } from './ImageCompressor';
 import {
   AssetFetchResult,
   NativeHttpReqPayload,
@@ -250,16 +251,31 @@ export class NetClient {
     const relPath = validateApiPath(req.path);
     const target = `${serverUrl}${relPath}`;
 
-    const fileBytes: Uint8Array = req.file_bytes
+    let fileBytes: Uint8Array = req.file_bytes
       ? req.file_bytes
       : this.base64.decodeSync(req.bytes_b64);
+    let fileName = req.file_name || 'upload.bin';
+    let mimeType = req.mime_type || 'application/octet-stream';
+
+    // 跨洋链路上有效上传带宽只有几十 KB/s，大图先缩放重编码再传。
+    // E2EE 附件在 Web 层已经加密，字节是密文，不能再压。
+    const isEncrypted = req.fields['e2ee'] === '1';
+    if (!isEncrypted) {
+      const compressed = await compressImageIfNeeded(fileBytes, mimeType, fileName);
+      if (compressed.changed) {
+        fileBytes = compressed.bytes;
+        fileName = compressed.fileName;
+        mimeType = compressed.mime;
+      }
+    }
+
     const boundary = `----MotelyHarmonyBoundary${Date.now().toString(16)}`;
     const bodyBuffer = buildMultipartBody(
       boundary,
       req.fields,
       req.file_field,
-      req.file_name,
-      req.mime_type || 'application/octet-stream',
+      fileName,
+      mimeType,
       fileBytes,
       this.encoder,
     );

@@ -87,6 +87,7 @@ pub fn build_router(
         .route("/api/backups/:name/restore", post(ops::restore_server_backup))
         .route("/api/notebooks", get(routes::list_notebooks))
         .route("/api/tags", get(routes::list_tags))
+        .route("/api/bootstrap", get(routes::bootstrap))
         .route("/api/trash", get(routes::list_trash))
         .route("/api/notes", get(routes::list_notes).post(routes::create_note))
         .route(

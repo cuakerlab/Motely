@@ -73,6 +73,28 @@ pub async fn list_notebooks(State(st): State<AppState>) -> Result<impl IntoRespo
     Ok(Json(list))
 }
 
+/// 首屏聚合接口：一次返回笔记列表、笔记本与标签。
+///
+/// 客户端与服务端之间隔着跨洋链路，每个 HTTP 请求都要付一次 TLS 握手
+/// 加上 frp 隧道建连的开销。首屏原本要并发打三个查询，合成一次之后
+/// 能明显缩短「正在同步你的笔记」骨架屏停留的时间。
+pub async fn bootstrap(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let (notes, notebooks, tags) = tokio::task::spawn_blocking(move || {
+        let notes = core.list_notes(None, None, false)?;
+        let notebooks = core.list_notebooks()?;
+        let tags = core.list_tags()?;
+        Ok::<_, CoreError>((notes, notebooks, tags))
+    })
+    .await
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(Json(json!({
+        "notes": notes,
+        "notebooks": notebooks,
+        "tags": tags,
+    })))
+}
+
 #[derive(Deserialize)]
 pub struct ListNotesQuery {
     pub notebook: Option<String>,

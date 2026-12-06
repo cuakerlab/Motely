@@ -7,6 +7,10 @@ use uuid::Uuid;
 
 use crate::AuthError;
 
+/// last_seen_at 的最小写入间隔（毫秒）。
+/// 每请求写一次会持续推高 WAL 并触发 checkpoint，写放大明显。
+const LAST_SEEN_WRITE_INTERVAL_MS: i64 = 60_000;
+
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
     pub device_id: String,
@@ -76,9 +80,13 @@ pub fn verify_session(conn: &Connection, token: &str) -> Result<Option<SessionIn
     );
     match res {
         Ok(info) => {
+            // 每个请求都写一次 last_seen_at 会让 WAL 持续膨胀并触发 checkpoint，
+            // 在跨洋链路上表现为偶发的长阻塞。这里节流到一分钟一次：
+            // last_seen_at 只是「设备最近在线」的粗略时间戳，精度要求很低。
             let _ = conn.execute(
-                "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2",
-                params![now, &info.device_id],
+                "UPDATE devices SET last_seen_at = ?1
+                 WHERE id = ?2 AND (last_seen_at IS NULL OR last_seen_at < ?3)",
+                params![now, &info.device_id, now - LAST_SEEN_WRITE_INTERVAL_MS],
             );
             Ok(Some(info))
         }
