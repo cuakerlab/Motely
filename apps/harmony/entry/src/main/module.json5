@@ -25,6 +25,22 @@
         "skills": [
           {
             "entities": [
+              "entity.system.launcher"
+            ],
+            "actions": [
+              "ohos.want.action.launch"
+            ]
+          },
+          {
+            "entities": [
+              "entity.system.home"
+            ],
+            "actions": [
+              "action.system.home"
+            ]
+          },
+          {
+            "entities": [
               "entity.system.share"
             ],
             "actions": [
