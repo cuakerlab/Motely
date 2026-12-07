@@ -13,6 +13,7 @@ import {
   Link2,
   Lock,
   Pin,
+  Share2,
   ShieldOff,
   Sparkles,
   Trash2,
@@ -40,6 +41,7 @@ interface Props {
   onCopyTitle: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
+  onShareNote: () => void;
   onCopyAiCollaboratePrompt: () => void;
   onCopyAiCollaborateLink: () => void;
   onRevokeAiGrants: () => void;
@@ -66,6 +68,7 @@ export function NoteContextMenu({
   onCopyTitle,
   onCopyMarkdown,
   onExportMarkdown,
+  onShareNote,
   onCopyAiCollaboratePrompt,
   onCopyAiCollaborateLink,
   onRevokeAiGrants,
@@ -252,6 +255,11 @@ export function NoteContextMenu({
       <button type="button" className="ctx-item" onClick={() => run(onExportMarkdown)}>
         <Download size={14} />
         <span>导出为 .md 文件</span>
+      </button>
+
+      <button type="button" className="ctx-item" onClick={() => run(onShareNote)}>
+        <Share2 size={14} />
+        <span>分享笔记…</span>
       </button>
 
       <div className="ctx-sep" />

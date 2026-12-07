@@ -23,6 +23,7 @@ import {
   Save,
   Search,
   Send,
+  Share2,
   Shield,
   Sparkles,
   Sun,
@@ -95,6 +96,7 @@ import {
 import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
+import { ShareModal } from './components/ShareModal';
 import { StepUpModal } from './components/StepUpModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
@@ -216,6 +218,12 @@ export function App() {
   const [localAtts, setLocalAtts] = useState<Record<string, AttachmentMeta>>({});
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shareTarget, setShareTarget] = useState<{
+    id: string;
+    title: string;
+    body_md: string;
+    is_locked: boolean;
+  } | null>(null);
   const [stepUpRetry, setStepUpRetry] = useState<(() => Promise<void>) | null>(null);
   const [lightbox, setLightbox] = useState<{ url: string; alt: string } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -3009,6 +3017,22 @@ export function App() {
                   <button
                     className="icon-btn"
                     disabled={!activeNote || isLockedNoteBlocked}
+                    onClick={() =>
+                      activeNote &&
+                      setShareTarget({
+                        id: draftRegistryRef.current.getRealId(activeNote.id),
+                        title,
+                        body_md: body,
+                        is_locked: activeNote.is_locked,
+                      })
+                    }
+                    title="分享笔记（复制到剪贴板 / 公开链接）"
+                  >
+                    <Share2 size={16} />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    disabled={!activeNote || isLockedNoteBlocked}
                     onClick={handleExportMd}
                     title="导出 Markdown"
                   >
@@ -3337,6 +3361,15 @@ export function App() {
         }}
       />
 
+      <ShareModal
+        open={Boolean(shareTarget)}
+        note={shareTarget}
+        online={online}
+        baseUrl={resolvePublicBaseUrl(serverUrl, auth?.public_domain)}
+        onClose={() => setShareTarget(null)}
+        onToast={toast}
+      />
+
       <VaultUnlockModal
         open={vaultModalOpen}
         vaultMeta={vaultMeta}
@@ -3575,6 +3608,16 @@ export function App() {
               type: 'text/markdown;charset=utf-8',
             });
             await saveFile(mdBlob, `${(resolved.title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
+          }}
+          onShareNote={async () => {
+            const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
+            if (!resolved) return;
+            setShareTarget({
+              id: draftRegistryRef.current.getRealId(resolved.note.id),
+              title: resolved.title,
+              body_md: resolved.body_md,
+              is_locked: resolved.note.is_locked,
+            });
           }}
           onCopyAiCollaboratePrompt={() => {
             const t = ctxMenu.note;

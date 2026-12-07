@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Globe,
   Key,
   Laptop,
   LogOut,
@@ -13,6 +14,7 @@ import {
   QrCode,
   RefreshCw,
   RotateCcw,
+  Share2,
   Shield,
   Sparkles,
   Terminal,
@@ -28,6 +30,7 @@ import {
   DoctorReport,
   McpNoteGrantInfo,
   McpTokenInfo,
+  NoteShareInfo,
   PairLookupInfo,
   RestoreSummary,
   StepUpRequiredError,
@@ -46,6 +49,7 @@ import {
   copyTextSafely,
   resolvePublicBaseUrl,
 } from '../utils/mcpPrompt';
+import { buildPublicShareUrl } from '../utils/shareUtils';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -154,6 +158,7 @@ export function SettingsView({
   const [createdCapPlain, setCreatedCapPlain] = useState<string | null>(null);
   const [mcpTokens, setMcpTokens] = useState<McpTokenInfo[]>([]);
   const [mcpGrants, setMcpGrants] = useState<McpNoteGrantInfo[]>([]);
+  const [shares, setShares] = useState<NoteShareInfo[]>([]);
   const [newMcpName, setNewMcpName] = useState('');
   const [createdMcpPlain, setCreatedMcpPlain] = useState<string | null>(null);
   const [newCodes, setNewCodes] = useState<string[] | null>(null);
@@ -163,12 +168,13 @@ export function SettingsView({
 
   const loadAll = useCallback(async () => {
     try {
-      const [devs, rec, caps, mcps, grants, audits, doc, baks] = await Promise.all([
+      const [devs, rec, caps, mcps, grants, activeShares, audits, doc, baks] = await Promise.all([
         api.devices(),
         api.recoveryStatus(),
         api.captureTokens(),
         api.mcpTokens().catch(() => [] as McpTokenInfo[]),
         api.mcpGrants().catch(() => [] as McpNoteGrantInfo[]),
+        api.listShares().catch(() => [] as NoteShareInfo[]),
         api.audit(),
         api.doctor(),
         api.listBackups(),
@@ -179,6 +185,7 @@ export function SettingsView({
       setCaptureTokens(caps);
       setMcpTokens(mcps);
       setMcpGrants(grants);
+      setShares(activeShares);
       setAuditList(audits);
       setDoctor(doc);
       setBackups(baks);
@@ -808,6 +815,65 @@ export function SettingsView({
                   </div>
                 </div>
               ))
+            )}
+          </div>
+        </div>
+
+        {/* 公开只读分享链接总览 */}
+        <div className="st-sec">
+          <div className="st-head"><span>// SHARE</span> 生效中的公开分享（{shares.length}）</div>
+          <div className="st-card">
+            <div className="st-row">
+              <span className="st-ico"><Globe size={16} /></span>
+              <div className="st-main">
+                <h4>免鉴权公开分享管理</h4>
+                <p>访客无需登录即可只读访问下述笔记及对应笔记内的非加密图片；其他未分享笔记与图片始终受到鉴权隔离。</p>
+              </div>
+            </div>
+            {shares.length === 0 ? (
+              <div className="nl-empty" style={{ padding: '20px 16px' }}>
+                暂无生效中的公开分享链接
+              </div>
+            ) : (
+              shares.map((s) => {
+                const url = buildPublicShareUrl(publicBaseUrl, s.token);
+                return (
+                  <div key={s.id} className="st-row">
+                    <span className="st-ico"><Share2 size={14} /></span>
+                    <div className="st-main">
+                      <h4>
+                        {s.note_title || '无标题'}{' '}
+                        <span className="st-badge green">免鉴权只读</span>
+                      </h4>
+                      <p className="mono" style={{ fontSize: 11 }}>
+                        创建于 {new Date(s.created_at).toLocaleString()}
+                        {s.expires_at ? ` · 过期于 ${new Date(s.expires_at).toLocaleString()}` : ' · 永久有效'}
+                      </p>
+                    </div>
+                    <div className="st-acts">
+                      <button
+                        className="btn-ghost"
+                        onClick={async () => {
+                          const ok = await copyTextSafely(url);
+                          onToast(ok ? '已复制公开分享链接' : '复制失败，请检查剪贴板权限');
+                        }}
+                      >
+                        <Copy size={13} /> 复制链接
+                      </button>
+                      <button
+                        className="btn-ghost danger"
+                        onClick={async () => {
+                          await api.revokeShareById(s.id);
+                          await loadAll();
+                          onToast('已停止公开分享');
+                        }}
+                      >
+                        <Trash2 size={13} /> 停止分享
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

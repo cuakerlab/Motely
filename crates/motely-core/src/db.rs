@@ -248,6 +248,17 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_mcp_grants_note ON mcp_note_grants(note_id, revoked_at);
             CREATE INDEX IF NOT EXISTS idx_mcp_grants_hash ON mcp_note_grants(grant_hash);
 
+            CREATE TABLE IF NOT EXISTS note_shares (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                token TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER,
+                revoked_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_shares_note ON note_shares(note_id, revoked_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_note_shares_token ON note_shares(token);
+
             CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
                 at INTEGER NOT NULL,

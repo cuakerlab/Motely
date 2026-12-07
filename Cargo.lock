@@ -1014,8 +1014,11 @@ version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
+ "hex",
+ "image",
  "motely-auth",
  "motely-core",
+ "rand",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1024,6 +1027,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

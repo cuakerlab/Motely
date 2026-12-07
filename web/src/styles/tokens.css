@@ -716,6 +716,109 @@ a { color: inherit; text-decoration: none; }
   word-break: break-all;
 }
 
+/* Share Modal & Public Read-only Share Page */
+.share-modal { width: min(560px, 100%); }
+.share-sec {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.share-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+.share-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.share-acts .btn-red,
+.share-acts .btn-ghost { white-space: nowrap; }
+.share-hint { font-size: 12px; color: var(--muted); line-height: 1.65; margin-top: 8px; }
+.share-hint code { font-family: var(--mono); font-size: 11px; background: var(--code-bg); padding: 1px 4px; }
+.share-ttl-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.share-link-box {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px dashed var(--line-2);
+}
+.share-url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.share-url-input { flex: 1 1 240px; min-width: 0; font-size: 12px; }
+.share-meta { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+.share-lock-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.share-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+}
+.share-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 24px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.share-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.share-topbar-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.share-main {
+  flex: 1 1 auto;
+  width: min(800px, 100%);
+  margin: 0 auto;
+  padding: 40px 28px 64px;
+}
+.share-article { min-width: 0; }
+.share-title { font-size: 32px; font-weight: 850; line-height: 1.25; letter-spacing: -.015em; }
+.share-article-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-top: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.share-divider { height: 1px; background: var(--line); margin: 22px 0 26px; }
+.share-state-card {
+  margin: 60px auto;
+  padding: 36px 24px;
+  max-width: 460px;
+  text-align: center;
+  border: 1px solid var(--line-2);
+  background: var(--bg);
+}
+.share-footer {
+  border-top: 1px solid var(--line);
+  padding: 16px 24px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--faint);
+  background: var(--bg);
+}
+@media (max-width: 900px) {
+  .share-topbar { padding: 10px 14px; }
+  .share-main { padding: 24px 16px 48px; }
+  .share-title { font-size: 24px; }
+}
+
 /* M3: Zero-Knowledge Vault & Secret Refs & Locked Note */
 .vault-locked {
   position: relative;

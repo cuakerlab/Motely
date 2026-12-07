@@ -6,8 +6,10 @@ edition.workspace = true
 [dependencies]
 axum.workspace = true
 chrono.workspace = true
+hex.workspace = true
 motely-auth = { path = "../motely-auth" }
 motely-core = { path = "../motely-core" }
+rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -15,6 +17,8 @@ tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+image.workspace = true
 tempfile = "3"

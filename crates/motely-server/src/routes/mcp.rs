@@ -54,7 +54,7 @@ fn map_auth_err(err: AuthError) -> ApiError {
     }
 }
 
-fn resolve_base_url(st: &AppState, headers: &HeaderMap) -> Option<String> {
+pub(crate) fn resolve_base_url(st: &AppState, headers: &HeaderMap) -> Option<String> {
     if let Some(domain) = st
         .public_domain
         .as_deref()

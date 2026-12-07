@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod mcp;
 pub mod ops;
+pub mod share;
 pub mod sync;
 pub mod vault;
 
@@ -321,7 +322,24 @@ pub async fn get_attachment(
     Path(sha256): Path<String>,
     Query(query): Query<AttachmentQuery>,
 ) -> Result<Response, ApiError> {
-    let bucket_tag = match query.w {
+    serve_attachment_response(
+        &st,
+        &req_headers,
+        &sha256,
+        query.w,
+        "private, max-age=31536000, immutable",
+    )
+    .await
+}
+
+pub(crate) async fn serve_attachment_response(
+    st: &AppState,
+    req_headers: &HeaderMap,
+    sha256: &str,
+    width: Option<u32>,
+    cache_control: &'static str,
+) -> Result<Response, ApiError> {
+    let bucket_tag = match width {
         Some(w) if w <= 256 => "w256",
         Some(_) => "w1200",
         None => "raw",
@@ -335,16 +353,13 @@ pub async fn get_attachment(
             .any(|tag| tag == "*" || tag == etag_val || tag.trim_start_matches("W/") == etag_val);
         if matched {
             let core_check = st.core.clone();
-            let sha_check = sha256.clone();
+            let sha_check = sha256.to_string();
             tokio::task::spawn_blocking(move || core_check.get_attachment_meta(&sha_check))
                 .await
                 .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
 
             let mut headers = HeaderMap::new();
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=31536000, immutable"),
-            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
             if let Ok(v) = HeaderValue::from_str(&etag_val) {
                 headers.insert(header::ETAG, v);
             }
@@ -353,16 +368,14 @@ pub async fn get_attachment(
     }
 
     let core = st.core.clone();
+    let sha_owned = sha256.to_string();
     let (meta, bytes, is_thumb) =
-        tokio::task::spawn_blocking(move || core.read_attachment(&sha256, query.w))
+        tokio::task::spawn_blocking(move || core.read_attachment(&sha_owned, width))
             .await
             .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=31536000, immutable"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
     if let Ok(v) = HeaderValue::from_str(&etag_val) {
         headers.insert(header::ETAG, v);
     }

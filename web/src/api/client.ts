@@ -238,6 +238,31 @@ export interface CreateNoteAiGrantResult {
   note_url: string;
 }
 
+export interface NoteShareInfo {
+  id: string;
+  note_id: string;
+  note_title: string;
+  token: string;
+  share_url: string;
+  created_at: number;
+  expires_at: number | null;
+}
+
+export interface NoteShareStatus {
+  active: boolean;
+  share: NoteShareInfo | null;
+}
+
+export interface PublicShareNote {
+  id: string;
+  title: string;
+  body_md: string;
+  updated_at: number;
+  tags: string[];
+  attachments: AttachmentMeta[];
+  share_expires_at: number | null;
+}
+
 export interface PairStartInfo {
   pair_id: string;
   code: string;
@@ -751,6 +776,43 @@ export const api = {
       `/api/notes/${encodeURIComponent(noteId)}/ai-grant`,
       { method: 'DELETE' },
     ),
+  getNoteShare: (noteId: string) =>
+    req<NoteShareStatus>(`/api/notes/${encodeURIComponent(noteId)}/share`),
+  upsertNoteShare: (
+    noteId: string,
+    opts?: { ttl_days?: number | null; rotate?: boolean },
+  ) =>
+    req<NoteShareStatus>(`/api/notes/${encodeURIComponent(noteId)}/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts ?? {}),
+    }),
+  revokeNoteShare: (noteId: string) =>
+    req<{ ok: boolean; revoked: number }>(
+      `/api/notes/${encodeURIComponent(noteId)}/share`,
+      { method: 'DELETE' },
+    ),
+  listShares: () => req<NoteShareInfo[]>('/api/shares'),
+  revokeShareById: (shareId: string) =>
+    req<{ ok: boolean }>(`/api/shares/${encodeURIComponent(shareId)}`, {
+      method: 'DELETE',
+    }),
+  getPublicShare: async (token: string): Promise<PublicShareNote> => {
+    const res = await fetch(`/api/share/${encodeURIComponent(token)}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      let msg = '分享链接不存在、已过期或已停止分享';
+      try {
+        const j = (await res.json()) as { error?: string };
+        if (j?.error) msg = j.error;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    return (await res.json()) as PublicShareNote;
+  },
   audit: () => req<AuditEntry[]>('/api/audit'),
 
   notebooks: () => req<Notebook[]>('/api/notebooks'),

@@ -15,7 +15,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, mcp, ops, vault, AppState};
+use crate::routes::{self, auth, mcp, ops, share, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -48,6 +48,11 @@ pub fn build_router(
         .route("/api/pair/start", post(auth::pair_start))
         .route("/api/pair/:id/poll", get(auth::pair_poll))
         .route("/api/capture", post(auth::append_capture))
+        .route("/api/share/:token", get(share::get_public_share))
+        .route(
+            "/api/share/:token/a/:sha256",
+            get(share::get_public_share_attachment),
+        )
         .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
         .with_state(state.clone());
 
@@ -84,6 +89,14 @@ pub fn build_router(
             "/api/notes/:id/ai-grant",
             post(mcp::create_note_grant).delete(mcp::revoke_note_grants),
         )
+        .route(
+            "/api/notes/:id/share",
+            get(share::get_note_share)
+                .post(share::upsert_note_share)
+                .delete(share::revoke_note_share),
+        )
+        .route("/api/shares", get(share::list_active_shares))
+        .route("/api/shares/:id", delete(share::revoke_share_by_id))
         .route("/api/audit", get(auth::get_audit_log))
         .route("/api/system/doctor", get(ops::system_doctor))
         .route("/api/export", get(ops::export_zip))

@@ -23,6 +23,8 @@ interface Props {
   highlightLine: number | null;
   vaultKey?: CryptoKey | null;
   vaultItems?: DecryptedVaultItem[];
+  readOnly?: boolean;
+  resolveAttachmentUrl?: (sha256: string, query?: string) => string;
   onToggleTask: (lineIdx: number) => void;
   onTagClick: (tag: string) => void;
   onOpenLightbox: (url: string, alt: string) => void;
@@ -420,6 +422,7 @@ function renderInlineParagraphWithFiles(
   vaultKey: CryptoKey | null | undefined,
   onOpenLightbox: (url: string, alt: string) => void,
   onRequestVaultUnlock?: () => void,
+  resolveAttachmentUrl?: (sha256: string, query?: string) => string,
 ) {
   const attLinkRe = /\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)/g;
   const matches = [...line.matchAll(attLinkRe)];
@@ -443,6 +446,7 @@ function renderInlineParagraphWithFiles(
       );
     }
     const name = meta?.orig_name || label;
+    const dlUrl = resolveAttachmentUrl ? resolveAttachmentUrl(sha) : `/a/${sha}`;
     return (
       <div className="file-card" key={keyPrefix}>
         <span className="f-ico"><FileIcon size={17} /></span>
@@ -452,7 +456,7 @@ function renderInlineParagraphWithFiles(
             {meta ? `${meta.mime} · ${formatBytes(meta.size)}` : 'ATTACHMENT · DOWNLOAD ONLY'}
           </div>
         </div>
-        {isNativeApp() ? (
+        {isNativeApp() && !resolveAttachmentUrl ? (
           <button
             type="button"
             className="f-dl"
@@ -462,7 +466,7 @@ function renderInlineParagraphWithFiles(
             下载
           </button>
         ) : (
-          <a className="f-dl" href={`/a/${sha}`} download={name}>
+          <a className="f-dl" href={dlUrl} download={name}>
             <Download size={13} />
             下载
           </a>
@@ -480,6 +484,8 @@ export function MarkdownPreview({
   highlightLine,
   vaultKey,
   vaultItems,
+  readOnly = false,
+  resolveAttachmentUrl,
   onToggleTask,
   onTagClick,
   onOpenLightbox,
@@ -607,6 +613,7 @@ export function MarkdownPreview({
             </div>,
           );
         } else if (meta && !meta.is_image) {
+          const dlUrl = resolveAttachmentUrl ? resolveAttachmentUrl(sha) : `/a/${sha}`;
           nodes.push(
             <div className="file-card" key={`fc-${lineNo}`} data-line={lineNo}>
               <span className="f-ico"><FileIcon size={17} /></span>
@@ -614,7 +621,7 @@ export function MarkdownPreview({
                 <div className="f-name">{meta.orig_name}</div>
                 <div className="f-sub">{meta.mime} · {formatBytes(meta.size)}</div>
               </div>
-              {isNativeApp() ? (
+              {isNativeApp() && !resolveAttachmentUrl ? (
                 <button
                   type="button"
                   className="f-dl"
@@ -624,7 +631,7 @@ export function MarkdownPreview({
                   下载
                 </button>
               ) : (
-                <a className="f-dl" href={`/a/${sha}`} download={meta.orig_name}>
+                <a className="f-dl" href={dlUrl} download={meta.orig_name}>
                   <Download size={13} />
                   下载
                 </a>
@@ -632,8 +639,12 @@ export function MarkdownPreview({
             </div>,
           );
         } else {
-          const thumbUrl = resolveAssetUrl(`/a/${sha}?w=1200`);
-          const fullUrl = resolveAssetUrl(`/a/${sha}`);
+          const thumbUrl = resolveAttachmentUrl
+            ? resolveAttachmentUrl(sha, 'w=1200')
+            : resolveAssetUrl(`/a/${sha}?w=1200`);
+          const fullUrl = resolveAttachmentUrl
+            ? resolveAttachmentUrl(sha)
+            : resolveAssetUrl(`/a/${sha}`);
           nodes.push(
             <figure key={`fig-${lineNo}`} data-line={lineNo}>
               <SmartImage
@@ -727,7 +738,10 @@ export function MarkdownPreview({
                   key={it.lineIdx}
                   className={`task${done ? ' done' : ''}`}
                   data-line={it.lineIdx + 1}
-                  onClick={() => onToggleTask(it.lineIdx)}
+                  style={readOnly ? { cursor: 'default' } : undefined}
+                  onClick={() => {
+                    if (!readOnly) onToggleTask(it.lineIdx);
+                  }}
                 >
                   <span className="box">{done && <Check size={11} strokeWidth={3} />}</span>
                   <span className="t" dangerouslySetInnerHTML={{ __html: sanitizeInline(it.text.slice(4)) }} />
@@ -780,7 +794,7 @@ export function MarkdownPreview({
     if (pLines.length === 1 && /^\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)\s*$/.test(pLines[0].trim())) {
       nodes.push(
         <div key={`p-${start}`} data-line={start}>
-          {renderInlineParagraphWithFiles(pLines[0], attachments, `fc-${start}`, vaultKey, onOpenLightbox, onRequestVaultUnlock)}
+          {renderInlineParagraphWithFiles(pLines[0], attachments, `fc-${start}`, vaultKey, onOpenLightbox, onRequestVaultUnlock, resolveAttachmentUrl)}
         </div>,
       );
     } else {
@@ -788,7 +802,7 @@ export function MarkdownPreview({
         <p key={`p-${start}`} data-line={start}>
           {pLines.map((pl, idx) => (
             <span key={idx}>
-              {renderInlineParagraphWithFiles(pl, attachments, `p-${start}-${idx}`, vaultKey, onOpenLightbox, onRequestVaultUnlock)}
+              {renderInlineParagraphWithFiles(pl, attachments, `p-${start}-${idx}`, vaultKey, onOpenLightbox, onRequestVaultUnlock, resolveAttachmentUrl)}
               {idx < pLines.length - 1 && <br />}
             </span>
           ))}
@@ -802,6 +816,7 @@ export function MarkdownPreview({
       ref={rootRef}
       className="md"
       onClick={(e) => {
+        if (readOnly) return;
         const tagEl = (e.target as HTMLElement).closest<HTMLElement>('[data-tag]');
         if (tagEl?.dataset.tag) {
           e.stopPropagation();
@@ -809,12 +824,13 @@ export function MarkdownPreview({
         }
       }}
       onDoubleClick={(e) => {
+        if (readOnly) return;
         if (!(e.target as HTMLElement).closest('a, button, .task, .tag, .file-card, .secret-card, img')) {
           onDoubleClickEdit();
         }
       }}
     >
-      {bodyMd.trim() ? nodes : <p style={{ color: 'var(--faint)' }}>空白笔记 —— 双击或按 ⌘/ 开始书写。</p>}
+      {bodyMd.trim() ? nodes : <p style={{ color: 'var(--faint)' }}>{readOnly ? '该笔记暂无正文内容。' : '空白笔记 —— 双击或按 ⌘/ 开始书写。'}</p>}
     </div>
   );
 }
