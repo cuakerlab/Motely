@@ -76,10 +76,10 @@ jobs:
           cp deploy/motely-backup.sh "dist/${NAME}/bin/motely-backup.sh"
           chmod 755 "dist/${NAME}/bin/motely" "dist/${NAME}/bin/motely-backup.sh"
           cp -R web/dist "dist/${NAME}/web/dist"
-          for f in install.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
+          for f in install.sh update.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
             cp "deploy/${f}" "dist/${NAME}/deploy/${f}"
           done
-          chmod 755 "dist/${NAME}/deploy/install.sh" "dist/${NAME}/deploy/install-frp.sh"
+          chmod 755 "dist/${NAME}/deploy/install.sh" "dist/${NAME}/deploy/update.sh" "dist/${NAME}/deploy/install-frp.sh"
           cd dist
           tar -czf "${NAME}.tar.gz" "${NAME}"
           sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
