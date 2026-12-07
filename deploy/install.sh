@@ -1099,12 +1099,18 @@ install_files() {
   mv "${INSTALL_DIR}/web/dist.new" "${INSTALL_DIR}/web/dist"
   chmod -R a+rX "${INSTALL_DIR}/web/dist"
 
-  _esc_inst="$(printf '%s' "$INSTALL_DIR" | sed 's/[&|\]/\\&/g')"
-  _esc_data="$(printf '%s' "$DATA_DIR" | sed 's/[&|\]/\\&/g')"
+  _esc_inst="$(printf '%s' "$INSTALL_DIR" | sed 's/[&#]/\\&/g')"
+  _esc_data="$(printf '%s' "$DATA_DIR" | sed 's/[&#]/\\&/g')"
   for _unit in motely.service motely-backup.service motely-backup.timer; do
-    sed -e "s|/opt/motely|${_esc_inst}|g" -e "s|/var/lib/motely|${_esc_data}|g" \
+    sed -e "s#/opt/motely#${_esc_inst}#g" -e "s#/var/lib/motely#${_esc_data}#g" \
       "${PKG_ROOT}/deploy/${_unit}" > "/etc/systemd/system/${_unit}"
   done
+
+  # 一键更新脚本：常驻到 /usr/local/bin/motely-update，便于后续直接执行
+  if [ -f "${PKG_ROOT}/deploy/update.sh" ]; then
+    install -m 755 "${PKG_ROOT}/deploy/update.sh" "${INSTALL_DIR}/bin/update.sh"
+    install -m 755 "${PKG_ROOT}/deploy/update.sh" /usr/local/bin/motely-update
+  fi
 }
 
 wait_health() {

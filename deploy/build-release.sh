@@ -144,10 +144,10 @@ cp -R "${ROOT_DIR}/web/dist" "${STAGE_DIR}/web/dist"
 cp "${SCRIPT_DIR}/motely-backup.sh" "${STAGE_DIR}/bin/motely-backup.sh"
 chmod 755 "${STAGE_DIR}/bin/motely-backup.sh"
 
-for f in install.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
+for f in install.sh update.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
   cp "${SCRIPT_DIR}/${f}" "${STAGE_DIR}/deploy/${f}"
 done
-chmod 755 "${STAGE_DIR}/deploy/install.sh" "${STAGE_DIR}/deploy/install-frp.sh"
+chmod 755 "${STAGE_DIR}/deploy/install.sh" "${STAGE_DIR}/deploy/update.sh" "${STAGE_DIR}/deploy/install-frp.sh"
 
 echo "==> [4/4] 打包压缩并生成 SHA256 校验"
 TAR_FILE="${STAGE_NAME}.tar.gz"

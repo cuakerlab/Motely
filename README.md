@@ -196,6 +196,72 @@ curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/instal
 ./deploy/build-release.sh --arch amd64
 ```
 
+### 一键更新（已部署服务的自动升级）
+
+服务装好之后，后续拿到新代码只需执行一条命令即可完成「打包 → 上传 → 备份 → 替换 → 重启 → 健康检查 → 失败自动回滚」全流程。
+
+**服务器端自更新**（服务已装在服务器上，直接拉取线上最新版本）：
+
+```bash
+# 更新到最新版（自动备份旧数据，失败自动回滚）
+sudo motely-update
+
+# 只检查是否有新版本，不执行更新
+sudo motely-update --check
+
+# 查看当前版本与运行状态
+sudo motely-update --status
+
+# 更新到指定版本
+sudo motely-update --version v0.2.0
+```
+
+> `sudo motely-update` 是安装时部署到 `/usr/local/bin/motely-update` 的软链接（实际文件位于 `/opt/motely/bin/update.sh`），随每次升级自动更新到最新版本。
+
+**本地一键更新到远程服务器**（本机是开发机、服务器是部署机时最常用）：
+
+```bash
+# 拉取最新代码后执行：自动打包、上传并在远端完成升级
+git pull && ./deploy/update-local.sh --host root@your-server
+
+# 复用已有发布包，跳过重新编译
+./deploy/update-local.sh --host root@your-server --skip-build
+
+# 只想在本地打包，不上传
+./deploy/update-local.sh --local-only
+```
+
+**本机自更新（macOS / launchd 部署）**（本机同时是开发机和部署机时使用，如 Mac mini）：
+
+```bash
+# 完整升级：备份 → 拉代码 → 构建 → 签名 → 部署 → 重启 → 健康检查（失败自动回滚）
+./deploy/update-mac.sh
+
+# 只做一次数据备份
+./deploy/update-mac.sh --backup-only
+
+# 本地已是目标代码时跳过 git pull
+./deploy/update-mac.sh --no-pull
+```
+
+> 默认数据目录 `/data/Motely`、监听地址 `127.0.0.1:8080`，可通过 `MOTELY_DATA_DIR`、`MOTELY_ADDR` 覆盖。
+
+**发布新版本的标准流程**：
+
+```bash
+# 1. 统一提升版本号（同步 Cargo / web / 桌面端 / 鸿蒙端）
+./deploy/bump-version.sh patch        # 或 minor / major，或直接指定 0.2.0
+
+# 2. 提交并打标签（服务器端一键更新依赖 GitHub Release）
+git commit -am "release v0.2.0"
+git tag -a v0.2.0 -m "release v0.2.0" && git push --tags
+
+# 3. 构建发布包并上传到 GitHub Release（产物名为 motely-0.2.0-linux-amd64.tar.gz）
+./deploy/build-release.sh --arch amd64
+```
+
+> 服务器端更新脚本默认从 GitHub Releases 拉取最新版本；国内网络可加 `--github-proxy https://ghfast.top/`，或改用 `--package ./motely-0.2.0-linux-amd64.tar.gz` 使用离线包更新。
+
 ### 方案四（备选）：Docker Compose 部署
 
 ```bash
@@ -271,7 +337,7 @@ Motely/
 │   ├── client/                # Tauri 2 跨端客户端（macOS/Windows/Android/iOS 工程；钥匙串与全局速记）
 │   └── harmony/               # HarmonyOS NEXT 原生客户端（ArkTS + ArkWeb + AssetStoreKit）
 ├── web/                       # React 19 + Vite + CodeMirror 6 前端（含桌面/移动端自适应、PWA 与离线同步）
-├── deploy/                    # 一键安装、frp 内网穿透指南与脚本、Docker Compose、Caddy/Nginx/systemd 模板
+├── deploy/                    # 一键安装 / 一键更新、frp 内网穿透指南与脚本、Docker Compose、Caddy/Nginx/systemd 模板
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）
 └── design/                    # 视觉参考与设计素材
 ```
