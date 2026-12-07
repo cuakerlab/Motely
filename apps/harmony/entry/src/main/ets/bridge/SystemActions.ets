@@ -1,7 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const LOG_DOMAIN = 0x0001;
@@ -16,6 +16,34 @@ export class SystemActions {
 
   init(ctx: common.UIAbilityContext): void {
     this.context = ctx;
+  }
+
+  getAppVersion(): string {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      if (info.versionName && info.versionName.trim().length > 0) {
+        return info.versionName.trim();
+      }
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '读取应用版本号失败: %{public}s', (err as Error).message);
+    }
+    return '0.2.2';
+  }
+
+  async openExternalUrl(rawUrl: string): Promise<void> {
+    if (!this.context) {
+      throw new Error('应用上下文尚未就绪');
+    }
+    const trimmed = rawUrl.trim();
+    if (!/^https?:\/\//i.test(trimmed)) {
+      throw new Error('仅支持打开 http 或 https 外部链接');
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      entities: ['entity.system.browsable'],
+      uri: trimmed,
+    };
+    await this.context.startAbility(want);
   }
 
   async copySecretWithTtl(text: string, ttlSecs: number): Promise<void> {

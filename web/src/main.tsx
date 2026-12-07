@@ -6,7 +6,8 @@ import { App } from './App';
 import { SharedNoteView } from './components/SharedNoteView';
 import { getRuntime, openExternalUrl } from './platform/bridge';
 
-if (getRuntime() === 'tauri') {
+const rt = getRuntime();
+if (rt === 'tauri' || rt === 'harmony') {
   document.addEventListener('click', (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;

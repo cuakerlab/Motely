@@ -19,7 +19,7 @@ export class MotelyBridge {
       runtime: 'harmony',
       os: 'harmonyos',
       arch: 'arm64',
-      version: '0.1.1',
+      version: this.systemActions.getAppVersion(),
       is_mobile: true,
       shortcut: '',
       shortcut_registered: false,
@@ -109,6 +109,10 @@ export class MotelyBridge {
     await this.systemActions.copySecretWithTtl(text, ttlSecs);
   }
 
+  async openExternalUrl(url: string): Promise<void> {
+    await this.systemActions.openExternalUrl(url);
+  }
+
   async secureSet(account: string, secret: string): Promise<void> {
     await this.secureStore.setSecret(account, secret);
   }
@@ -134,6 +138,7 @@ export const HARMONY_BRIDGE_METHODS: Array<string> = [
   'saveFileB64',
   'uploadSharedFiles',
   'copySecretWithTtl',
+  'openExternalUrl',
   'secureSet',
   'secureGet',
   'secureDelete',

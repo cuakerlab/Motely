@@ -117,6 +117,7 @@ interface HarmonyBridgeInternals {
   consumeSharedFile(): Promise<string> | string;
   uploadSharedFiles(): Promise<string> | string;
   copySecretWithTtl(text: string, ttlSecs: number): Promise<void> | void;
+  openExternalUrl?(url: string): Promise<void> | void;
   secureSet(account: string, secret: string): Promise<void> | void;
   secureGet(account: string): Promise<string | null> | string | null;
   secureDelete(account: string): Promise<void> | void;
@@ -759,9 +760,17 @@ export async function installAppUpdate(): Promise<void> {
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
-  if (getRuntime() === 'tauri') {
+  const rt = getRuntime();
+  if (rt === 'tauri') {
     await desktopInvoke<void>('open_external_url', { url });
     return;
+  }
+  if (rt === 'harmony') {
+    const h = getHarmonyInternals();
+    if (h?.openExternalUrl) {
+      await h.openExternalUrl(url);
+      return;
+    }
   }
   window.open(url, '_blank', 'noopener,noreferrer');
 }
