@@ -1,6 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { url as ohosUrl, util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SecureStore } from './SecureStore';
@@ -16,9 +17,12 @@ import {
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'MotelyNetClient';
 const SESSION_ACCOUNT_PREFIX = 'session-';
+const MAX_SINGLE_ASSET_CACHE_BYTES = 15 * 1024 * 1024;
+const MAX_ASSET_CACHE_FILES = 300;
 
 export class NetClient {
   private store: SecureStore;
+  private cacheDir: string | null = null;
   private cachedServerUrl: string | null = null;
   private cachedSessionToken: string | null = null;
   private deviceName: string;
@@ -30,6 +34,23 @@ export class NetClient {
     this.store = store;
     const rawName = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
     this.deviceName = sanitizeAsciiHeaderValue(`HarmonyOS (${rawName})`, 'HarmonyOS Device');
+  }
+
+  setCacheDir(dir: string): void {
+    this.cacheDir = dir && dir.length > 0 ? `${dir}/asset_cache` : null;
+    if (this.cacheDir) {
+      try {
+        if (!fileIo.accessSync(this.cacheDir)) {
+          fileIo.mkdirSync(this.cacheDir, true);
+        }
+      } catch {
+        try {
+          fileIo.mkdirSync(this.cacheDir, true);
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 
   async init(): Promise<void> {
@@ -75,6 +96,9 @@ export class NetClient {
 
   async setServerUrl(rawUrl: string): Promise<string> {
     const normalized = normalizeServerUrl(rawUrl);
+    if (this.cachedServerUrl && this.cachedServerUrl !== normalized) {
+      this.clearDiskAssetCache();
+    }
     this.store.setServerUrl(normalized);
     this.cachedServerUrl = normalized;
     await this.preloadSession(normalized);
@@ -84,6 +108,7 @@ export class NetClient {
   async clearSession(): Promise<void> {
     const srv = this.getServerUrl();
     this.cachedSessionToken = null;
+    this.clearDiskAssetCache();
     if (srv) {
       const account = await sessionAccountFor(srv);
       await this.store.deleteSecret(account);
@@ -321,6 +346,13 @@ export class NetClient {
   async fetchAssetBytes(path: string): Promise<AssetFetchResult> {
     const serverUrl = this.requireServerUrl();
     const relPath = validateApiPath(path);
+    const cacheKey = this.hasSession() ? buildAssetCacheKey(relPath) : null;
+    if (cacheKey) {
+      const hit = this.readAssetFromDiskCache(cacheKey);
+      if (hit) {
+        return hit;
+      }
+    }
     const target = `${serverUrl}${relPath}`;
 
     const headers: Record<string, string> = {};
@@ -343,6 +375,8 @@ export class NetClient {
         // 401 会清掉本地令牌，Web 侧据此跳回登录页
         const errText = this.decoder.decodeToString(bytes);
         await this.maybeUpdateSession(serverUrl, relPath, res.responseCode, errText, undefined);
+      } else if (cacheKey && bytes.byteLength > 0 && bytes.byteLength <= MAX_SINGLE_ASSET_CACHE_BYTES) {
+        this.writeAssetToDiskCache(cacheKey, mimeType, bytes);
       }
       return {
         status: res.responseCode,
@@ -351,6 +385,117 @@ export class NetClient {
       };
     } finally {
       client.destroy();
+    }
+  }
+
+  private readAssetFromDiskCache(cacheKey: string): AssetFetchResult | null {
+    if (!this.cacheDir) {
+      return null;
+    }
+    const binPath = `${this.cacheDir}/${cacheKey}.bin`;
+    const mimePath = `${this.cacheDir}/${cacheKey}.mime`;
+    try {
+      if (!fileIo.accessSync(binPath) || !fileIo.accessSync(mimePath)) {
+        return null;
+      }
+      const stat = fileIo.statSync(binPath);
+      if (stat.size <= 0) {
+        return null;
+      }
+      const buf = new ArrayBuffer(stat.size);
+      const binFile = fileIo.openSync(binPath, fileIo.OpenMode.READ_ONLY);
+      try {
+        fileIo.readSync(binFile.fd, buf);
+      } finally {
+        fileIo.closeSync(binFile);
+      }
+      const mimeText = fileIo.readTextSync(mimePath).trim() || 'application/octet-stream';
+      return {
+        status: 200,
+        mimeType: mimeText,
+        bytes: new Uint8Array(buf),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeAssetToDiskCache(cacheKey: string, mimeType: string, bytes: Uint8Array): void {
+    if (!this.cacheDir) {
+      return;
+    }
+    const dir = this.cacheDir;
+    const binPath = `${dir}/${cacheKey}.bin`;
+    const mimePath = `${dir}/${cacheKey}.mime`;
+    const tmpBin = `${dir}/.${cacheKey}.tmp`;
+    try {
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const f = fileIo.openSync(tmpBin, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(f.fd, copy.buffer);
+      } finally {
+        fileIo.closeSync(f);
+      }
+      fileIo.renameSync(tmpBin, binPath);
+
+      const mf = fileIo.openSync(mimePath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(mf.fd, mimeType);
+      } finally {
+        fileIo.closeSync(mf);
+      }
+      this.pruneAssetCacheIfNeeded(dir);
+    } catch {
+      // 缓存写失败不影响正常图片返回
+    }
+  }
+
+  private pruneAssetCacheIfNeeded(dir: string): void {
+    try {
+      const names = fileIo.listFileSync(dir);
+      if (names.length <= MAX_ASSET_CACHE_FILES * 2) {
+        return;
+      }
+      const bins: Array<string> = [];
+      for (let i = 0; i < names.length; i++) {
+        if (names[i].endsWith('.bin')) {
+          bins.push(names[i]);
+        }
+      }
+      const excess = bins.length - MAX_ASSET_CACHE_FILES;
+      for (let i = 0; i < excess; i++) {
+        const stem = bins[i].slice(0, -4);
+        try {
+          fileIo.unlinkSync(`${dir}/${stem}.bin`);
+        } catch {
+          // ignore
+        }
+        try {
+          fileIo.unlinkSync(`${dir}/${stem}.mime`);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private clearDiskAssetCache(): void {
+    if (!this.cacheDir) {
+      return;
+    }
+    try {
+      if (fileIo.accessSync(this.cacheDir)) {
+        fileIo.rmdirSync(this.cacheDir);
+        fileIo.mkdirSync(this.cacheDir, true);
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -477,6 +622,21 @@ export function validateApiPath(path: string): string {
     throw new Error('非法的相对路径');
   }
   return trimmed;
+}
+
+function buildAssetCacheKey(relPath: string): string | null {
+  const m = relPath.match(/^\/a\/([0-9a-f]{64})(?:\?w=(\d+))?$/);
+  if (!m) {
+    return null;
+  }
+  const sha = m[1];
+  const wStr = m[2];
+  if (!wStr) {
+    return `${sha}_raw`;
+  }
+  const wNum = Number(wStr);
+  const bucket = Number.isFinite(wNum) && wNum <= 256 ? 'w256' : 'w1200';
+  return `${sha}_${bucket}`;
 }
 
 async function sessionAccountFor(serverUrl: string): Promise<string> {

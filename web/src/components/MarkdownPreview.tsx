@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
-import { Check, Copy, Download, File as FileIcon, KeyRound, Lock, Shield } from 'lucide-react';
+import { Check, Copy, Download, File as FileIcon, KeyRound, Lock, RefreshCw, Shield } from 'lucide-react';
 import { api, AttachmentMeta, DecryptedVaultItem } from '../api/client';
 import { decryptBinary } from '../crypto/vaultCrypto';
 import {
@@ -9,6 +9,12 @@ import {
   resolveAssetUrl,
   saveFile,
 } from '../platform/bridge';
+import {
+  getCachedE2eeImageUrl,
+  getOrDecryptE2eeImage,
+  isNormalImageLoaded,
+  markNormalImageLoaded,
+} from '../utils/imageCache';
 import { TotpLiveRow } from './TotpLiveRow';
 
 interface Props {
@@ -57,6 +63,104 @@ function sanitizeInline(raw: string): string {
   });
 }
 
+function ImageBreathingLoader({ label }: { label: string }) {
+  return (
+    <div className="img-loader" aria-label={label}>
+      <div className="img-aura">
+        <span className="img-ring" />
+        <span className="img-dot" />
+      </div>
+      <span className="img-loader-txt">{label}</span>
+    </div>
+  );
+}
+
+function SmartImage({
+  src,
+  alt,
+  width,
+  height,
+  onClick,
+}: {
+  src: string;
+  alt: string;
+  width?: number;
+  height?: number;
+  onClick: () => void;
+}) {
+  const alreadyLoaded = isNormalImageLoaded(src);
+  const [loaded, setLoaded] = useState(alreadyLoaded);
+  const [failed, setFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    const cached = isNormalImageLoaded(src);
+    setLoaded(cached);
+    setFailed(false);
+  }, [src]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      markNormalImageLoaded(src);
+      setLoaded(true);
+    }
+  }, [src, retrySeq]);
+
+  const effectiveSrc = retrySeq > 0 ? `${src}${src.includes('?') ? '&' : '?'}r=${retrySeq}` : src;
+  const aspectStyle =
+    !loaded && width && height && width > 0 && height > 0
+      ? { aspectRatio: `${width} / ${height}` }
+      : undefined;
+
+  return (
+    <div
+      className={`img-stage${loaded ? ' is-loaded' : ''}${failed ? ' is-error' : ''}`}
+      style={aspectStyle}
+    >
+      {!loaded && !failed && <ImageBreathingLoader label="正在显影图片…" />}
+      {failed && (
+        <div className="img-error">
+          <span>图片加载失败</span>
+          <button
+            type="button"
+            className="btn-ghost"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFailed(false);
+              setLoaded(false);
+              setRetrySeq((v) => v + 1);
+            }}
+          >
+            <RefreshCw size={12} /> 重新加载
+          </button>
+        </div>
+      )}
+      {!failed && (
+        <img
+          ref={imgRef}
+          src={effectiveSrc}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          className={`img-el${loaded ? ' is-loaded' : ''}`}
+          onLoad={() => {
+            markNormalImageLoaded(src);
+            setLoaded(true);
+            setFailed(false);
+          }}
+          onError={() => {
+            setFailed(true);
+            setLoaded(false);
+          }}
+          onClick={onClick}
+        />
+      )}
+    </div>
+  );
+}
+
 function E2eeAttachmentView({
   sha,
   meta,
@@ -72,29 +176,37 @@ function E2eeAttachmentView({
   onOpenLightbox: (url: string, alt: string) => void;
   onRequestVaultUnlock?: () => void;
 }) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [blobUrl, setBlobUrl] = useState<string | null>(() => getCachedE2eeImageUrl(sha));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
 
   useEffect(() => {
     if (!vaultKey || !meta.e2ee || !meta.is_image || !meta.enc_nonce) {
       setBlobUrl(null);
       return;
     }
+    const existing = getCachedE2eeImageUrl(sha);
+    if (existing) {
+      setBlobUrl(existing);
+      setErr(null);
+      setBusy(false);
+      return;
+    }
     let alive = true;
-    let createdUrl: string | null = null;
     setBusy(true);
     setErr(null);
 
-    api
-      .fetchAttachmentBytes(sha)
-      .then((buf) => decryptBinary(vaultKey, buf, meta.enc_nonce!))
-      .then((plain) => {
-        if (!alive) return;
-        const copy = new Uint8Array(plain.byteLength);
-        copy.set(plain);
-        createdUrl = URL.createObjectURL(new Blob([copy.buffer], { type: meta.mime }));
-        setBlobUrl(createdUrl);
+    getOrDecryptE2eeImage(
+      sha,
+      async () => {
+        const buf = await api.fetchAttachmentBytes(sha);
+        return decryptBinary(vaultKey, buf, meta.enc_nonce!);
+      },
+      meta.mime,
+    )
+      .then((url) => {
+        if (alive) setBlobUrl(url);
       })
       .catch((e) => {
         if (alive) setErr(e instanceof Error ? e.message : '附件解密失败');
@@ -105,9 +217,8 @@ function E2eeAttachmentView({
 
     return () => {
       alive = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [sha, meta.e2ee, meta.is_image, meta.enc_nonce, meta.mime, vaultKey]);
+  }, [sha, meta.e2ee, meta.is_image, meta.enc_nonce, meta.mime, vaultKey, retrySeq]);
 
   const handleDownloadDecrypted = async () => {
     if (!vaultKey) {
@@ -146,18 +257,50 @@ function E2eeAttachmentView({
 
   if (meta.is_image) {
     if (err) {
-      return <div className="file-card"><div className="f-meta"><div className="f-name">{meta.orig_name}</div><div className="f-sub">{err}</div></div></div>;
+      return (
+        <figure>
+          <div className="img-stage is-error">
+            <div className="img-error">
+              <span>{err}</span>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setRetrySeq((v) => v + 1)}
+              >
+                <RefreshCw size={12} /> 重新解密
+              </button>
+            </div>
+          </div>
+          <figcaption>
+            <span>{alt || meta.orig_name} · E2EE</span>
+            <span>{formatBytes(meta.size)}</span>
+          </figcaption>
+        </figure>
+      );
     }
     if (!blobUrl) {
-      return <div className="file-card"><div className="f-meta"><div className="f-name">{meta.orig_name}</div><div className="f-sub">{busy ? '客户端解密图片中…' : '准备解密…'}</div></div></div>;
+      return (
+        <figure>
+          <div className="img-stage">
+            <ImageBreathingLoader label={busy ? '正在解密私密图片…' : '准备解密…'} />
+          </div>
+          <figcaption>
+            <span>{alt || meta.orig_name} · E2EE</span>
+            <span>{formatBytes(meta.size)}</span>
+          </figcaption>
+        </figure>
+      );
     }
     return (
       <figure>
-        <img
-          src={blobUrl}
-          alt={alt || meta.orig_name}
-          onClick={() => onOpenLightbox(blobUrl, alt || meta.orig_name)}
-        />
+        <div className="img-stage is-loaded">
+          <img
+            src={blobUrl}
+            alt={alt || meta.orig_name}
+            className="img-el is-loaded"
+            onClick={() => onOpenLightbox(blobUrl, alt || meta.orig_name)}
+          />
+        </div>
         <figcaption>
           <span>{alt || meta.orig_name} · E2EE</span>
           <span>{formatBytes(meta.size)}</span>
@@ -493,10 +636,11 @@ export function MarkdownPreview({
           const fullUrl = resolveAssetUrl(`/a/${sha}`);
           nodes.push(
             <figure key={`fig-${lineNo}`} data-line={lineNo}>
-              <img
+              <SmartImage
                 src={thumbUrl}
                 alt={alt}
-                loading="lazy"
+                width={meta?.width}
+                height={meta?.height}
                 onClick={() => onOpenLightbox(fullUrl, alt || meta?.orig_name || 'image')}
               />
               <figcaption>
@@ -512,7 +656,7 @@ export function MarkdownPreview({
       } else if (/^https?:\/\//.test(src)) {
         nodes.push(
           <figure key={`fig-${lineNo}`} data-line={lineNo}>
-            <img src={src} alt={alt} loading="lazy" onClick={() => onOpenLightbox(src, alt)} />
+            <SmartImage src={src} alt={alt} onClick={() => onOpenLightbox(src, alt)} />
             {alt && <figcaption><span>{alt}</span></figcaption>}
           </figure>,
         );

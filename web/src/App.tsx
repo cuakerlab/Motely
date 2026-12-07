@@ -83,6 +83,7 @@ import {
   NoteSaveCoordinator,
   SaveSnapshot,
 } from './utils/noteSaveEngine';
+import { clearAllImageCaches, clearE2eeImageCache } from './utils/imageCache';
 import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
@@ -123,8 +124,9 @@ const SAFE_IMAGE_MIMES = new Set([
   'image/avif',
 ]);
 
-// 笔记切换时骨架屏的最短展示时长：避免本地秒开时骨架屏一闪而过，反而显得卡顿
-const NOTE_LOAD_MIN_MS = 170;
+// 慢请求超过该阈值再展示骨架屏，快请求与缓存命中直接秒开不闪烁
+const NOTE_SKELETON_DELAY_MS = 120;
+const NOTE_MEM_CACHE_MAX = 120;
 
 function fmtTime(ms: number): string {
   const diff = Date.now() - ms;
@@ -253,6 +255,8 @@ export function App() {
   const syncNowRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
   const saveCoordRef = useRef(new NoteSaveCoordinator());
   const draftRegistryRef = useRef(new DraftNoteRegistry<Note, NoteSummary>());
+  const noteMemCacheRef = useRef<Map<string, Note>>(new Map());
+  const notesRef = useRef<NoteSummary[]>(notes);
   const filterRef = useRef<FilterState>(filter);
   const persistNoteRef = useRef<
     (nextTitle: string, nextBody: string, targetNote?: Note | null) => Promise<void>
@@ -267,6 +271,7 @@ export function App() {
     hash: string;
   }>({ noteId: null, title: '', body: '', isLocked: false, hash: '' });
 
+  notesRef.current = notes;
   filterRef.current = filter;
   activeNoteIdRef.current = activeNote?.id ?? null;
   draftRef.current = {
@@ -317,7 +322,19 @@ export function App() {
     [toast],
   );
 
+  const rememberNote = useCallback((note: Note) => {
+    const cache = noteMemCacheRef.current;
+    if (cache.has(note.id)) {
+      cache.delete(note.id);
+    } else if (cache.size >= NOTE_MEM_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest) cache.delete(oldest);
+    }
+    cache.set(note.id, note);
+  }, []);
+
   const lockVault = useCallback(() => {
+    clearE2eeImageCache();
     setVaultKey(null);
     setVaultItems([]);
     setSecretPickOpen(false);
@@ -642,6 +659,7 @@ export function App() {
           }
 
           draftRegistryRef.current.markResolved(draftId, created);
+          rememberNote(created);
           const createdHash = computeNoteHash(created.id, created.title, created.body_md, false);
           saveCoordRef.current.seed(created.id, created.version, createdHash);
 
@@ -810,6 +828,7 @@ export function App() {
           return { version: updated.version, payload: updated };
         },
         onSaved: (snap, updated, hasMorePending) => {
+          rememberNote(updated);
           if (!updated.is_locked) {
             void cachePlainNote(updated);
           }
@@ -855,7 +874,7 @@ export function App() {
         },
       });
     },
-    [activeNote, filter, launchDraftCreate, loadSidebarAndList, toast, triggerSavedPulse, vaultKey],
+    [activeNote, filter, launchDraftCreate, loadSidebarAndList, rememberNote, toast, triggerSavedPulse, vaultKey],
   );
   persistNoteRef.current = persistNote;
 
@@ -884,7 +903,6 @@ export function App() {
       if (isDraftNoteId(targetId)) {
         const entry = draftRegistryRef.current.getEntry(targetId);
         if (!entry || entry.deleted) {
-          // 草稿已失效：退出加载态，避免骨架屏卡住
           setNoteLoading(false);
           setOpeningNoteId(null);
           return;
@@ -915,10 +933,49 @@ export function App() {
         return;
       }
 
-      // 立刻进入加载态：旧笔记内容不再挂在屏幕上，避免误读为"打开没反应"
-      setNoteLoading(true);
-      setOpeningNoteId(targetId);
-      const startedAt = performance.now();
+      const summaryVer = notesRef.current.find((item) => item.id === targetId)?.version;
+      let cached: Note | null = noteMemCacheRef.current.get(targetId) ?? null;
+      if (!cached) {
+        try {
+          cached = await loadCachedNote(targetId);
+        } catch {
+          cached = null;
+        }
+        if (seq !== openSeqRef.current) return;
+      }
+
+      const canInstantRender = Boolean(cached && (!cached.is_locked || vaultKey));
+      let instantShown = false;
+      if (canInstantRender && cached) {
+        rememberNote(cached);
+        setNoteLoading(false);
+        setOpeningNoteId(null);
+        await applyOpenedNote(cached, vaultKey, lineNo, !online);
+        if (seq !== openSeqRef.current) return;
+        instantShown = true;
+        // 缓存版本与列表最新 version 一致时直接 0ms 秒开，免去冗余网络请求
+        if (summaryVer !== undefined && cached.version === summaryVer && online) {
+          return;
+        }
+      }
+
+      let skeletonTimer: number | null = null;
+      if (!instantShown) {
+        skeletonTimer = window.setTimeout(() => {
+          if (seq === openSeqRef.current) {
+            setNoteLoading(true);
+            setOpeningNoteId(targetId);
+          }
+        }, NOTE_SKELETON_DELAY_MS);
+      }
+
+      const clearSkeletonTimer = () => {
+        if (skeletonTimer !== null) {
+          window.clearTimeout(skeletonTimer);
+          skeletonTimer = null;
+        }
+      };
+
       try {
         if (saveCoordRef.current.isBusy(targetId)) {
           await saveCoordRef.current.waitForIdle(targetId);
@@ -926,45 +983,50 @@ export function App() {
         const n = await api.getNote(targetId);
         if (seq !== openSeqRef.current) return;
         setOnline(true);
+        rememberNote(n);
         if (!n.is_locked) {
           void cachePlainNote(n);
         }
-        await applyOpenedNote(n, vaultKey, lineNo, false);
+        // 已先秒开缓存且版本更高：仅在用户尚未动手编辑该笔记时静默刷新正文
+        if (instantShown && cached) {
+          const isSameUserIdle =
+            activeNoteIdRef.current === targetId &&
+            draftRef.current.noteId === targetId &&
+            saveCoordRef.current.isBusy(targetId) === false;
+          if (n.version !== cached.version && isSameUserIdle) {
+            await applyOpenedNote(n, vaultKey, lineNo, false);
+          }
+        } else {
+          await applyOpenedNote(n, vaultKey, lineNo, false);
+        }
       } catch {
         if (seq !== openSeqRef.current) return;
         setOnline(false);
-        const cached = await loadCachedNote(targetId);
-        if (seq !== openSeqRef.current) return;
-        if (cached) {
-          await applyOpenedNote(cached, null, lineNo, true);
-        } else {
-          // 打不开就回到空白编辑区，绝不继续显示上一封笔记的内容
-          setActiveNote(null);
-          setTitle('');
-          setBody('');
-          setDirty(false);
-          setConflictVer(null);
-          setHighlightLine(null);
-          setMode('preview');
-          setSaveState('NOT FOUND');
-          setSaveStatus('idle');
-          toast('离线模式：该笔记尚未缓存或已上锁');
+        if (!instantShown) {
+          if (cached) {
+            await applyOpenedNote(cached, vaultKey, lineNo, true);
+          } else {
+            setActiveNote(null);
+            setTitle('');
+            setBody('');
+            setDirty(false);
+            setConflictVer(null);
+            setHighlightLine(null);
+            setMode('preview');
+            setSaveState('NOT FOUND');
+            setSaveStatus('idle');
+            toast('离线模式：该笔记尚未缓存或已上锁');
+          }
         }
       } finally {
+        clearSkeletonTimer();
         if (seq === openSeqRef.current) {
-          // 骨架屏至少展示一小段时间，避免秒开时闪烁
-          const remain = NOTE_LOAD_MIN_MS - (performance.now() - startedAt);
-          if (remain > 0) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, remain));
-          }
-          if (seq === openSeqRef.current) {
-            setNoteLoading(false);
-            setOpeningNoteId((cur) => (cur === targetId ? null : cur));
-          }
+          setNoteLoading(false);
+          setOpeningNoteId((cur) => (cur === targetId ? null : cur));
         }
       }
     },
-    [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, title, toast, vaultKey],
+    [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, rememberNote, title, toast, vaultKey],
   );
 
   // 正在打开的笔记摘要（用于顶部面包屑与加载文案，避免显示上一封笔记的标题）
@@ -1568,6 +1630,7 @@ export function App() {
     setBusyAction('delete');
     try {
       await api.deleteNote(realId);
+      noteMemCacheRef.current.delete(realId);
       setActiveNote(null);
       setTitle('');
       setBody('');
@@ -2125,6 +2188,8 @@ export function App() {
             setConnectLatencyMs(null);
             if (changed) {
               lockVault();
+              noteMemCacheRef.current.clear();
+              clearAllImageCaches();
               setActiveNote(null);
               setNotes([]);
               setNotebooks([]);
@@ -2466,6 +2531,8 @@ export function App() {
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
             onLoggedOut={() => {
               lockVault();
+              noteMemCacheRef.current.clear();
+              clearAllImageCaches();
               void clearAllOfflineCache();
               void clearNativeSession();
               setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
@@ -2934,6 +3001,10 @@ export function App() {
                             ref={cmRef}
                             noteId={activeNote.id}
                             value={body}
+                            attachments={attachmentMap}
+                            vaultKey={vaultKey}
+                            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+                            onRequestVaultUnlock={() => requestVaultUnlock()}
                             onChange={(val) => {
                               setBody(val);
                               setDirty(true);

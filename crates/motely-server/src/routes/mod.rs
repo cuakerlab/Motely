@@ -316,9 +316,41 @@ pub struct AttachmentQuery {
 
 pub async fn get_attachment(
     State(st): State<AppState>,
+    req_headers: HeaderMap,
     Path(sha256): Path<String>,
     Query(query): Query<AttachmentQuery>,
 ) -> Result<Response, ApiError> {
+    let bucket_tag = match query.w {
+        Some(w) if w <= 256 => "w256",
+        Some(_) => "w1200",
+        None => "raw",
+    };
+    let etag_val = format!("\"{sha256}-{bucket_tag}-v2\"");
+
+    if let Some(inm) = req_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        let matched = inm
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag == etag_val || tag.trim_start_matches("W/") == etag_val);
+        if matched {
+            let core_check = st.core.clone();
+            let sha_check = sha256.clone();
+            tokio::task::spawn_blocking(move || core_check.get_attachment_meta(&sha_check))
+                .await
+                .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=31536000, immutable"),
+            );
+            if let Ok(v) = HeaderValue::from_str(&etag_val) {
+                headers.insert(header::ETAG, v);
+            }
+            return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
+        }
+    }
+
     let core = st.core.clone();
     let (meta, bytes, is_thumb) =
         tokio::task::spawn_blocking(move || core.read_attachment(&sha256, query.w))
@@ -330,6 +362,9 @@ pub async fn get_attachment(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
+    if let Ok(v) = HeaderValue::from_str(&etag_val) {
+        headers.insert(header::ETAG, v);
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -356,7 +391,7 @@ pub async fn get_attachment(
         );
     } else if meta.is_image {
         let ct = if is_thumb {
-            "image/webp"
+            motely_core::detect_image_mime(&bytes, "image/jpeg")
         } else {
             meta.mime.as_str()
         };

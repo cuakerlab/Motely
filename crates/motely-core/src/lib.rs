@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{ImageFormat, ImageReader};
+use image::{DynamicImage, ExtendedColorType, ImageFormat, ImageReader};
 use rusqlite::params;
 use uuid::Uuid;
 
@@ -38,6 +39,77 @@ const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
 
 const MAX_IMAGE_DIM: u32 = 16_384;
 const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+
+/// 根据文件头魔数识别图片 MIME（兼容历史 WebP 缩略图与新生成的高压缩 JPEG 缩略图）
+pub fn detect_image_mime<'a>(bytes: &[u8], fallback: &'a str) -> &'a str {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return "image/jpeg";
+    }
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return "image/png";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return "image/gif";
+    }
+    fallback
+}
+
+fn is_webp_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+}
+
+fn has_transparent_pixels(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    let rgba = img.to_rgba8();
+    let raw = rgba.as_raw();
+    // 抽样快速判定：大多数截图虽含 Alpha 通道但全为 255（完全不透明）
+    let total_pixels = raw.len() / 4;
+    let step = (total_pixels / 4096).max(1);
+    let mut idx = 3;
+    while idx < raw.len() {
+        if raw[idx] < 252 {
+            return true;
+        }
+        idx += 4 * step;
+    }
+    false
+}
+
+/// 生成轻量缩略图：不透明图采用有损 JPEG（大幅缩减 5~15 倍体积），含透明像素保留 WebP
+fn encode_thumbnail_bytes(img: &DynamicImage, target_w: u32) -> Option<Vec<u8>> {
+    let resized = if img.width() > target_w {
+        img.resize(target_w, u32::MAX, FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+
+    if has_transparent_pixels(&resized) {
+        let mut webp_buf = Cursor::new(Vec::new());
+        if resized.write_to(&mut webp_buf, ImageFormat::WebP).is_ok() {
+            return Some(webp_buf.into_inner());
+        }
+    }
+
+    let rgb = resized.to_rgb8();
+    let quality = if target_w <= 256 { 76 } else { 82 };
+    let mut out = Vec::new();
+    let mut enc = JpegEncoder::new_with_quality(&mut out, quality);
+    if enc
+        .encode(rgb.as_raw(), rgb.width(), rgb.height(), ExtendedColorType::Rgb8)
+        .is_ok()
+    {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+const LEGACY_WEBP_REENCODE_THRESHOLD: usize = 220 * 1024;
 
 /// Motely 核心引擎（封装 SQLCipher 数据库 + 本地落盘加密存储）
 #[derive(Clone)]
@@ -907,8 +979,44 @@ impl MotelyCore {
             if let Some(req_w) = width {
                 let bucket_w = if req_w <= 256 { 256 } else { 1200 };
                 if let Ok(thumb) = self.blobs.get_thumb(sha256, bucket_w) {
+                    // 历史旧版无损 WebP 缩略图体积往往达到数 MB：首次读取时按需重编码瘦身并覆盖缓存
+                    if !(is_webp_magic(&thumb) && thumb.len() > LEGACY_WEBP_REENCODE_THRESHOLD) {
+                        return Ok((meta, thumb, true));
+                    }
+                    if let Ok(raw) = self.blobs.get(sha256) {
+                        if let Ok(img) = ImageReader::new(Cursor::new(&raw))
+                            .with_guessed_format()
+                            .and_then(|r| Ok(r))
+                        {
+                            if let Ok(decoded) = img.decode() {
+                                if let Some(slim) = encode_thumbnail_bytes(&decoded, bucket_w) {
+                                    if slim.len() < thumb.len() && slim.len() < raw.len() {
+                                        let _ = self.blobs.put_thumb(sha256, bucket_w, &slim);
+                                        return Ok((meta, slim, true));
+                                    }
+                                }
+                            }
+                        }
+                        if raw.len() < thumb.len() {
+                            return Ok((meta, raw, false));
+                        }
+                    }
                     return Ok((meta, thumb, true));
                 }
+
+                // 未命中缩略图时按需生成并落盘（前提是确实比原图更小）
+                let raw = self.blobs.get(sha256)?;
+                if let Ok(reader) = ImageReader::new(Cursor::new(&raw)).with_guessed_format() {
+                    if let Ok(decoded) = reader.decode() {
+                        if let Some(slim) = encode_thumbnail_bytes(&decoded, bucket_w) {
+                            if slim.len() < raw.len() {
+                                let _ = self.blobs.put_thumb(sha256, bucket_w, &slim);
+                                return Ok((meta, slim, true));
+                            }
+                        }
+                    }
+                }
+                return Ok((meta, raw, false));
             }
         }
         let raw = self.blobs.get(sha256)?;
@@ -1018,14 +1126,8 @@ impl MotelyCore {
             .map_err(|e| CoreError::InvalidInput(format!("图片解码失败: {e}")))?;
 
         for target_w in [256u32, 1200u32] {
-            let resized = if img.width() > target_w {
-                img.resize(target_w, u32::MAX, FilterType::Lanczos3)
-            } else {
-                img.clone()
-            };
-            let mut webp_buf = Cursor::new(Vec::new());
-            if resized.write_to(&mut webp_buf, ImageFormat::WebP).is_ok() {
-                self.blobs.put_thumb(sha256, target_w, &webp_buf.into_inner())?;
+            if let Some(thumb) = encode_thumbnail_bytes(&img, target_w) {
+                self.blobs.put_thumb(sha256, target_w, &thumb)?;
             }
         }
 
@@ -1437,5 +1539,48 @@ mod tests {
         core.restore_note(&n.id).unwrap();
         assert_eq!(core.search("第一版", 10).unwrap().len(), 1);
         assert_eq!(core.list_trash().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn lossy_jpeg_thumbnail_shrinks_opaque_large_image_and_upgrades_legacy_webp() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        // 构造一张摄影平滑渐变大图（1600x1000）编码为 PNG 模拟高清图片
+        let mut rgba = image::RgbaImage::new(1600, 1000);
+        for (x, y, px) in rgba.enumerate_pixels_mut() {
+            let r = (x * 255 / 1600) as u8;
+            let g = (y * 255 / 1000) as u8;
+            let b = (((x + y) * 255) / 2600) as u8;
+            *px = image::Rgba([r, g, b, 255]);
+        }
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .unwrap();
+
+        let meta = core.save_attachment("screenshot.png", &png_bytes).unwrap();
+        assert!(meta.is_image);
+
+        let (_, thumb_bytes, is_thumb) = core.read_attachment(&meta.sha256, Some(1200)).unwrap();
+        assert!(is_thumb);
+        assert_eq!(detect_image_mime(&thumb_bytes, "image/png"), "image/jpeg");
+        assert!(
+            thumb_bytes.len() < 150 * 1024,
+            "JPEG 缩略图 {} 应远小于 150 KiB",
+            thumb_bytes.len(),
+        );
+
+        // 模拟旧版无损大 WebP 缓存，验证读取时自动重写为紧凑 JPEG
+        let fake_legacy_webp = {
+            let mut v = b"RIFF\x00\x00\x00\x00WEBP".to_vec();
+            v.resize(600 * 1024, b'A');
+            v
+        };
+        core.blobs().put_thumb(&meta.sha256, 1200, &fake_legacy_webp).unwrap();
+        let (_, upgraded, is_thumb_after) = core.read_attachment(&meta.sha256, Some(1200)).unwrap();
+        assert!(is_thumb_after);
+        assert_eq!(detect_image_mime(&upgraded, "image/webp"), "image/jpeg");
+        assert!(upgraded.len() < LEGACY_WEBP_REENCODE_THRESHOLD);
     }
 }

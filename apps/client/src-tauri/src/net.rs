@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -15,6 +16,152 @@ use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 use crate::ClientState;
+
+const MAX_ASSET_CACHE_FILES: usize = 300;
+const MAX_SINGLE_ASSET_CACHE_BYTES: usize = 15 * 1024 * 1024;
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn asset_cache_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_cache_dir()
+        .ok()
+        .map(|d| d.join("asset_cache"))
+}
+
+fn asset_cache_key(server_url: &str, path_and_query: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{server_url}\0{path_and_query}").as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn atomic_write_cache_file(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("asset");
+    let tmp = target.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn read_asset_from_cache_dir(
+    dir: &Path,
+    server_url: &str,
+    path_and_query: &str,
+) -> Option<(Vec<u8>, String)> {
+    let key = asset_cache_key(server_url, path_and_query);
+    let bin_path = dir.join(format!("{key}.bin"));
+    let bytes = std::fs::read(&bin_path).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime_path = dir.join(format!("{key}.mime"));
+    let mime = std::fs::read_to_string(&mime_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    Some((bytes, mime))
+}
+
+fn prune_asset_cache_with_limit(dir: &Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut bins: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        bins.push((mtime, path));
+    }
+    if bins.len() <= max_files {
+        return;
+    }
+    bins.sort_by_key(|(mtime, _)| *mtime);
+    let remove_count = bins.len() - max_files;
+    for (_, bin_path) in bins.into_iter().take(remove_count) {
+        let mime_path = bin_path.with_extension("mime");
+        let _ = std::fs::remove_file(&bin_path);
+        let _ = std::fs::remove_file(&mime_path);
+    }
+}
+
+fn prune_asset_cache_if_needed(dir: &Path) {
+    prune_asset_cache_with_limit(dir, MAX_ASSET_CACHE_FILES);
+}
+
+fn write_asset_to_cache_dir(
+    dir: &Path,
+    server_url: &str,
+    path_and_query: &str,
+    bytes: &[u8],
+    content_type: &str,
+) {
+    if bytes.is_empty() || bytes.len() > MAX_SINGLE_ASSET_CACHE_BYTES {
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let key = asset_cache_key(server_url, path_and_query);
+    let bin_path = dir.join(format!("{key}.bin"));
+    let mime_path = dir.join(format!("{key}.mime"));
+    if atomic_write_cache_file(&bin_path, bytes).is_err() {
+        return;
+    }
+    let mime = if content_type.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        content_type.trim()
+    };
+    let _ = atomic_write_cache_file(&mime_path, mime.as_bytes());
+    prune_asset_cache_if_needed(dir);
+}
+
+fn clear_asset_cache_dir(dir: &Path) {
+    if dir.exists() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn read_asset_from_cache(
+    app: &AppHandle,
+    server_url: &str,
+    path_and_query: &str,
+) -> Option<(Vec<u8>, String)> {
+    let dir = asset_cache_dir(app)?;
+    read_asset_from_cache_dir(&dir, server_url, path_and_query)
+}
+
+fn write_asset_to_cache(
+    app: &AppHandle,
+    server_url: &str,
+    path_and_query: &str,
+    bytes: &[u8],
+    content_type: &str,
+) {
+    let Some(dir) = asset_cache_dir(app) else {
+        return;
+    };
+    write_asset_to_cache_dir(&dir, server_url, path_and_query, bytes, content_type);
+}
+
+fn clear_asset_cache(app: &AppHandle) {
+    if let Some(dir) = asset_cache_dir(app) {
+        clear_asset_cache_dir(&dir);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ClientConfig {
@@ -312,6 +459,7 @@ fn apply_native_headers(
     builder
 }
 
+/// 返回 true 表示本次响应清空了会话（登出或 401 UNAUTHORIZED）
 fn maybe_update_session_from_response(
     state: &ClientState,
     server_url: &str,
@@ -319,7 +467,7 @@ fn maybe_update_session_from_response(
     status: u16,
     body_text: &str,
     cookie_token: Option<&str>,
-) {
+) -> bool {
     let clean_path = path.split('?').next().unwrap_or(path);
     let is_session_issue = matches!(
         clean_path,
@@ -329,7 +477,7 @@ fn maybe_update_session_from_response(
     if (200..300).contains(&status) {
         if clean_path == "/api/auth/logout" {
             clear_session_for(state, Some(server_url));
-            return;
+            return true;
         }
         if is_session_issue {
             let json_tok = serde_json::from_str::<serde_json::Value>(body_text)
@@ -349,9 +497,11 @@ fn maybe_update_session_from_response(
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
             if json.get("code").and_then(|v| v.as_str()) == Some("UNAUTHORIZED") {
                 clear_session_for(state, Some(server_url));
+                return true;
             }
         }
     }
+    false
 }
 
 #[tauri::command]
@@ -366,11 +516,15 @@ pub fn set_server_url(
     url: String,
 ) -> Result<String, String> {
     let normalized = normalize_server_url(&url)?;
+    let prev_url = state.server_url.read().ok().and_then(|g| g.clone());
     let mut cfg = load_client_config(&app);
     cfg.server_url = Some(normalized.clone());
     save_client_config(&app, &cfg)?;
     if let Ok(mut guard) = state.server_url.write() {
         *guard = Some(normalized.clone());
+    }
+    if prev_url.as_deref() != Some(normalized.as_str()) {
+        clear_asset_cache(&app);
     }
     let cfg_dir = state.config_dir.read().ok().and_then(|g| g.clone());
     preload_session_for_server(cfg_dir.as_deref(), &normalized, &state.session_token);
@@ -394,9 +548,10 @@ pub fn set_close_behavior(
 }
 
 #[tauri::command]
-pub fn clear_session(state: tauri::State<'_, ClientState>) -> Result<(), String> {
+pub fn clear_session(app: AppHandle, state: tauri::State<'_, ClientState>) -> Result<(), String> {
     let srv = state.server_url.read().ok().and_then(|g| g.clone());
     clear_session_for(&state, srv.as_deref());
+    clear_asset_cache(&app);
     Ok(())
 }
 
@@ -444,6 +599,7 @@ pub async fn probe_server(
 
 #[tauri::command]
 pub async fn native_http_request(
+    app: AppHandle,
     state: tauri::State<'_, ClientState>,
     req: NativeHttpReq,
 ) -> Result<NativeHttpRes, String> {
@@ -495,14 +651,16 @@ pub async fn native_http_request(
     }
 
     let text = String::from_utf8_lossy(&bytes).to_string();
-    maybe_update_session_from_response(
+    if maybe_update_session_from_response(
         &state,
         &server_url,
         &path,
         status,
         &text,
         cookie_token.as_deref(),
-    );
+    ) {
+        clear_asset_cache(&app);
+    }
     Ok(NativeHttpRes {
         status,
         headers: res_headers,
@@ -578,13 +736,20 @@ pub async fn native_upload_multipart(
 
 #[tauri::command]
 pub async fn native_download_bytes(
+    app: AppHandle,
     state: tauri::State<'_, ClientState>,
     path: String,
 ) -> Result<tauri::ipc::Response, String> {
     let server_url = require_server_url(&state)?;
     let path = validate_api_path(&path)?;
-    let full_url = format!("{server_url}{path}");
+    let cacheable = path.starts_with("/a/") && current_session_token(&state).is_some();
+    if cacheable {
+        if let Some((cached, _mime)) = read_asset_from_cache(&app, &server_url, &path) {
+            return Ok(tauri::ipc::Response::new(cached));
+        }
+    }
 
+    let full_url = format!("{server_url}{path}");
     let builder = apply_native_headers(state.http.get(&full_url), &state);
     let res = builder
         .send()
@@ -596,11 +761,21 @@ pub async fn native_download_bytes(
         maybe_update_session_from_response(&state, &server_url, &path, status, &text, None);
         return Err(format!("__MOTELY_HTTP__:{status}:{text}"));
     }
+    let content_type = res
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
     let bytes = res
         .bytes()
         .await
         .map_err(|e| format!("读取下载内容失败: {e}"))?;
-    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+    let vec = bytes.to_vec();
+    if cacheable && status == 200 {
+        write_asset_to_cache(&app, &server_url, &path, &vec, &content_type);
+    }
+    Ok(tauri::ipc::Response::new(vec))
 }
 
 fn parse_filename_from_disposition(disp: Option<&str>, fallback: &str) -> String {
@@ -722,6 +897,21 @@ pub async fn handle_asset_protocol(
     let Ok(server_url) = require_server_url(&state) else {
         return plain_text_response(503, "Server URL not configured");
     };
+    let has_session = current_session_token(&state).is_some();
+    if has_session {
+        if let Some((cached, content_type)) =
+            read_asset_from_cache(app, &server_url, path_and_query)
+        {
+            return tauri::http::Response::builder()
+                .status(200)
+                .header(CONTENT_TYPE, content_type)
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "private, max-age=31536000, immutable")
+                .body(cached)
+                .unwrap_or_else(|_| plain_text_response(500, "Failed to build cached response"));
+        }
+    }
+
     let full_url = format!("{server_url}{path_and_query}");
     let builder = apply_native_headers(state.http.get(&full_url), &state);
     let Ok(res) = builder.send().await else {
@@ -742,6 +932,10 @@ pub async fn handle_asset_protocol(
         .map(str::to_string);
     let body = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
 
+    if status == 200 && has_session {
+        write_asset_to_cache(app, &server_url, path_and_query, &body, &content_type);
+    }
+
     let mut builder = tauri::http::Response::builder()
         .status(status)
         .header(CONTENT_TYPE, content_type)
@@ -752,4 +946,80 @@ pub async fn handle_asset_protocol(
     builder
         .body(body)
         .unwrap_or_else(|_| plain_text_response(500, "Failed to build asset response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn make_temp_cache_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "motely-client-cache-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn asset_cache_key_separates_servers_and_queries() {
+        let k1 = asset_cache_key("https://a.example.com", "/a/abc?w=256");
+        let k2 = asset_cache_key("https://a.example.com", "/a/abc?w=1200");
+        let k3 = asset_cache_key("https://b.example.com", "/a/abc?w=256");
+        assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k2, k3);
+        assert_eq!(k1.len(), 64);
+    }
+
+    #[test]
+    fn disk_cache_roundtrip_and_clear() {
+        let dir = make_temp_cache_dir("roundtrip");
+        let server = "https://note.example.com";
+        let path = "/a/deadbeef?w=1200";
+        assert!(read_asset_from_cache_dir(&dir, server, path).is_none());
+
+        write_asset_to_cache_dir(&dir, server, path, b"jpeg-bytes", "image/jpeg");
+        let (bytes, mime) = read_asset_from_cache_dir(&dir, server, path).expect("cache hit");
+        assert_eq!(bytes, b"jpeg-bytes");
+        assert_eq!(mime, "image/jpeg");
+
+        // 空字节不应被缓存
+        write_asset_to_cache_dir(&dir, server, "/a/empty", b"", "image/png");
+        assert!(read_asset_from_cache_dir(&dir, server, "/a/empty").is_none());
+
+        clear_asset_cache_dir(&dir);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn disk_cache_prunes_oldest_files_beyond_limit() {
+        let dir = make_temp_cache_dir("prune");
+        let server = "https://note.example.com";
+        for idx in 0..4 {
+            write_asset_to_cache_dir(
+                &dir,
+                server,
+                &format!("/a/item{idx}"),
+                format!("payload-{idx}").as_bytes(),
+                "image/jpeg",
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        prune_asset_cache_with_limit(&dir, 2);
+
+        assert!(read_asset_from_cache_dir(&dir, server, "/a/item0").is_none());
+        assert!(read_asset_from_cache_dir(&dir, server, "/a/item1").is_none());
+        assert!(read_asset_from_cache_dir(&dir, server, "/a/item2").is_some());
+        assert!(read_asset_from_cache_dir(&dir, server, "/a/item3").is_some());
+
+        clear_asset_cache_dir(&dir);
+    }
 }

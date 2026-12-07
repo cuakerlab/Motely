@@ -237,7 +237,7 @@ struct Index {
       res.setReasonMessage(fetched.status >= 200 && fetched.status < 300 ? 'OK' : 'Error');
       res.setResponseHeader([
         { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
-        { headerKey: 'Cache-Control', headerValue: 'private, max-age=300' },
+        { headerKey: 'Cache-Control', headerValue: 'private, max-age=31536000, immutable' },
       ]);
       res.setResponseIsReady(true);
     }).catch((err: Error) => {

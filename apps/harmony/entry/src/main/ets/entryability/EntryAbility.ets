@@ -36,6 +36,7 @@ export default class EntryAbility extends UIAbility {
     this.systemActions.init(this.context);
 
     const client = new NetClient(this.secureStore);
+    client.setCacheDir(this.context.cacheDir);
     this.netClient = client;
     const bridge = new MotelyBridge(client, this.secureStore, this.systemActions);
 

@@ -2,9 +2,25 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { EditorState } from '@codemirror/state';
-import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+import { EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
+import {
+  Decoration,
+  DecorationSet,
+  EditorView,
+  keymap,
+  placeholder as cmPlaceholder,
+  WidgetType,
+} from '@codemirror/view';
 import { tags } from '@lezer/highlight';
+import { api, AttachmentMeta } from '../api/client';
+import { decryptBinary } from '../crypto/vaultCrypto';
+import { resolveAssetUrl } from '../platform/bridge';
+import {
+  getCachedE2eeImageUrl,
+  getOrDecryptE2eeImage,
+  isNormalImageLoaded,
+  markNormalImageLoaded,
+} from '../utils/imageCache';
 
 export interface CodeMirrorHandle {
   insertAtCursor: (text: string) => void;
@@ -14,11 +30,24 @@ export interface CodeMirrorHandle {
 interface Props {
   noteId: string;
   value: string;
+  attachments?: Record<string, AttachmentMeta>;
+  vaultKey?: CryptoKey | null;
   onChange: (val: string) => void;
   onUploadFiles: (files: File[]) => Promise<string[]>;
+  onOpenLightbox?: (url: string, alt: string) => void;
+  onRequestVaultUnlock?: () => void;
   onMoveUpToTitle?: () => void;
   placeholder?: string;
 }
+
+interface InlineImageConfig {
+  attachments: Record<string, AttachmentMeta>;
+  vaultKey: CryptoKey | null;
+  onOpenLightbox?: (url: string, alt: string) => void;
+  onRequestVaultUnlock?: () => void;
+}
+
+const setInlineImageConfigEffect = StateEffect.define<InlineImageConfig>();
 
 const motelyHighlight = HighlightStyle.define([
   { tag: tags.heading, fontWeight: '700', color: 'var(--text)' },
@@ -30,8 +59,366 @@ const motelyHighlight = HighlightStyle.define([
   { tag: tags.meta, color: 'var(--faint)' },
 ]);
 
+function formatBytesShort(n: number): string {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+  if (n >= 1024) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return n + ' B';
+}
+
+function createBreathingLoaderDom(labelText: string): HTMLElement {
+  const loader = document.createElement('div');
+  loader.className = 'img-loader';
+  loader.setAttribute('aria-label', labelText);
+
+  const aura = document.createElement('div');
+  aura.className = 'img-aura';
+
+  const ring = document.createElement('span');
+  ring.className = 'img-ring';
+  const dot = document.createElement('span');
+  dot.className = 'img-dot';
+
+  aura.appendChild(ring);
+  aura.appendChild(dot);
+
+  const txt = document.createElement('span');
+  txt.className = 'img-loader-txt';
+  txt.textContent = labelText;
+
+  loader.appendChild(aura);
+  loader.appendChild(txt);
+  return loader;
+}
+
+interface InlineWidgetSpec {
+  mode: 'normal' | 'e2ee' | 'e2ee-locked';
+  src: string;
+  fullSrc: string;
+  sha: string;
+  alt: string;
+  metaLabel: string;
+  aspectRatio: string;
+  nonce: string;
+  mime: string;
+}
+
+class InlineImageWidget extends WidgetType {
+  constructor(
+    readonly spec: InlineWidgetSpec,
+    readonly getConfig: () => InlineImageConfig,
+  ) {
+    super();
+  }
+
+  eq(other: WidgetType): boolean {
+    if (!(other instanceof InlineImageWidget)) return false;
+    const a = this.spec;
+    const b = other.spec;
+    return (
+      a.mode === b.mode &&
+      a.src === b.src &&
+      a.fullSrc === b.fullSrc &&
+      a.sha === b.sha &&
+      a.alt === b.alt &&
+      a.metaLabel === b.metaLabel &&
+      a.aspectRatio === b.aspectRatio &&
+      a.nonce === b.nonce &&
+      a.mime === b.mime
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-img-widget';
+    wrap.contentEditable = 'false';
+
+    if (this.spec.mode === 'e2ee-locked') {
+      const locked = document.createElement('div');
+      locked.className = 'cm-img-locked';
+
+      const info = document.createElement('span');
+      info.textContent = `🔒 私密图片已加密（${this.spec.alt} · ${this.spec.metaLabel}）`;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-ghost';
+      btn.textContent = '解锁预览';
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.getConfig().onRequestVaultUnlock?.();
+      });
+
+      locked.appendChild(info);
+      locked.appendChild(btn);
+      wrap.appendChild(locked);
+      return wrap;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'cm-img-card';
+
+    const stage = document.createElement('div');
+    stage.className = 'img-stage cm-img-stage';
+    if (this.spec.aspectRatio) {
+      stage.style.aspectRatio = this.spec.aspectRatio;
+    }
+
+    if (this.spec.mode === 'normal') {
+      this.mountNormalImage(stage);
+    } else {
+      this.mountE2eeImage(stage);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'cm-img-meta';
+    const left = document.createElement('span');
+    left.textContent = this.spec.alt;
+    const right = document.createElement('span');
+    right.textContent = this.spec.metaLabel;
+    meta.appendChild(left);
+    meta.appendChild(right);
+
+    card.appendChild(stage);
+    card.appendChild(meta);
+    wrap.appendChild(card);
+    return wrap;
+  }
+
+  private mountNormalImage(stage: HTMLElement): void {
+    let retryCount = 0;
+
+    const renderAttempt = () => {
+      stage.innerHTML = '';
+      stage.classList.remove('is-loaded', 'is-error');
+      const alreadyLoaded = retryCount === 0 && isNormalImageLoaded(this.spec.src);
+      let loaderEl: HTMLElement | null = null;
+      if (!alreadyLoaded) {
+        loaderEl = createBreathingLoaderDom('正在显影图片…');
+        stage.appendChild(loaderEl);
+      } else {
+        stage.classList.add('is-loaded');
+      }
+
+      const img = document.createElement('img');
+      img.className = `img-el cm-img-el${alreadyLoaded ? ' is-loaded' : ''}`;
+      img.alt = this.spec.alt;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.src =
+        retryCount > 0
+          ? `${this.spec.src}${this.spec.src.includes('?') ? '&' : '?'}r=${retryCount}`
+          : this.spec.src;
+
+      img.addEventListener('load', () => {
+        markNormalImageLoaded(this.spec.src);
+        stage.style.aspectRatio = '';
+        stage.classList.add('is-loaded');
+        img.classList.add('is-loaded');
+        if (loaderEl && loaderEl.parentNode === stage) {
+          loaderEl.remove();
+        }
+      });
+
+      img.addEventListener('error', () => {
+        stage.classList.remove('is-loaded');
+        stage.classList.add('is-error');
+        stage.innerHTML = '';
+        const errBox = document.createElement('div');
+        errBox.className = 'img-error';
+        const msg = document.createElement('span');
+        msg.textContent = '图片加载失败';
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn-ghost';
+        retryBtn.textContent = '重新加载';
+        retryBtn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          retryCount += 1;
+          renderAttempt();
+        });
+        errBox.appendChild(msg);
+        errBox.appendChild(retryBtn);
+        stage.appendChild(errBox);
+      });
+
+      img.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.getConfig().onOpenLightbox?.(this.spec.fullSrc, this.spec.alt);
+      });
+
+      stage.appendChild(img);
+    };
+
+    renderAttempt();
+  }
+
+  private mountE2eeImage(stage: HTMLElement): void {
+    const startDecrypt = () => {
+      const vk = this.getConfig().vaultKey;
+      if (!vk) return;
+      const cachedUrl = getCachedE2eeImageUrl(this.spec.sha);
+      if (cachedUrl) {
+        this.showDecryptedImage(stage, cachedUrl);
+        return;
+      }
+
+      stage.innerHTML = '';
+      stage.classList.remove('is-loaded', 'is-error');
+      const loader = createBreathingLoaderDom('正在解密私密图片…');
+      stage.appendChild(loader);
+
+      getOrDecryptE2eeImage(
+        this.spec.sha,
+        async () => {
+          const buf = await api.fetchAttachmentBytes(this.spec.sha);
+          return decryptBinary(vk, buf, this.spec.nonce);
+        },
+        this.spec.mime,
+      )
+        .then((url) => {
+          if (!stage.isConnected) return;
+          this.showDecryptedImage(stage, url);
+        })
+        .catch((err) => {
+          if (!stage.isConnected) return;
+          stage.classList.add('is-error');
+          stage.innerHTML = '';
+          const errBox = document.createElement('div');
+          errBox.className = 'img-error';
+          const msg = document.createElement('span');
+          msg.textContent = err instanceof Error ? err.message : '私密图片解密失败';
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn-ghost';
+          retryBtn.textContent = '重新解密';
+          retryBtn.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            startDecrypt();
+          });
+          errBox.appendChild(msg);
+          errBox.appendChild(retryBtn);
+          stage.appendChild(errBox);
+        });
+    };
+
+    startDecrypt();
+  }
+
+  private showDecryptedImage(stage: HTMLElement, url: string): void {
+    stage.innerHTML = '';
+    stage.style.aspectRatio = '';
+    stage.classList.add('is-loaded');
+    const img = document.createElement('img');
+    img.className = 'img-el cm-img-el is-loaded';
+    img.src = url;
+    img.alt = this.spec.alt;
+    img.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.getConfig().onOpenLightbox?.(url, this.spec.alt);
+    });
+    stage.appendChild(img);
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return event.type !== 'mousedown';
+  }
+}
+
+function buildInlineImageDecorations(
+  state: EditorState,
+  cfg: InlineImageConfig,
+  getConfig: () => InlineImageConfig,
+): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  const doc = state.doc;
+  for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+    const line = doc.line(lineNo);
+    const match = line.text.match(/^!\[([^\]]*)\]\(([^)]+)\)\s*$/);
+    if (!match) continue;
+    const alt = match[1];
+    const rawSrc = match[2].trim();
+
+    let spec: InlineWidgetSpec | null = null;
+    if (rawSrc.startsWith('attachment://')) {
+      const sha = rawSrc.slice('attachment://'.length);
+      const meta = cfg.attachments[sha];
+      if (meta && !meta.is_image) {
+        continue;
+      }
+      if (meta?.e2ee) {
+        if (!meta.enc_nonce) continue;
+        spec = {
+          mode: cfg.vaultKey ? 'e2ee' : 'e2ee-locked',
+          src: sha,
+          fullSrc: sha,
+          sha,
+          alt: alt || meta.orig_name || '私密图片',
+          metaLabel: `${formatBytesShort(meta.size)} · E2EE`,
+          aspectRatio: meta.width && meta.height ? `${meta.width} / ${meta.height}` : '',
+          nonce: meta.enc_nonce,
+          mime: meta.mime,
+        };
+      } else {
+        const thumbUrl = resolveAssetUrl(`/a/${sha}?w=1200`);
+        const fullUrl = resolveAssetUrl(`/a/${sha}`);
+        const dim = meta?.width && meta?.height ? `${meta.width}×${meta.height} · ` : '';
+        spec = {
+          mode: 'normal',
+          src: thumbUrl,
+          fullSrc: fullUrl,
+          sha,
+          alt: alt || meta?.orig_name || sha.slice(0, 12),
+          metaLabel: `${dim}${meta ? formatBytesShort(meta.size) : 'IMAGE'}`,
+          aspectRatio: meta?.width && meta?.height ? `${meta.width} / ${meta.height}` : '',
+          nonce: '',
+          mime: meta?.mime || '',
+        };
+      }
+    } else if (/^https?:\/\//.test(rawSrc)) {
+      spec = {
+        mode: 'normal',
+        src: rawSrc,
+        fullSrc: rawSrc,
+        sha: '',
+        alt: alt || '外链图片',
+        metaLabel: 'EXT IMAGE',
+        aspectRatio: '',
+        nonce: '',
+        mime: '',
+      };
+    }
+
+    if (spec) {
+      builder.add(
+        line.to,
+        line.to,
+        Decoration.widget({
+          widget: new InlineImageWidget(spec, getConfig),
+          block: true,
+          side: 1,
+        }),
+      );
+    }
+  }
+  return builder.finish();
+}
+
 export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function CodeMirrorEditor(
-  { noteId, value, onChange, onUploadFiles, onMoveUpToTitle, placeholder },
+  {
+    noteId,
+    value,
+    attachments = {},
+    vaultKey = null,
+    onChange,
+    onUploadFiles,
+    onOpenLightbox,
+    onRequestVaultUnlock,
+    onMoveUpToTitle,
+    placeholder,
+  },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -39,9 +426,22 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
   const onChangeRef = useRef(onChange);
   const onUploadRef = useRef(onUploadFiles);
   const onMoveUpRef = useRef(onMoveUpToTitle);
+  const configRef = useRef<InlineImageConfig>({
+    attachments,
+    vaultKey,
+    onOpenLightbox,
+    onRequestVaultUnlock,
+  });
+
   onChangeRef.current = onChange;
   onUploadRef.current = onUploadFiles;
   onMoveUpRef.current = onMoveUpToTitle;
+  configRef.current = {
+    attachments,
+    vaultKey,
+    onOpenLightbox,
+    onRequestVaultUnlock,
+  };
 
   useImperativeHandle(ref, () => ({
     insertAtCursor: (text: string) => {
@@ -115,6 +515,37 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       }
     };
 
+    const inlineImageField = StateField.define<{
+      cfg: InlineImageConfig;
+      decos: DecorationSet;
+    }>({
+      create(st) {
+        const cfg = configRef.current;
+        return {
+          cfg,
+          decos: buildInlineImageDecorations(st, cfg, () => configRef.current),
+        };
+      },
+      update(val, tr) {
+        let nextCfg = val.cfg;
+        let cfgChanged = false;
+        for (const eff of tr.effects) {
+          if (eff.is(setInlineImageConfigEffect)) {
+            nextCfg = eff.value;
+            cfgChanged = true;
+          }
+        }
+        if (tr.docChanged || cfgChanged) {
+          return {
+            cfg: nextCfg,
+            decos: buildInlineImageDecorations(tr.state, nextCfg, () => configRef.current),
+          };
+        }
+        return val;
+      },
+      provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
+    });
+
     const state = EditorState.create({
       doc: value,
       extensions: [
@@ -124,6 +555,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
         syntaxHighlighting(motelyHighlight),
         EditorView.lineWrapping,
         cmPlaceholder(placeholder || '用 Markdown 写下想法… 粘贴或拖入图片/文件即可上传'),
+        inlineImageField,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             onChangeRef.current(u.state.doc.toString());
@@ -225,6 +657,19 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       });
     }
   }, [value]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setInlineImageConfigEffect.of({
+        attachments,
+        vaultKey,
+        onOpenLightbox,
+        onRequestVaultUnlock,
+      }),
+    });
+  }, [attachments, vaultKey, onOpenLightbox, onRequestVaultUnlock]);
 
   return <div ref={hostRef} className="cm-host" />;
 });
