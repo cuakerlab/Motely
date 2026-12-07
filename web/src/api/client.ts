@@ -229,6 +229,7 @@ export interface McpNoteGrantInfo {
   mcp_token_id: string | null;
   created_at: number;
   last_used_at: number | null;
+  expires_at: number | null;
 }
 
 export interface CreateNoteAiGrantResult {
@@ -733,9 +734,17 @@ export const api = {
   mcpGrants: () => req<McpNoteGrantInfo[]>('/api/mcp-grants'),
   revokeMcpGrant: (id: string) =>
     req<void>(`/api/mcp-grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  createNoteAiGrant: (noteId: string) =>
+  revokeAllMcpGrants: () =>
+    req<{ ok: boolean; revoked: number }>('/api/mcp-grants', { method: 'DELETE' }),
+  createNoteAiGrant: (noteId: string, ttlHours?: number) =>
     req<CreateNoteAiGrantResult>(`/api/notes/${encodeURIComponent(noteId)}/ai-grant`, {
       method: 'POST',
+      ...(ttlHours
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ttl_hours: ttlHours }),
+          }
+        : {}),
     }),
   revokeNoteAiGrants: (noteId: string) =>
     req<{ ok: boolean; revoked: number }>(

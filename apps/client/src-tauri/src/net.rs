@@ -4,8 +4,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use rand::RngCore;
 use reqwest::header::{
     HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE,
 };
@@ -168,6 +171,8 @@ pub struct ClientConfig {
     pub server_url: Option<String>,
     #[serde(default)]
     pub close_behavior: Option<String>,
+    #[serde(default)]
+    pub session_persistence: Option<String>,
 }
 
 pub fn normalize_close_behavior(raw: Option<&str>) -> String {
@@ -175,6 +180,13 @@ pub fn normalize_close_behavior(raw: Option<&str>) -> String {
         Some("background") => "background".to_string(),
         Some("quit") => "quit".to_string(),
         _ => "ask".to_string(),
+    }
+}
+
+pub fn normalize_session_persistence(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some("memory_only") => "memory_only".to_string(),
+        _ => "encrypted_disk".to_string(),
     }
 }
 
@@ -342,28 +354,124 @@ pub fn save_client_config(app: &AppHandle, cfg: &ClientConfig) -> Result<(), Str
     std::fs::write(path, json).map_err(|e| format!("写入配置文件失败: {e}"))
 }
 
+const SESSION_ENC_MAGIC: &[u8; 8] = b"MTLYENC1";
+
 pub(crate) fn session_store_path(dir: &Path) -> PathBuf {
     dir.join("session-store.json")
 }
 
-pub(crate) fn load_session_store(dir: &Path) -> HashMap<String, String> {
-    let path = session_store_path(dir);
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+pub(crate) fn session_enc_path(dir: &Path) -> PathBuf {
+    dir.join("session.enc")
 }
 
-pub(crate) fn save_session_store(dir: &Path, store: &HashMap<String, String>) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
-    let path = session_store_path(dir);
-    let json = serde_json::to_string_pretty(store).map_err(|e| format!("序列化会话失败: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("写入会话文件失败: {e}"))?;
+pub(crate) fn session_salt_path(dir: &Path) -> PathBuf {
+    dir.join(".session.salt")
+}
+
+fn set_restricted_file_mode(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+}
+
+fn load_or_create_session_salt(dir: &Path) -> Result<[u8; 32], String> {
+    let path = session_salt_path(dir);
+    if let Ok(existing) = std::fs::read(&path) {
+        if existing.len() == 32 {
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&existing);
+            return Ok(out);
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
+    let mut salt = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut salt);
+    atomic_write_cache_file(&path, &salt).map_err(|e| format!("写入会话盐文件失败: {e}"))?;
+    set_restricted_file_mode(&path);
+    Ok(salt)
+}
+
+fn derive_session_store_key(dir: &Path) -> Result<[u8; 32], String> {
+    let salt = load_or_create_session_salt(dir)?;
+    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(b"motely-client-session-store-v1");
+    hasher.update(std::env::consts::OS.as_bytes());
+    hasher.update(canon.to_string_lossy().as_bytes());
+    hasher.update(salt);
+    let digest = hasher.finalize();
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&digest);
+    Ok(key)
+}
+
+pub(crate) fn purge_session_files(dir: &Path) {
+    let _ = std::fs::remove_file(session_enc_path(dir));
+    let _ = std::fs::remove_file(session_store_path(dir));
+}
+
+pub(crate) fn load_session_store(dir: &Path) -> HashMap<String, String> {
+    let enc_path = session_enc_path(dir);
+    let legacy_path = session_store_path(dir);
+
+    if let Ok(raw) = std::fs::read(&enc_path) {
+        if raw.len() > SESSION_ENC_MAGIC.len() + 12 && &raw[..8] == SESSION_ENC_MAGIC {
+            if let Ok(key) = derive_session_store_key(dir) {
+                if let Ok(cipher) = Aes256Gcm::new_from_slice(&key) {
+                    let nonce = Nonce::from_slice(&raw[8..20]);
+                    if let Ok(plain) = cipher.decrypt(nonce, &raw[20..]) {
+                        if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&plain) {
+                            let _ = std::fs::remove_file(&legacy_path);
+                            return map;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 兼容一次性迁移旧明文 session-store.json -> AES-GCM session.enc，并删除旧明文文件
+    if let Ok(raw_legacy) = std::fs::read_to_string(&legacy_path) {
+        if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&raw_legacy) {
+            if !map.is_empty() {
+                let _ = save_session_store(dir, &map);
+            } else {
+                let _ = std::fs::remove_file(&legacy_path);
+            }
+            return map;
+        }
+    }
+
+    HashMap::new()
+}
+
+pub(crate) fn save_session_store(dir: &Path, store: &HashMap<String, String>) -> Result<(), String> {
+    if store.is_empty() {
+        purge_session_files(dir);
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建会话目录失败: {e}"))?;
+    let json = serde_json::to_vec(store).map_err(|e| format!("序列化会话失败: {e}"))?;
+    let key = derive_session_store_key(dir)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("初始化会话加密失败: {e}"))?;
+    let mut nonce_bytes = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, json.as_slice())
+        .map_err(|e| format!("加密会话失败: {e}"))?;
+
+    let mut payload = Vec::with_capacity(SESSION_ENC_MAGIC.len() + 12 + ciphertext.len());
+    payload.extend_from_slice(SESSION_ENC_MAGIC);
+    payload.extend_from_slice(&nonce_bytes);
+    payload.extend_from_slice(&ciphertext);
+
+    let enc_path = session_enc_path(dir);
+    atomic_write_cache_file(&enc_path, &payload).map_err(|e| format!("写入加密会话失败: {e}"))?;
+    set_restricted_file_mode(&enc_path);
+    let _ = std::fs::remove_file(session_store_path(dir));
     Ok(())
 }
 
@@ -371,12 +479,31 @@ pub fn preload_session_for_server(
     config_dir: Option<&Path>,
     server_url: &str,
     session_lock: &Arc<RwLock<Option<String>>>,
+    persistence_mode: &str,
 ) {
+    if persistence_mode == "memory_only" {
+        if let Some(dir) = config_dir {
+            purge_session_files(dir);
+        }
+        if let Ok(mut guard) = session_lock.write() {
+            *guard = None;
+        }
+        return;
+    }
     let acc = session_account_for(server_url);
     let saved = config_dir.and_then(|dir| load_session_store(dir).remove(&acc));
     if let Ok(mut guard) = session_lock.write() {
         *guard = saved;
     }
+}
+
+fn is_memory_only_mode(state: &ClientState) -> bool {
+    state
+        .session_persistence
+        .read()
+        .ok()
+        .map(|g| g.as_str() == "memory_only")
+        .unwrap_or(false)
 }
 
 fn store_session(state: &ClientState, server_url: &str, token: &str) {
@@ -385,6 +512,10 @@ fn store_session(state: &ClientState, server_url: &str, token: &str) {
     }
     let dir = state.config_dir.read().ok().and_then(|g| g.clone());
     if let Some(dir) = dir {
+        if is_memory_only_mode(state) {
+            purge_session_files(&dir);
+            return;
+        }
         let acc = session_account_for(server_url);
         let mut store = load_session_store(&dir);
         store.insert(acc, token.to_string());
@@ -396,14 +527,19 @@ fn clear_session_for(state: &ClientState, server_url: Option<&str>) {
     if let Ok(mut guard) = state.session_token.write() {
         *guard = None;
     }
+    let dir = state.config_dir.read().ok().and_then(|g| g.clone());
+    let Some(dir) = dir else {
+        return;
+    };
+    if is_memory_only_mode(state) {
+        purge_session_files(&dir);
+        return;
+    }
     if let Some(url) = server_url {
-        let dir = state.config_dir.read().ok().and_then(|g| g.clone());
-        if let Some(dir) = dir {
-            let acc = session_account_for(url);
-            let mut store = load_session_store(&dir);
-            if store.remove(&acc).is_some() {
-                let _ = save_session_store(&dir, &store);
-            }
+        let acc = session_account_for(url);
+        let mut store = load_session_store(&dir);
+        if store.remove(&acc).is_some() {
+            let _ = save_session_store(&dir, &store);
         }
     }
 }
@@ -527,7 +663,45 @@ pub fn set_server_url(
         clear_asset_cache(&app);
     }
     let cfg_dir = state.config_dir.read().ok().and_then(|g| g.clone());
-    preload_session_for_server(cfg_dir.as_deref(), &normalized, &state.session_token);
+    let mode = state
+        .session_persistence
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_else(|| "encrypted_disk".to_string());
+    preload_session_for_server(cfg_dir.as_deref(), &normalized, &state.session_token, &mode);
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn set_session_persistence(
+    app: AppHandle,
+    state: tauri::State<'_, ClientState>,
+    mode: String,
+) -> Result<String, String> {
+    let normalized = normalize_session_persistence(Some(mode.as_str()));
+    let mut cfg = load_client_config(&app);
+    cfg.session_persistence = Some(normalized.clone());
+    save_client_config(&app, &cfg)?;
+    if let Ok(mut guard) = state.session_persistence.write() {
+        *guard = normalized.clone();
+    }
+
+    let dir = state.config_dir.read().ok().and_then(|g| g.clone());
+    if let Some(dir) = dir {
+        if normalized == "memory_only" {
+            purge_session_files(&dir);
+        } else {
+            let srv = state.server_url.read().ok().and_then(|g| g.clone());
+            let tok = current_session_token(&state);
+            if let (Some(url), Some(token)) = (srv, tok) {
+                let acc = session_account_for(&url);
+                let mut store = load_session_store(&dir);
+                store.insert(acc, token);
+                let _ = save_session_store(&dir, &store);
+            }
+        }
+    }
     Ok(normalized)
 }
 

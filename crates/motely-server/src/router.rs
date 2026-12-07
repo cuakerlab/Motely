@@ -75,7 +75,10 @@ pub fn build_router(
             get(mcp::get_mcp_tokens).post(mcp::add_mcp_token),
         )
         .route("/api/mcp-tokens/:id", delete(mcp::remove_mcp_token))
-        .route("/api/mcp-grants", get(mcp::get_mcp_grants))
+        .route(
+            "/api/mcp-grants",
+            get(mcp::get_mcp_grants).delete(mcp::revoke_all_shared_mcp_grants),
+        )
         .route("/api/mcp-grants/:id", delete(mcp::remove_mcp_grant))
         .route(
             "/api/notes/:id/ai-grant",

@@ -242,7 +242,8 @@ impl Database {
                 grant_hash TEXT,
                 created_at INTEGER NOT NULL,
                 last_used_at INTEGER,
-                revoked_at INTEGER
+                revoked_at INTEGER,
+                expires_at INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_mcp_grants_note ON mcp_note_grants(note_id, revoked_at);
             CREATE INDEX IF NOT EXISTS idx_mcp_grants_hash ON mcp_note_grants(grant_hash);
@@ -297,6 +298,25 @@ impl Database {
             self.conn.execute(
                 "INSERT OR IGNORE INTO notebooks (id, name, sort) VALUES (?1, ?2, ?3)",
                 params![id, name, sort],
+            )?;
+        }
+
+        // 幂等补齐已有数据库的 mcp_note_grants.expires_at 列
+        let mut has_expires_at = false;
+        {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(mcp_note_grants)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in cols.flatten() {
+                if c == "expires_at" {
+                    has_expires_at = true;
+                    break;
+                }
+            }
+        }
+        if !has_expires_at {
+            self.conn.execute(
+                "ALTER TABLE mcp_note_grants ADD COLUMN expires_at INTEGER",
+                [],
             )?;
         }
         Ok(())

@@ -110,7 +110,9 @@ import {
   PlatformInfo,
   quitNativeApp,
   saveFile,
+  SessionPersistence,
   setCloseBehavior,
+  setSessionPersistence,
   startWindowDrag,
   toggleWindowMaximize,
 } from './platform/bridge';
@@ -241,6 +243,8 @@ export function App() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [listLoading, setListLoading] = useState(false);
   const [closeBehavior, setCloseBehaviorState] = useState<CloseBehavior>('ask');
+  const [sessionPersistence, setSessionPersistenceState] =
+    useState<SessionPersistence>('encrypted_disk');
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(true);
   const [showGlobalProgress, setShowGlobalProgress] = useState(false);
@@ -1207,6 +1211,9 @@ export function App() {
       setServerUrl(info.server_url);
       if (info.close_behavior) {
         setCloseBehaviorState(info.close_behavior);
+      }
+      if (info.session_persistence) {
+        setSessionPersistenceState(info.session_persistence);
       }
       setPlatformReady(true);
 
@@ -2654,6 +2661,16 @@ export function App() {
                     : '已设为每次关闭窗口时询问',
               );
             }}
+            sessionPersistence={sessionPersistence}
+            onSessionPersistenceChange={async (next) => {
+              const saved = await setSessionPersistence(next);
+              setSessionPersistenceState(saved);
+              toast(
+                saved === 'memory_only'
+                  ? '已切换为仅内存会话（磁盘会话已擦除，重启需重登）'
+                  : '已启用 AES-GCM 加密会话落盘（重启免登录）',
+              );
+            }}
             onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
             onLoggedOut={() => {
@@ -3539,17 +3556,17 @@ export function App() {
             }
             setHistoryOpen(true);
           }}
-          onCopyTitle={() => {
+          onCopyTitle={async () => {
             const t = activeNote?.id === ctxMenu.note.id ? title : ctxMenu.note.title;
-            void navigator.clipboard?.writeText(t || '无标题').catch(() => {});
-            toast('已复制标题');
+            const ok = await copyTextSafely(t || '无标题');
+            toast(ok ? '已复制标题' : '复制失败，请检查剪贴板权限');
           }}
           onCopyMarkdown={async () => {
             const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
             if (!resolved) return;
             const md = `# ${resolved.title || '无标题'}\n\n${resolved.body_md}`;
-            void navigator.clipboard?.writeText(md).catch(() => {});
-            toast('已复制 Markdown 全文');
+            const ok = await copyTextSafely(md);
+            toast(ok ? '已复制 Markdown 全文' : '复制失败，请检查剪贴板权限');
           }}
           onExportMarkdown={async () => {
             const resolved = await resolvePlainNoteForMenu(ctxMenu.note);

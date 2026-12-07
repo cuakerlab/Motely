@@ -1,5 +1,6 @@
 export type ClientRuntime = 'web' | 'tauri' | 'harmony';
 export type CloseBehavior = 'ask' | 'background' | 'quit';
+export type SessionPersistence = 'encrypted_disk' | 'memory_only';
 
 export interface PlatformInfo {
   runtime: ClientRuntime;
@@ -13,6 +14,7 @@ export interface PlatformInfo {
   server_url: string | null;
   has_session: boolean;
   close_behavior?: CloseBehavior;
+  session_persistence?: SessionPersistence;
 }
 
 export interface DesktopInfo {
@@ -404,6 +406,17 @@ export async function setCloseBehavior(behavior: CloseBehavior): Promise<CloseBe
   return saved;
 }
 
+export async function setSessionPersistence(
+  mode: SessionPersistence,
+): Promise<SessionPersistence> {
+  if (getRuntime() !== 'tauri') return mode;
+  const saved = await desktopInvoke<SessionPersistence>('set_session_persistence', { mode });
+  if (cachedPlatformInfo) {
+    cachedPlatformInfo = { ...cachedPlatformInfo, session_persistence: saved };
+  }
+  return saved;
+}
+
 export async function hideMainWindow(): Promise<void> {
   if (getRuntime() !== 'tauri' || cachedPlatformInfo?.is_mobile) return;
   try {
@@ -420,6 +433,27 @@ export async function quitNativeApp(): Promise<void> {
   } catch {
     /* ignore */
   }
+}
+
+export async function copyTextNative(text: string): Promise<boolean> {
+  const rt = getRuntime();
+  if (rt === 'tauri' && !cachedPlatformInfo?.is_mobile) {
+    try {
+      await desktopInvoke<void>('copy_secret_with_ttl', { text, ttlSecs: 0 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (rt === 'harmony') {
+    try {
+      await getHarmonyInternals()!.copySecretWithTtl(text, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function copySecretWithTtl(text: string, ttlSecs = 30): Promise<void> {

@@ -837,12 +837,24 @@ pub async fn add_capture_token(
     Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     Json(req): Json<CreateCaptureTokenReq>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        if let Ok(db) = st.core.db().lock() {
+            let _ = record_audit(
+                db.conn(),
+                "拦截未二次验证的速记 Token 创建请求",
+                Some(&session.device_id),
+                Some(&ip),
+                false,
+            );
+        }
+        return Ok(step_up_required());
+    }
     let name = req.name.trim();
     if name.is_empty() {
         return Err(CoreError::InvalidInput("速记 Token 名称不能为空".into()).into());
     }
-    let ip = client_ip(&headers);
     let db = st
         .core
         .db()
@@ -857,7 +869,7 @@ pub async fn add_capture_token(
         Some(&ip),
         true,
     );
-    Ok((StatusCode::CREATED, Json(json!({ "info": info, "token": plain }))))
+    Ok((StatusCode::CREATED, Json(json!({ "info": info, "token": plain }))).into_response())
 }
 
 pub async fn remove_capture_token(

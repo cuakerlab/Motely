@@ -9,20 +9,26 @@ use serde_json::{json, Value};
 use motely_auth::audit::record_audit;
 use motely_auth::mcp::{
     create_mcp_token, create_note_ai_grant, delete_mcp_token, list_active_note_grants,
-    list_mcp_tokens, record_mcp_created_note, revoke_all_grants_for_note, revoke_note_grant,
-    verify_mcp_token, verify_note_access,
+    list_mcp_tokens, record_mcp_created_note, revoke_all_grants_for_note, revoke_all_shared_grants,
+    revoke_note_grant, verify_mcp_token, verify_note_access,
 };
+use motely_auth::session::is_step_up_valid;
 use motely_auth::AuthError;
 use motely_core::model::{CoreError, CreateNoteInput, Note, UpdateNoteInput};
 use motely_core::search::extract_tags;
 
 use crate::middleware::{extract_bearer_token, is_https_request, AuthedSession};
-use crate::routes::auth::client_ip;
+use crate::routes::auth::{client_ip, step_up_required, STEP_UP_WINDOW_SECS};
 use crate::routes::{ApiError, AppState};
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMcpTokenReq {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct CreateNoteGrantReq {
+    pub ttl_hours: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,12 +110,24 @@ pub async fn add_mcp_token(
     Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     Json(req): Json<CreateMcpTokenReq>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
+        if let Ok(db) = st.core.db().lock() {
+            let _ = record_audit(
+                db.conn(),
+                "拦截未二次验证的 MCP Token 创建请求",
+                Some(&session.device_id),
+                Some(&ip),
+                false,
+            );
+        }
+        return Ok(step_up_required());
+    }
     let name = req.name.trim();
     if name.is_empty() {
         return Err(CoreError::InvalidInput("MCP Token 名称不能为空".into()).into());
     }
-    let ip = client_ip(&headers);
     let db = st
         .core
         .db()
@@ -123,7 +141,7 @@ pub async fn add_mcp_token(
         Some(&ip),
         true,
     );
-    Ok((StatusCode::CREATED, Json(json!({ "info": info, "token": plain }))))
+    Ok((StatusCode::CREATED, Json(json!({ "info": info, "token": plain }))).into_response())
 }
 
 pub async fn remove_mcp_token(
@@ -193,7 +211,16 @@ pub async fn create_note_grant(
     Extension(session): Extension<AuthedSession>,
     Path(note_id): Path<String>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ttl_ms = if body.iter().any(|b| !b.is_ascii_whitespace()) {
+        let req: CreateNoteGrantReq = serde_json::from_slice(&body)
+            .map_err(|e| CoreError::InvalidInput(format!("参数格式错误: {e}")))?;
+        req.ttl_hours.map(|h| h.saturating_mul(3600 * 1000))
+    } else {
+        None
+    };
+
     let ip = client_ip(&headers);
     let base_url = resolve_base_url(&st, &headers);
     let (grant, grant_token) = {
@@ -202,7 +229,7 @@ pub async fn create_note_grant(
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let res = create_note_ai_grant(db.conn(), &note_id).map_err(map_auth_err)?;
+        let res = create_note_ai_grant(db.conn(), &note_id, ttl_ms).map_err(map_auth_err)?;
         let _ = record_audit(
             db.conn(),
             &format!("签发笔记 AI 协作链接：{note_id}"),
@@ -221,6 +248,28 @@ pub async fn create_note_grant(
             "note_url": note_url,
         })),
     ))
+}
+
+pub async fn revoke_all_shared_mcp_grants(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let ip = client_ip(&headers);
+    let db = st
+        .core
+        .db()
+        .lock()
+        .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    let revoked = revoke_all_shared_grants(db.conn()).map_err(map_auth_err)?;
+    let _ = record_audit(
+        db.conn(),
+        "一键撤销全部 AI 协作链接",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
+    Ok(Json(json!({ "ok": true, "revoked": revoked })))
 }
 
 pub async fn revoke_note_grants(
@@ -591,7 +640,7 @@ pub async fn mcp_endpoint(
                         "name": "motely-mcp",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Motely 私人笔记最小权限 MCP 服务：1) 只能调用 create_note 创建新笔记，以及读取/编辑自己新建的笔记，或用户明确提供了单篇 AI 协作链接（?note=<id>&ai_grant=<token>）的笔记；2) 禁止读取或搜索其他笔记，禁止删除笔记，禁止访问 E2EE 上锁笔记或保险库；3) 所有 AI 创建或编辑的笔记都会自动附带 #AI 标签。"
+                    "instructions": "Motely 私人笔记最小权限 MCP 服务：1) 只能调用 create_note 创建新笔记，以及读取/编辑自己新建的笔记，或用户明确提供了单篇 AI 协作链接（?note=<id>&ai_grant=<token>）的笔记；2) 协作链接默认 24 小时后过期，且首次使用后自动锁定为当前客户端 Token；3) 禁止读取或搜索其他笔记，禁止删除笔记，禁止访问 E2EE 上锁笔记或保险库；4) 所有 AI 创建或编辑的笔记都会自动附带 #AI 标签。"
                 }),
             )
         }
@@ -1155,14 +1204,19 @@ mod tests {
         .await;
         assert_eq!(res_deny["result"]["isError"], true);
 
-        // 7. 为 private_a 签发协作链接后，可凭链接读取并补充，且自动打上 #AI 标签
+        // 7. 为 private_a 签发协作链接后，可凭链接读取并补充，且自动打上 #AI 标签（并验证 TOFU 锁定）
         let (grant_id, collab_url) = {
             let db = st.core.db().lock().unwrap();
-            let (g, plain_g) = create_note_ai_grant(db.conn(), &private_a.id).unwrap();
+            let (g, plain_g) = create_note_ai_grant(db.conn(), &private_a.id, None).unwrap();
             (
                 g.id,
                 format!("https://notes.example.com/?note={}&ai_grant={plain_g}", private_a.id),
             )
+        };
+        let second_mcp_plain = {
+            let db = st.core.db().lock().unwrap();
+            let (_info, plain) = create_mcp_token(db.conn(), "Other Agent").unwrap();
+            plain
         };
         let (_, res_collab_read) = call_mcp_raw(
             st.clone(),
@@ -1180,6 +1234,23 @@ mod tests {
         .await;
         assert_eq!(res_collab_read["result"]["isError"], false);
         assert_eq!(res_collab_read["result"]["structuredContent"]["title"], "私人账本");
+
+        // 另一个 MCP Token 拿着泄露出去的同一协作链接访问 -> 因首次已被绑定到 mcp_plain 而被拒
+        let (_, res_hijack) = call_mcp_raw(
+            st.clone(),
+            Some(&second_mcp_plain),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 61,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_note",
+                    "arguments": { "note": collab_url }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(res_hijack["result"]["isError"], true);
 
         // 拿着 private_a 的协作链接去读 private_b -> 被拒（把 note 换成 private_b 但带上同一 grant）
         let grant_only = collab_url.split("ai_grant=").nth(1).unwrap();
@@ -1260,5 +1331,50 @@ mod tests {
         )
         .await;
         assert_eq!(res_locked["result"]["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn add_mcp_token_requires_recent_step_up() {
+        let (_dir, st, sess_tok) = make_state();
+        let headers = HeaderMap::new();
+
+        let expired_session = AuthedSession {
+            token: sess_tok.clone(),
+            device_id: "dev-1".into(),
+            last_step_up_at: chrono::Utc::now().timestamp_millis() - (STEP_UP_WINDOW_SECS + 60) * 1000,
+        };
+        let resp_blocked = add_mcp_token(
+            State(st.clone()),
+            Extension(expired_session),
+            headers.clone(),
+            Json(CreateMcpTokenReq {
+                name: "Hijack Agent".into(),
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("unexpected ApiError: {}", e.0));
+        assert_eq!(resp_blocked.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp_blocked.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(val["code"], "STEP_UP_REQUIRED");
+
+        let fresh_session = AuthedSession {
+            token: sess_tok,
+            device_id: "dev-1".into(),
+            last_step_up_at: chrono::Utc::now().timestamp_millis(),
+        };
+        let resp_ok = add_mcp_token(
+            State(st),
+            Extension(fresh_session),
+            headers,
+            Json(CreateMcpTokenReq {
+                name: "Trusted Agent".into(),
+            }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("unexpected ApiError: {}", e.0));
+        assert_eq!(resp_ok.status(), StatusCode::CREATED);
     }
 }

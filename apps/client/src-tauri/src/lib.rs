@@ -41,6 +41,7 @@ pub struct PlatformInfo {
     pub server_url: Option<String>,
     pub has_session: bool,
     pub close_behavior: String,
+    pub session_persistence: String,
 }
 
 pub struct ClientState {
@@ -48,6 +49,7 @@ pub struct ClientState {
     pub quitting: Arc<AtomicBool>,
     pub config_dir: Arc<RwLock<Option<std::path::PathBuf>>>,
     pub close_behavior: Arc<RwLock<String>>,
+    pub session_persistence: Arc<RwLock<String>>,
     pub server_url: Arc<RwLock<Option<String>>>,
     pub session_token: Arc<RwLock<Option<String>>>,
     pub http: reqwest::Client,
@@ -153,6 +155,12 @@ fn get_platform_info(state: tauri::State<'_, ClientState>) -> PlatformInfo {
         .ok()
         .map(|g| g.clone())
         .unwrap_or_else(|| "ask".to_string());
+    let session_persistence = state
+        .session_persistence
+        .read()
+        .ok()
+        .map(|g| g.clone())
+        .unwrap_or_else(|| "encrypted_disk".to_string());
     PlatformInfo {
         runtime: "tauri".to_string(),
         os: std::env::consts::OS.to_string(),
@@ -169,6 +177,7 @@ fn get_platform_info(state: tauri::State<'_, ClientState>) -> PlatformInfo {
         server_url,
         has_session,
         close_behavior,
+        session_persistence,
     }
 }
 
@@ -382,10 +391,12 @@ pub fn run() {
     let quitting_flag = Arc::new(AtomicBool::new(false));
     let config_dir_lock = Arc::new(RwLock::new(None));
     let close_behavior_lock = Arc::new(RwLock::new("ask".to_string()));
+    let session_persistence_lock = Arc::new(RwLock::new("encrypted_disk".to_string()));
     let server_url_lock = Arc::new(RwLock::new(None));
     let session_lock = Arc::new(RwLock::new(None));
     let setup_config_dir = config_dir_lock.clone();
     let setup_close_behavior = close_behavior_lock.clone();
+    let setup_session_persistence = session_persistence_lock.clone();
     let setup_server_lock = server_url_lock.clone();
     let setup_session_lock = session_lock.clone();
 
@@ -401,6 +412,7 @@ pub fn run() {
             quitting: quitting_flag,
             config_dir: config_dir_lock,
             close_behavior: close_behavior_lock,
+            session_persistence: session_persistence_lock,
             server_url: server_url_lock,
             session_token: session_lock,
             http: http_client,
@@ -458,11 +470,21 @@ pub fn run() {
             if let Ok(mut g) = setup_close_behavior.write() {
                 *g = initial_close;
             }
+            let initial_persistence =
+                net::normalize_session_persistence(cfg.session_persistence.as_deref());
+            if let Ok(mut g) = setup_session_persistence.write() {
+                *g = initial_persistence.clone();
+            }
             if let Some(url) = cfg.server_url.as_deref() {
                 if let Ok(mut g) = setup_server_lock.write() {
                     *g = Some(url.to_string());
                 }
-                net::preload_session_for_server(cfg_dir.as_deref(), url, &setup_session_lock);
+                net::preload_session_for_server(
+                    cfg_dir.as_deref(),
+                    url,
+                    &setup_session_lock,
+                    &initial_persistence,
+                );
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -505,6 +527,7 @@ pub fn run() {
             net::get_server_url,
             net::set_server_url,
             net::set_close_behavior,
+            net::set_session_persistence,
             net::clear_session,
             net::probe_server,
             net::native_http_request,
@@ -579,11 +602,13 @@ mod tests {
             server_url: Some("https://notes.example.com".into()),
             has_session: true,
             close_behavior: "background".into(),
+            session_persistence: "encrypted_disk".into(),
         };
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"runtime\":\"tauri\""));
         assert!(json.contains("motely-asset://"));
         assert!(json.contains("\"close_behavior\":\"background\""));
+        assert!(json.contains("\"session_persistence\":\"encrypted_disk\""));
     }
 
     #[test]
@@ -592,6 +617,15 @@ mod tests {
         assert_eq!(net::normalize_close_behavior(Some("background")), "background");
         assert_eq!(net::normalize_close_behavior(Some("quit")), "quit");
         assert_eq!(net::normalize_close_behavior(Some("invalid")), "ask");
+        assert_eq!(net::normalize_session_persistence(None), "encrypted_disk");
+        assert_eq!(
+            net::normalize_session_persistence(Some("memory_only")),
+            "memory_only"
+        );
+        assert_eq!(
+            net::normalize_session_persistence(Some("other")),
+            "encrypted_disk"
+        );
 
         let tmp = std::env::temp_dir().join(format!(
             "motely_session_test_{}",
@@ -604,14 +638,18 @@ mod tests {
         let srv = "https://motely.aiepoch.space";
         let acc = net::session_account_for(srv);
 
+        // 1. 加密落盘：文件不包含明文 token，且具备 0600 权限
         let mut store = std::collections::HashMap::new();
         store.insert(acc.clone(), "tok_secret_123".to_string());
         net::save_session_store(&tmp, &store).unwrap();
+        let enc_bytes = std::fs::read(net::session_enc_path(&tmp)).unwrap();
+        assert!(!String::from_utf8_lossy(&enc_bytes).contains("tok_secret_123"));
+        assert!(!net::session_store_path(&tmp).exists());
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(net::session_store_path(&tmp))
+            let mode = std::fs::metadata(net::session_enc_path(&tmp))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -620,8 +658,30 @@ mod tests {
         }
 
         let lock = Arc::new(RwLock::new(None));
-        net::preload_session_for_server(Some(&tmp), srv, &lock);
+        net::preload_session_for_server(Some(&tmp), srv, &lock, "encrypted_disk");
         assert_eq!(lock.read().unwrap().as_deref(), Some("tok_secret_123"));
+
+        // 2. 兼容迁移旧明文 session-store.json -> 加密 session.enc 并删除明文文件
+        net::purge_session_files(&tmp);
+        let mut legacy = std::collections::HashMap::new();
+        legacy.insert(acc, "tok_legacy_456".to_string());
+        std::fs::write(
+            net::session_store_path(&tmp),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+        let lock2 = Arc::new(RwLock::new(None));
+        net::preload_session_for_server(Some(&tmp), srv, &lock2, "encrypted_disk");
+        assert_eq!(lock2.read().unwrap().as_deref(), Some("tok_legacy_456"));
+        assert!(!net::session_store_path(&tmp).exists());
+        assert!(net::session_enc_path(&tmp).exists());
+
+        // 3. 切换为 memory_only 后立即擦除磁盘会话文件且预加载返回 None
+        let lock3 = Arc::new(RwLock::new(Some("tok_old".to_string())));
+        net::preload_session_for_server(Some(&tmp), srv, &lock3, "memory_only");
+        assert!(lock3.read().unwrap().is_none());
+        assert!(!net::session_enc_path(&tmp).exists());
+        assert!(!net::session_store_path(&tmp).exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

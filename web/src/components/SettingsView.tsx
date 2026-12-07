@@ -32,7 +32,13 @@ import {
   RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
-import { CloseBehavior, isNativeApp, PlatformInfo, saveFile } from '../platform/bridge';
+import {
+  CloseBehavior,
+  isNativeApp,
+  PlatformInfo,
+  saveFile,
+  SessionPersistence,
+} from '../platform/bridge';
 import {
   buildCreateNotePrompt,
   buildMcpConfigJson,
@@ -69,6 +75,8 @@ interface Props {
   platformInfo?: PlatformInfo | null;
   closeBehavior?: CloseBehavior;
   onCloseBehaviorChange?: (next: CloseBehavior) => void | Promise<void>;
+  sessionPersistence?: SessionPersistence;
+  onSessionPersistenceChange?: (next: SessionPersistence) => void | Promise<void>;
   onSwitchServer?: () => void;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
@@ -83,6 +91,8 @@ export function SettingsView({
   platformInfo,
   closeBehavior = 'ask',
   onCloseBehaviorChange,
+  sessionPersistence = 'encrypted_disk',
+  onSessionPersistenceChange,
   onSwitchServer,
   onTotpChanged,
   onLoggedOut,
@@ -254,30 +264,27 @@ export function SettingsView({
       onToast(`已批准设备：${pairLookup.device_name}`);
     });
 
-  const handleCreateCapture = async () => {
-    if (!newCapName.trim()) return;
-    try {
-      const res = await api.createCaptureToken(newCapName.trim());
+  const handleCreateCapture = () => {
+    const clean = newCapName.trim();
+    if (!clean) return;
+    return runSensitive(async () => {
+      const res = await api.createCaptureToken(clean);
       setCreatedCapPlain(res.token);
       setNewCapName('');
       await loadAll();
       onToast('速记 Token 已创建（仅显示这一次）');
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '创建失败');
-    }
+    });
   };
 
-  const handleCreateMcp = async () => {
+  const handleCreateMcp = () => {
     const clean = newMcpName.trim() || 'AI MCP Client';
-    try {
+    return runSensitive(async () => {
       const res = await api.createMcpToken(clean);
       setCreatedMcpPlain(res.token);
       setNewMcpName('');
       await loadAll();
       onToast('MCP Token 已创建（仅显示这一次）');
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '创建失败');
-    }
+    });
   };
 
   return (
@@ -337,6 +344,36 @@ export function SettingsView({
                           type="button"
                           className={closeBehavior === opt.id ? 'on' : ''}
                           onClick={() => void onCloseBehaviorChange(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {!platformInfo?.is_mobile && onSessionPersistenceChange && (
+                <div className="st-row">
+                  <span className="st-ico"><Shield size={16} /></span>
+                  <div className="st-main">
+                    <h4>本地会话存储策略</h4>
+                    <p>
+                      默认使用 AES-256-GCM 加密保存在本机（自动清理旧明文文件）；切为「仅驻留内存」可立即擦除磁盘会话文件，防止同机高权限 AI 读取，重启客户端后重新登录即可。
+                    </p>
+                  </div>
+                  <div className="st-acts">
+                    <div className="seg" role="group" aria-label="本地会话存储策略">
+                      {(
+                        [
+                          { id: 'encrypted_disk', label: '加密落盘' },
+                          { id: 'memory_only', label: '仅驻留内存' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={sessionPersistence === opt.id ? 'on' : ''}
+                          onClick={() => void onSessionPersistenceChange(opt.id)}
                         >
                           {opt.label}
                         </button>
@@ -630,8 +667,8 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Key size={16} /></span>
               <div className="st-main">
-                <h4>MCP 接入 Token</h4>
-                <p>为 Claude、Cursor、Codex、Antigravity 等支持远程 HTTP MCP 的客户端生成专属访问令牌。</p>
+                <h4>MCP 接入 Token <span className="st-badge">STEP-UP 保护</span></h4>
+                <p>为 Claude、Cursor、Codex、Antigravity 等受信任客户端生成专属访问令牌（生成需输入主访问口令确认）。</p>
               </div>
               <div className="st-acts">
                 <input
@@ -647,7 +684,7 @@ export function SettingsView({
               {createdMcpPlain && (
                 <div className="st-subbox">
                   <div className="mono" style={{ fontSize: 12 }}>
-                    MCP Token（仅显示这一次）：<b>{createdMcpPlain}</b>
+                    MCP Token（仅显示这一次，请勿分享到公共聊天或提示词中）：<b>{createdMcpPlain}</b>
                   </div>
                   <pre className="st-codebox">{buildMcpConfigJson(publicBaseUrl, createdMcpPlain)}</pre>
                   <div className="st-acts" style={{ marginTop: 10 }}>
@@ -655,13 +692,13 @@ export function SettingsView({
                       className="btn-ghost"
                       onClick={async () => {
                         await copyTextSafely(createdMcpPlain);
-                        onToast('已复制 MCP Token');
+                        onToast('已复制 MCP Token（请妥善保管）');
                       }}
                     >
                       <Copy size={12} /> 复制 Token
                     </button>
                     <button
-                      className="btn-ghost"
+                      className="btn-red"
                       onClick={async () => {
                         await copyTextSafely(buildMcpConfigJson(publicBaseUrl, createdMcpPlain));
                         onToast('已复制 MCP 客户端配置 JSON');
@@ -670,17 +707,14 @@ export function SettingsView({
                       <Copy size={12} /> 复制客户端 JSON
                     </button>
                     <button
-                      className="btn-red"
+                      className="btn-ghost"
                       onClick={async () => {
-                        const prompt = buildCreateNotePrompt({
-                          baseUrl: publicBaseUrl,
-                          mcpToken: createdMcpPlain,
-                        });
+                        const prompt = buildCreateNotePrompt({ baseUrl: publicBaseUrl });
                         await copyTextSafely(prompt);
-                        onToast('已复制带鉴权信息的 AI 创建提示词');
+                        onToast('已复制安全提示词（不含明文 Token）');
                       }}
                     >
-                      <Sparkles size={12} /> 复制 AI 创建提示词（含链接）
+                      <Sparkles size={12} /> 复制无 Token 创建提示词
                     </button>
                   </div>
                 </div>
@@ -716,8 +750,22 @@ export function SettingsView({
               <span className="st-ico"><Shield size={16} /></span>
               <div className="st-main">
                 <h4>已授权 AI 协作的笔记（{mcpGrants.length}）</h4>
-                <p>仅这里列出的笔记可被 MCP 读取或编辑；可随时在此单篇撤销，也可在笔记编辑器/右键菜单签发单篇协作链接。</p>
+                <p>仅这里列出的笔记可被 MCP 读取或编辑；单篇协作链接默认 24 小时过期且首次使用后锁定到当前客户端 Token。</p>
               </div>
+              {mcpGrants.some((g) => g.source === 'shared_link') && (
+                <div className="st-acts">
+                  <button
+                    className="btn-ghost danger"
+                    onClick={async () => {
+                      const res = await api.revokeAllMcpGrants();
+                      await loadAll();
+                      onToast(`已一键撤销 ${res.revoked} 条 AI 协作链接`);
+                    }}
+                  >
+                    <Trash2 size={13} /> 一键撤销全部协作链接
+                  </button>
+                </div>
+              )}
             </div>
 
             {mcpGrants.length === 0 ? (
@@ -734,9 +782,15 @@ export function SettingsView({
                       <span className={`st-badge${g.source === 'shared_link' ? ' green' : ''}`}>
                         {g.source === 'shared_link' ? '协作链接授权' : 'AI 新建'}
                       </span>
+                      {g.source === 'shared_link' && (
+                        <span className="st-badge">
+                          {g.mcp_token_id ? '已绑定客户端' : '待首次绑定'}
+                        </span>
+                      )}
                     </h4>
                     <p className="mono" style={{ fontSize: 11 }}>
                       ID: {g.note_id} · 创建于 {new Date(g.created_at).toLocaleString()}
+                      {g.expires_at ? ` · 过期于 ${new Date(g.expires_at).toLocaleString()}` : ''}
                       {g.last_used_at ? ` · 最近编辑 ${new Date(g.last_used_at).toLocaleString()}` : ''}
                     </p>
                   </div>
