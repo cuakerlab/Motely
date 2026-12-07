@@ -5,6 +5,7 @@ import { SecureStore } from '../bridge/SecureStore';
 import { NetClient } from '../bridge/NetClient';
 import { SystemActions } from '../bridge/SystemActions';
 import { MotelyBridge } from '../bridge/MotelyBridge';
+import { UploadProgressPayload } from '../bridge/Types';
 
 const LOG_DOMAIN = 0x0001;
 const LOG_TAG = 'MotelyEntryAbility';
@@ -18,6 +19,16 @@ export const APP_KEY_KEYBOARD_PX = 'motely_keyboard_px';
 export const APP_KEY_HOST_CONTEXT = 'motely_host_context';
 /** 系统分享文件到达计数：每次收到分享自增，页面据此通知 Web 层取件 */
 export const APP_KEY_SHARED_TICK = 'motely_shared_tick';
+/** 上传/分享实时进度 JSON（供 Index 页面通过 @Watch 同步至 WebView） */
+export const APP_KEY_UPLOAD_PROGRESS = 'motely_upload_progress';
+
+let shareProgressTickSeq: number = 1;
+
+export function emitUploadProgress(payload: UploadProgressPayload): void {
+  shareProgressTickSeq += 1;
+  payload.tick = shareProgressTickSeq;
+  AppStorage.setOrCreate(APP_KEY_UPLOAD_PROGRESS, JSON.stringify(payload));
+}
 
 export default class EntryAbility extends UIAbility {
   private secureStore: SecureStore = new SecureStore();
@@ -48,6 +59,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate(APP_KEY_BOTTOM_AVOID_PX, 0);
     AppStorage.setOrCreate(APP_KEY_KEYBOARD_PX, 0);
     AppStorage.setOrCreate(APP_KEY_SHARED_TICK, 0);
+    AppStorage.setOrCreate(APP_KEY_UPLOAD_PROGRESS, '');
 
     client.init().catch((err: Error) => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'NetClient 初始化失败: %{public}s', err.message);
@@ -87,6 +99,20 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     hilog.info(LOG_DOMAIN, LOG_TAG, '收到系统分享文件, 数量: %{public}d', uris.length);
+    emitUploadProgress({
+      id: `share-${Date.now()}`,
+      active: true,
+      stage: 'preparing',
+      fileName: '',
+      currentIndex: 1,
+      totalFiles: uris.length,
+      sentBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      target: 'share',
+      message: `正在读取 ${uris.length} 个分享文件…`,
+      tick: 0,
+    });
     // 逐个落地到缓存，再一次性通知 Web 层取件
     const tasks: Promise<void>[] = [];
     const fd = extractSharedFd(want);
@@ -94,10 +120,38 @@ export default class EntryAbility extends UIAbility {
       tasks.push(this.systemActions.enqueueSharedFile(uris[i], fd));
     }
     Promise.all(tasks).then(() => {
+      emitUploadProgress({
+        id: `share-ready-${Date.now()}`,
+        active: false,
+        stage: 'done',
+        fileName: '',
+        currentIndex: 1,
+        totalFiles: uris.length,
+        sentBytes: 0,
+        totalBytes: 0,
+        percent: 100,
+        target: 'share',
+        message: '',
+        tick: 0,
+      });
       const cur = AppStorage.get<number>(APP_KEY_SHARED_TICK) ?? 0;
       AppStorage.setOrCreate(APP_KEY_SHARED_TICK, cur + 1);
     }).catch((err: Error) => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, '接收分享文件失败: %{public}s', err.message);
+      emitUploadProgress({
+        id: `share-err-${Date.now()}`,
+        active: false,
+        stage: 'error',
+        fileName: '',
+        currentIndex: 1,
+        totalFiles: uris.length,
+        sentBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        target: 'share',
+        message: err.message,
+        tick: 0,
+      });
     });
   }
 

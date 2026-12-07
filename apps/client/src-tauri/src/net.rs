@@ -1164,6 +1164,30 @@ fn plain_text_response(status: u16, msg: &str) -> tauri::http::Response<Vec<u8>>
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
+fn is_allowed_asset_protocol_path(path_and_query: &str) -> bool {
+    if path_and_query.starts_with("//") || path_and_query.contains("..") {
+        return false;
+    }
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    if path.starts_with("/a/") {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/api/drop/") {
+        if let Some(id) = rest.strip_suffix("/download") {
+            let valid_id = !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            let valid_query = matches!(query, None | Some("thumb=1") | Some("inline=1"));
+            return valid_id && valid_query;
+        }
+    }
+    false
+}
+
 /// 异步自定义协议处理器（motely-asset://）：为 WebView 中的 <img> 透明附带原生 Bearer 会话鉴权
 pub async fn handle_asset_protocol(
     app: &AppHandle,
@@ -1177,7 +1201,7 @@ pub async fn handle_asset_protocol(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("/");
-    if !path_and_query.starts_with("/a/") || path_and_query.starts_with("//") {
+    if !is_allowed_asset_protocol_path(path_and_query) {
         return plain_text_response(403, "Forbidden asset path");
     }
 
@@ -1315,5 +1339,21 @@ mod tests {
         assert!(read_asset_from_cache_dir(&dir, server, "/a/item3").is_some());
 
         clear_asset_cache_dir(&dir);
+    }
+
+    #[test]
+    fn allowed_asset_protocol_paths_allow_drop_preview_and_reject_other_apis() {
+        assert!(is_allowed_asset_protocol_path("/a/deadbeef?w=256"));
+        assert!(is_allowed_asset_protocol_path(
+            "/api/drop/0905977d-1b22-40eb-b136-210d5113fc31/download?thumb=1"
+        ));
+        assert!(is_allowed_asset_protocol_path(
+            "/api/drop/0905977d-1b22-40eb-b136-210d5113fc31/download?inline=1"
+        ));
+
+        assert!(!is_allowed_asset_protocol_path("/api/notes"));
+        assert!(!is_allowed_asset_protocol_path("/api/drop/../etc/passwd/download"));
+        assert!(!is_allowed_asset_protocol_path("/api/drop/abc/share"));
+        assert!(!is_allowed_asset_protocol_path("//evil.example.com/a/deadbeef"));
     }
 }

@@ -100,8 +100,10 @@ import { SetupView } from './components/SetupView';
 import { ShareModal } from './components/ShareModal';
 import { StepUpModal } from './components/StepUpModal';
 import { UpdateModal } from './components/UpdateModal';
+import { UploadProgressModal } from './components/UploadProgressModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
+import { dispatchGlobalUploadProgress } from './utils/transferEngine';
 import {
   checkAppUpdate,
   clearNativeSession,
@@ -113,8 +115,11 @@ import {
   installAppUpdate,
   isDesktopApp,
   isNativeApp,
+  nativeClearSharedFiles,
+  nativePeekSharedFiles,
   nativeUploadSharedFiles,
   openExternalUrl,
+  PendingSharedFile,
   PlatformInfo,
   quitNativeApp,
   saveFile,
@@ -285,9 +290,13 @@ export function App() {
   const [pendingDelete, setPendingDelete] = useState<NoteSummary | null>(null);
   const [dropCount, setDropCount] = useState<number>(0);
   const [dropRefresh, setDropRefresh] = useState<number>(0);
+  const [pendingSharedFiles, setPendingSharedFiles] = useState<PendingSharedFile[]>([]);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches);
   const filterTypeRef = useRef<FilterState['type']>(filter.type);
   filterTypeRef.current = filter.type;
+  const pendingShareOpenRef = useRef<boolean>(false);
+  pendingShareOpenRef.current = pendingSharedFiles.length > 0;
+  const shareUploadingRef = useRef<boolean>(false);
 
   const cmRef = useRef<CodeMirrorHandle>(null);
   const edScrollRef = useRef<HTMLDivElement>(null);
@@ -1500,17 +1509,19 @@ export function App() {
         return snippets;
       }
 
-      for (const file of files) {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
         try {
           let meta: AttachmentMeta;
+          const batch = { index: i + 1, total: files.length };
           if (isLockedNote && vaultKey) {
             const buf = await file.arrayBuffer();
             const { cipherBytes, enc_nonce } = await encryptBinary(vaultKey, buf);
             const mime = file.type || 'application/octet-stream';
             const isImg = SAFE_IMAGE_MIMES.has(mime);
-            meta = await api.uploadE2eeAttachment(file.name, mime, isImg, enc_nonce, cipherBytes);
+            meta = await api.uploadE2eeAttachment(file.name, mime, isImg, enc_nonce, cipherBytes, undefined, batch);
           } else {
-            meta = await api.uploadAttachment(file);
+            meta = await api.uploadAttachment(file, undefined, batch);
           }
           setLocalAtts((prev) => ({ ...prev, [meta.sha256]: meta }));
           const md = meta.is_image
@@ -1550,25 +1561,33 @@ export function App() {
     [filter, loadSidebarAndList, openNote, toast],
   );
 
-  // 鸿蒙端系统分享取件：原生层收到分享后派发 motely:shared-file 事件，另加轮询兜底
-  useEffect(() => {
-    if (!isNativeApp()) {
-      return;
-    }
-    let busy = false;
-    const consume = async () => {
-      if (busy) {
-        return;
-      }
-      busy = true;
+  const executeSharedUpload = useCallback(
+    async (dest: 'drop' | 'note', showPreparing: boolean) => {
+      if (shareUploadingRef.current) return;
+      shareUploadingRef.current = true;
+      let hadFiles = false;
       try {
-        const isDropView = filterTypeRef.current === 'drop';
-        // 鸿蒙端：文件已在原生缓存里，由原生直接上传（避免大文件走 base64 跨桥）
-        const results = await nativeUploadSharedFiles(isDropView ? '/api/drop' : '/api/attachments');
+        if (showPreparing) {
+          dispatchGlobalUploadProgress({
+            id: `share-prep-${Date.now()}`,
+            active: true,
+            stage: 'preparing',
+            fileName: '',
+            currentIndex: 1,
+            totalFiles: 1,
+            sentBytes: 0,
+            totalBytes: 0,
+            percent: 0,
+            target: dest === 'drop' ? 'drop' : 'share',
+            message: '正在准备上传分享文件…',
+          });
+        }
+        const results = await nativeUploadSharedFiles(dest === 'drop' ? '/api/drop' : '/api/attachments');
         if (!results.length) {
           return;
         }
-        if (isDropView) {
+        hadFiles = true;
+        if (dest === 'drop') {
           let okCount = 0;
           for (const r of results) {
             if (!r.ok) {
@@ -1578,6 +1597,8 @@ export function App() {
             }
           }
           if (okCount > 0) {
+            setFilter({ type: 'drop' });
+            setMobileNavOpen(false);
             setDropRefresh((n) => n + 1);
             toast(`已收到分享并存入文件中转站（${okCount} 个文件）`);
           }
@@ -1606,27 +1627,118 @@ export function App() {
         if (!snippets.length) {
           return;
         }
+        if (
+          filterTypeRef.current === 'drop' ||
+          filterTypeRef.current === 'vault' ||
+          filterTypeRef.current === 'settings' ||
+          filterTypeRef.current === 'trash'
+        ) {
+          setFilter({ type: 'all' });
+        }
         await insertSharedSnippet(snippets.join('\n\n'));
       } catch (err) {
         toast(err instanceof Error ? err.message : '接收分享内容失败');
+        dispatchGlobalUploadProgress({
+          id: 'share-err',
+          active: false,
+          stage: 'error',
+          fileName: '',
+          currentIndex: 1,
+          totalFiles: 1,
+          sentBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          target: 'share',
+          message: '',
+        });
+      } finally {
+        if (showPreparing && !hadFiles) {
+          dispatchGlobalUploadProgress({
+            id: 'share-done-empty',
+            active: false,
+            stage: 'error',
+            fileName: '',
+            currentIndex: 1,
+            totalFiles: 1,
+            sentBytes: 0,
+            totalBytes: 0,
+            percent: 0,
+            target: 'share',
+            message: '',
+          });
+        }
+        shareUploadingRef.current = false;
+      }
+    },
+    [insertSharedSnippet, toast],
+  );
+
+  const handleConfirmShareTarget = useCallback(
+    async (dest: 'drop' | 'note') => {
+      setPendingSharedFiles([]);
+      await executeSharedUpload(dest, true);
+    },
+    [executeSharedUpload],
+  );
+
+  const handleCancelShareTarget = useCallback(() => {
+    setPendingSharedFiles([]);
+    void nativeClearSharedFiles();
+  }, []);
+
+  // 鸿蒙端系统分享取件：先弹出目标选择（「文件中转站」或「新建笔记」），确认后再上传
+  useEffect(() => {
+    if (!isNativeApp()) {
+      return;
+    }
+    let busy = false;
+    const consume = async (fromEvent = false) => {
+      if (busy || pendingShareOpenRef.current || shareUploadingRef.current) {
+        return;
+      }
+      busy = true;
+      try {
+        const peeked = await nativePeekSharedFiles();
+        if (peeked === null) {
+          await executeSharedUpload(filterTypeRef.current === 'drop' ? 'drop' : 'note', fromEvent);
+          return;
+        }
+        if (peeked.length > 0) {
+          dispatchGlobalUploadProgress({
+            id: 'share-choose',
+            active: false,
+            stage: 'done',
+            fileName: '',
+            currentIndex: 1,
+            totalFiles: peeked.length,
+            sentBytes: 0,
+            totalBytes: 0,
+            percent: 100,
+            target: 'share',
+            message: '',
+          });
+          setPendingSharedFiles(peeked);
+        }
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '检查系统分享内容失败');
       } finally {
         busy = false;
       }
     };
     const onEvent = () => {
-      void consume();
+      void consume(true);
     };
     window.addEventListener('motely:shared-file', onEvent);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void consume();
+        void consume(false);
       }
     }, 2000);
     return () => {
       window.removeEventListener('motely:shared-file', onEvent);
       window.clearInterval(timer);
     };
-  }, [insertSharedSnippet, toast]);
+  }, [executeSharedUpload, toast]);
 
   const handleFileInputChange = async (e: ChangeEvent<HTMLInputElement>) => {    const files = [...(e.target.files || [])];
     e.target.value = '';
@@ -3695,6 +3807,83 @@ export function App() {
           <img src={lightbox.url} alt={lightbox.alt} onClick={(e) => e.stopPropagation()} />
         </div>
       )}
+
+      {pendingSharedFiles.length > 0 && (
+        <div className="modal-bg" onClick={handleCancelShareTarget}>
+          <div
+            className="modal share-target-modal"
+            style={{ width: 'min(440px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="k-label">// INCOMING SHARE · {pendingSharedFiles.length} FILE(S)</div>
+              <button type="button" className="icon-btn" onClick={handleCancelShareTarget}>
+                <X size={16} />
+              </button>
+            </div>
+            <h3 style={{ marginTop: 6 }}>选择分享文件的保存位置</h3>
+
+            <div className="share-target-files">
+              {pendingSharedFiles.slice(0, 5).map((f, idx) => (
+                <div key={`${f.name}-${idx}`} className="share-target-file">
+                  <Paperclip size={13} style={{ color: 'var(--red)', flexShrink: 0 }} />
+                  <span className="share-target-fname" title={f.name}>{f.name}</span>
+                  <span className="mono share-target-fsize">
+                    {f.size >= 1024 * 1024
+                      ? `${(f.size / (1024 * 1024)).toFixed(1)} MB`
+                      : f.size >= 1024
+                        ? `${Math.round(f.size / 1024)} KB`
+                        : `${f.size} B`}
+                  </span>
+                </div>
+              ))}
+              {pendingSharedFiles.length > 5 && (
+                <div className="share-target-more">
+                  另有 {pendingSharedFiles.length - 5} 个文件…
+                </div>
+              )}
+            </div>
+
+            <div className="share-target-choices">
+              <button
+                type="button"
+                className="share-choice-btn is-primary"
+                onClick={() => void handleConfirmShareTarget('drop')}
+              >
+                <span className="share-choice-ico">
+                  <CloudUpload size={18} />
+                </span>
+                <span className="share-choice-body">
+                  <b>存入文件中转站</b>
+                  <small>原样无损中转 · 跨设备直接拷贝或下载 · 默认保留 7 天</small>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="share-choice-btn"
+                onClick={() => void handleConfirmShareTarget('note')}
+              >
+                <span className="share-choice-ico">
+                  <Inbox size={18} />
+                </span>
+                <span className="share-choice-body">
+                  <b>保存为新笔记</b>
+                  <small>在「收件箱」生成一篇快速笔记并嵌入文件或图片</small>
+                </span>
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+              <button type="button" className="btn-ghost" onClick={handleCancelShareTarget}>
+                取消此次分享
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <UploadProgressModal />
 
       {pendingDelete && (
         <div className="modal-bg" onClick={() => setPendingDelete(null)}>

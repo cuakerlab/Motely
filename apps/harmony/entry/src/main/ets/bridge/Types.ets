@@ -49,3 +49,26 @@ export interface AssetFetchResult {
   mimeType: string;
   bytes: Uint8Array;
 }
+
+export type UploadProgressStage =
+  | 'preparing'
+  | 'hashing'
+  | 'uploading'
+  | 'saving'
+  | 'done'
+  | 'error';
+
+export interface UploadProgressPayload {
+  id: string;
+  active: boolean;
+  stage: UploadProgressStage;
+  fileName: string;
+  currentIndex: number;
+  totalFiles: number;
+  sentBytes: number;
+  totalBytes: number;
+  percent: number;
+  target: 'drop' | 'note' | 'share';
+  message: string;
+  tick: number;
+}

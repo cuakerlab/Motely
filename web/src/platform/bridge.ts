@@ -98,6 +98,12 @@ export interface SharedUploadResult {
   error: string;
 }
 
+export interface PendingSharedFile {
+  name: string;
+  mime: string;
+  size: number;
+}
+
 export interface TransferProgressEvent {
   transfer_id: string;
   direction: 'upload' | 'download';
@@ -132,6 +138,8 @@ interface HarmonyBridgeInternals {
   downloadBytesB64(path: string): Promise<string> | string;
   saveFileB64(filename: string, b64: string): Promise<boolean> | boolean;
   consumeSharedFile(): Promise<string> | string;
+  peekPendingShared?(): Promise<string> | string;
+  clearPendingShared?(): Promise<void> | void;
   uploadSharedFiles(targetPath?: string): Promise<string> | string;
   copySecretWithTtl(text: string, ttlSecs: number): Promise<void> | void;
   openExternalUrl?(url: string): Promise<void> | void;
@@ -364,6 +372,32 @@ export async function nativeUploadMultipart(params: NativeUploadParams): Promise
  * 返回每个文件的上传结果：ok / metaJson / error。
  * targetPath 默认为 '/api/attachments'，在文件中转站页面时可传 '/api/drop'。
  */
+export async function nativePeekSharedFiles(): Promise<PendingSharedFile[] | null> {
+  if (getRuntime() !== 'harmony') {
+    return [];
+  }
+  const h = getHarmonyInternals();
+  if (!h?.peekPendingShared) {
+    return null;
+  }
+  const raw = await h.peekPendingShared();
+  if (!raw) {
+    return [];
+  }
+  const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as PendingSharedFile[];
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+export async function nativeClearSharedFiles(): Promise<void> {
+  if (getRuntime() !== 'harmony') {
+    return;
+  }
+  const h = getHarmonyInternals();
+  if (h?.clearPendingShared) {
+    await h.clearPendingShared();
+  }
+}
+
 export async function nativeUploadSharedFiles(targetPath?: string): Promise<SharedUploadResult[]> {
   if (getRuntime() !== 'harmony') {
     return [];

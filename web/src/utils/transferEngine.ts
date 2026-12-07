@@ -21,6 +21,72 @@ export interface TransferProgress {
   stage: 'hashing' | 'transferring' | 'verifying' | 'done';
 }
 
+export type GlobalUploadStage =
+  | 'preparing'
+  | 'hashing'
+  | 'uploading'
+  | 'saving'
+  | 'done'
+  | 'error';
+
+export interface GlobalUploadProgress {
+  id: string;
+  active: boolean;
+  stage: GlobalUploadStage;
+  fileName: string;
+  currentIndex: number;
+  totalFiles: number;
+  sentBytes: number;
+  totalBytes: number;
+  percent: number;
+  target: 'drop' | 'note' | 'share';
+  message: string;
+  tick?: number;
+}
+
+export function dispatchGlobalUploadProgress(progress: GlobalUploadProgress): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<GlobalUploadProgress>('motely:upload-progress', { detail: progress }));
+}
+
+function xhrSend(opts: {
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body: XMLHttpRequestBodyInit;
+  onUploadProgress?: (loaded: number, total: number) => void;
+}): Promise<{ status: number; responseText: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(opts.method, opts.url, true);
+    if (opts.headers) {
+      for (const [k, v] of Object.entries(opts.headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+    }
+    if (opts.onUploadProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) {
+          opts.onUploadProgress?.(ev.loaded, ev.total);
+        }
+      };
+    }
+    xhr.onload = () => {
+      resolve({ status: xhr.status, responseText: xhr.responseText || '' });
+    };
+    xhr.onerror = () => {
+      reject(new Error('网络请求连接中断'));
+    };
+    xhr.onabort = () => {
+      reject(new Error('上传已取消'));
+    };
+    xhr.ontimeout = () => {
+      reject(new Error('上传请求超时'));
+    };
+    xhr.send(opts.body);
+  });
+}
+
 export class TransferHttpError extends Error {
   readonly status: number;
   readonly bodyText: string;
@@ -139,6 +205,8 @@ export interface ReliableUploadOptions {
   encNonce?: string;
   origMime?: string;
   origIsImage?: boolean;
+  batchIndex?: number;
+  batchTotal?: number;
   onProgress?: (p: TransferProgress) => void;
 }
 
@@ -146,224 +214,280 @@ export interface ReliableUploadOptions {
  * 可靠文件上传引擎：
  * - <= 4 MiB：直传并附带 expected_sha256 + expected_size，后端严格校验；
  * - > 4 MiB：2 MiB 分片断点续传，每片校验 X-Chunk-SHA256，支持秒传与 409 缺块自动补传。
+ * - 全流程广播全局 `motely:upload-progress` 事件用于全端居中等待与进度提示。
  */
 export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promise<T> {
   const transferId = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   const totalBytes = opts.bytes.byteLength;
+  const globalTarget: 'drop' | 'note' = opts.target === 'drop' ? 'drop' : 'note';
+  const currentIndex = opts.batchIndex ?? 1;
+  const totalFiles = opts.batchTotal ?? 1;
+
+  const emitGlobal = (
+    stage: GlobalUploadStage,
+    sentBytes: number,
+    percent: number,
+    message: string,
+    active = true,
+  ) => {
+    dispatchGlobalUploadProgress({
+      id: transferId,
+      active,
+      stage,
+      fileName: opts.fileName,
+      currentIndex,
+      totalFiles,
+      sentBytes,
+      totalBytes,
+      percent,
+      target: globalTarget,
+      message,
+    });
+  };
+
   const emit = (
     doneBytes: number,
     stage: TransferProgress['stage'],
   ) => {
+    const pct = totalBytes > 0 ? Math.min(100, Math.round((doneBytes / totalBytes) * 100)) : 100;
     opts.onProgress?.({
       transferId,
       direction: 'upload',
       fileName: opts.fileName,
       doneBytes,
       totalBytes,
-      percent: totalBytes > 0 ? Math.min(100, Math.round((doneBytes / totalBytes) * 100)) : 100,
+      percent: pct,
       stage,
     });
+    if (stage === 'hashing') {
+      emitGlobal('hashing', 0, 0, '正在计算 SHA-256 校验指纹…');
+    } else if (stage === 'transferring') {
+      const capped = Math.min(99, pct);
+      emitGlobal('uploading', doneBytes, capped, '正在上传文件数据…');
+    } else if (stage === 'verifying') {
+      emitGlobal('saving', totalBytes, 99, '服务端校验并加密保存中…');
+    } else if (stage === 'done') {
+      emitGlobal('done', totalBytes, 100, '校验通过，上传完成');
+    }
   };
 
-  emit(0, 'hashing');
-  const fullSha = await sha256Hex(opts.bytes);
+  try {
+    emit(0, 'hashing');
+    const fullSha = await sha256Hex(opts.bytes);
 
-  if (totalBytes <= CHUNK_THRESHOLD) {
-    emit(0, 'transferring');
-    const path = opts.target === 'drop' ? '/api/drop' : '/api/attachments';
-    const fields: Record<string, string> = {
-      expected_sha256: fullSha,
-      expected_size: String(totalBytes),
-    };
-    if (opts.target === 'drop') {
-      fields.orig_name = opts.fileName;
-      if (opts.note?.trim()) fields.note = opts.note.trim();
-      if (opts.pinned !== undefined) fields.pinned = opts.pinned ? '1' : '0';
-      if (opts.ttlSecs !== undefined) fields.ttl_secs = String(opts.ttlSecs);
-    } else if (opts.e2ee) {
-      fields.e2ee = '1';
-      if (opts.encNonce) fields.enc_nonce = opts.encNonce;
-      fields.orig_name = opts.fileName;
-      fields.orig_mime = opts.origMime || opts.mimeType || 'application/octet-stream';
-      fields.orig_is_image = opts.origIsImage ? '1' : '0';
-    }
+    if (totalBytes <= CHUNK_THRESHOLD) {
+      emit(0, 'transferring');
+      const path = opts.target === 'drop' ? '/api/drop' : '/api/attachments';
+      const fields: Record<string, string> = {
+        expected_sha256: fullSha,
+        expected_size: String(totalBytes),
+      };
+      if (opts.target === 'drop') {
+        fields.orig_name = opts.fileName;
+        if (opts.note?.trim()) fields.note = opts.note.trim();
+        if (opts.pinned !== undefined) fields.pinned = opts.pinned ? '1' : '0';
+        if (opts.ttlSecs !== undefined) fields.ttl_secs = String(opts.ttlSecs);
+      } else if (opts.e2ee) {
+        fields.e2ee = '1';
+        if (opts.encNonce) fields.enc_nonce = opts.encNonce;
+        fields.orig_name = opts.fileName;
+        fields.orig_mime = opts.origMime || opts.mimeType || 'application/octet-stream';
+        fields.orig_is_image = opts.origIsImage ? '1' : '0';
+      }
 
-    const result = await withRetry(async () => {
-      if (isNativeApp()) {
-        const res = await nativeUploadMultipart({
-          path,
-          fields,
-          file_field: 'file',
-          file_name: opts.e2ee ? `${opts.fileName}.enc` : opts.fileName,
-          mime_type: opts.e2ee ? 'application/octet-stream' : opts.mimeType || 'application/octet-stream',
-          bytes: opts.bytes,
+      const result = await withRetry(async () => {
+        if (isNativeApp()) {
+          const res = await nativeUploadMultipart({
+            path,
+            fields,
+            file_field: 'file',
+            file_name: opts.e2ee ? `${opts.fileName}.enc` : opts.fileName,
+            mime_type: opts.e2ee ? 'application/octet-stream' : opts.mimeType || 'application/octet-stream',
+            bytes: opts.bytes,
+          });
+          if (res.status < 200 || res.status >= 300) {
+            throw new TransferHttpError(res.status, res.body);
+          }
+          return JSON.parse(res.body) as T;
+        }
+        const fd = new FormData();
+        for (const [k, v] of Object.entries(fields)) {
+          fd.append(k, v);
+        }
+        const blobCopy = new Uint8Array(opts.bytes.byteLength);
+        blobCopy.set(opts.bytes);
+        const blob = new Blob([blobCopy.buffer], {
+          type: opts.e2ee ? 'application/octet-stream' : opts.mimeType || 'application/octet-stream',
+        });
+        fd.append('file', blob, opts.e2ee ? `${opts.fileName}.enc` : opts.fileName);
+        const res = await xhrSend({
+          method: 'POST',
+          url: path,
+          headers: {
+            'X-Motely-SHA256': fullSha,
+            'X-Motely-Size': String(totalBytes),
+          },
+          body: fd,
+          onUploadProgress: (loaded, total) => {
+            const mapped = total > 0 ? Math.min(totalBytes, Math.round((loaded / total) * totalBytes)) : loaded;
+            if (loaded >= total && total > 0) {
+              emit(totalBytes, 'verifying');
+            } else {
+              emit(mapped, 'transferring');
+            }
+          },
         });
         if (res.status < 200 || res.status >= 300) {
-          throw new TransferHttpError(res.status, res.body);
+          throw new TransferHttpError(res.status, res.responseText);
         }
-        return JSON.parse(res.body) as T;
-      }
-      const fd = new FormData();
-      for (const [k, v] of Object.entries(fields)) {
-        fd.append(k, v);
-      }
-      const blobCopy = new Uint8Array(opts.bytes.byteLength);
-      blobCopy.set(opts.bytes);
-      const blob = new Blob([blobCopy.buffer], {
-        type: opts.e2ee ? 'application/octet-stream' : opts.mimeType || 'application/octet-stream',
-      });
-      fd.append('file', blob, opts.e2ee ? `${opts.fileName}.enc` : opts.fileName);
-      const res = await fetch(path, {
-        method: 'POST',
-        headers: {
-          'X-Motely-SHA256': fullSha,
-          'X-Motely-Size': String(totalBytes),
-        },
-        body: fd,
-      });
-      const text = await res.text();
-      if (!res.ok) {
-        throw new TransferHttpError(res.status, text);
-      }
-      return JSON.parse(text) as T;
-    }, 3, 2000);
+        return JSON.parse(res.responseText) as T;
+      }, 3, 2000);
 
-    emit(totalBytes, 'done');
-    return result;
-  }
-
-  // 分片断点续传路径
-  emit(0, 'transferring');
-  const initResp = await callJsonApi<UploadInitResp>('/api/uploads/init', 'POST', {
-    target: opts.target,
-    orig_name: opts.fileName,
-    total_size: totalBytes,
-    sha256: fullSha,
-    chunk_size: DEFAULT_CHUNK_SIZE,
-    note: opts.note?.trim() || undefined,
-    pinned: opts.pinned,
-    ttl_secs: opts.ttlSecs,
-    e2ee: opts.e2ee,
-    enc_nonce: opts.encNonce,
-    orig_mime: opts.origMime || opts.mimeType || 'application/octet-stream',
-    orig_is_image: opts.origIsImage,
-  });
-
-  if (initResp.instant && opts.target === 'attachment' && initResp.attachment) {
-    emit(totalBytes, 'done');
-    return initResp.attachment as T;
-  }
-
-  const chunkSize = initResp.chunk_size || DEFAULT_CHUNK_SIZE;
-  const totalChunks = initResp.total_chunks || Math.ceil(totalBytes / chunkSize);
-  const doneSet = new Set<number>(initResp.uploaded_chunks || []);
-
-  const uploadSingleChunk = async (idx: number) => {
-    const start = idx * chunkSize;
-    const end = Math.min(start + chunkSize, totalBytes);
-    const slice = opts.bytes.subarray(start, end);
-    const chunkSha = await sha256Hex(slice);
-    const chunkPath = `/api/uploads/${encodeURIComponent(initResp.upload_id)}/chunks/${idx}`;
-
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        if (isNativeApp()) {
-          const res = await nativeHttpRequest({
-            method: 'PUT',
-            path: chunkPath,
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Chunk-SHA256': chunkSha,
-            },
-            body_b64: bytesToBase64(slice),
-          });
-          if (res.status >= 200 && res.status < 300) {
-            return;
-          }
-          if (res.status !== 422 && !isRetryableStatus(res.status)) {
-            throw new TransferHttpError(res.status, res.body);
-          }
-          if (attempt === 3) {
-            throw new TransferHttpError(res.status, res.body);
-          }
-        } else {
-          const copy = new Uint8Array(slice.byteLength);
-          copy.set(slice);
-          const res = await fetch(chunkPath, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'X-Chunk-SHA256': chunkSha,
-            },
-            body: copy.buffer,
-          });
-          if (res.ok) {
-            return;
-          }
-          const text = await res.text();
-          if (res.status !== 422 && !isRetryableStatus(res.status)) {
-            throw new TransferHttpError(res.status, text);
-          }
-          if (attempt === 3) {
-            throw new TransferHttpError(res.status, text);
-          }
-        }
-      } catch (err) {
-        if (attempt === 3 || !isRetryableError(err)) {
-          throw err;
-        }
-      }
-      await sleep(1000 * Math.pow(2, attempt));
+      emit(totalBytes, 'done');
+      return result;
     }
-  };
 
-  let uploadedBytes = 0;
-  for (let i = 0; i < totalChunks; i++) {
-    if (doneSet.has(i)) {
-      const start = i * chunkSize;
-      uploadedBytes += Math.min(start + chunkSize, totalBytes) - start;
+    // 分片断点续传路径
+    emit(0, 'transferring');
+    const initResp = await callJsonApi<UploadInitResp>('/api/uploads/init', 'POST', {
+      target: opts.target,
+      orig_name: opts.fileName,
+      total_size: totalBytes,
+      sha256: fullSha,
+      chunk_size: DEFAULT_CHUNK_SIZE,
+      note: opts.note?.trim() || undefined,
+      pinned: opts.pinned,
+      ttl_secs: opts.ttlSecs,
+      e2ee: opts.e2ee,
+      enc_nonce: opts.encNonce,
+      orig_mime: opts.origMime || opts.mimeType || 'application/octet-stream',
+      orig_is_image: opts.origIsImage,
+    });
+
+    if (initResp.instant && opts.target === 'attachment' && initResp.attachment) {
+      emit(totalBytes, 'done');
+      return initResp.attachment as T;
     }
-  }
-  emit(uploadedBytes, 'transferring');
 
-  for (let idx = 0; idx < totalChunks; idx++) {
-    if (doneSet.has(idx)) continue;
-    await uploadSingleChunk(idx);
-    doneSet.add(idx);
-    const start = idx * chunkSize;
-    uploadedBytes += Math.min(start + chunkSize, totalBytes) - start;
+    const chunkSize = initResp.chunk_size || DEFAULT_CHUNK_SIZE;
+    const totalChunks = initResp.total_chunks || Math.ceil(totalBytes / chunkSize);
+    const doneSet = new Set<number>(initResp.uploaded_chunks || []);
+
+    let uploadedBytes = 0;
+    for (let i = 0; i < totalChunks; i++) {
+      if (doneSet.has(i)) {
+        const start = i * chunkSize;
+        uploadedBytes += Math.min(start + chunkSize, totalBytes) - start;
+      }
+    }
+
+    const uploadSingleChunk = async (idx: number) => {
+      const start = idx * chunkSize;
+      const end = Math.min(start + chunkSize, totalBytes);
+      const slice = opts.bytes.subarray(start, end);
+      const chunkSha = await sha256Hex(slice);
+      const chunkPath = `/api/uploads/${encodeURIComponent(initResp.upload_id)}/chunks/${idx}`;
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          if (isNativeApp()) {
+            const res = await nativeHttpRequest({
+              method: 'PUT',
+              path: chunkPath,
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Chunk-SHA256': chunkSha,
+              },
+              body_b64: bytesToBase64(slice),
+            });
+            if (res.status >= 200 && res.status < 300) {
+              return;
+            }
+            if (res.status !== 422 && !isRetryableStatus(res.status)) {
+              throw new TransferHttpError(res.status, res.body);
+            }
+            if (attempt === 3) {
+              throw new TransferHttpError(res.status, res.body);
+            }
+          } else {
+            const copy = new Uint8Array(slice.byteLength);
+            copy.set(slice);
+            const res = await xhrSend({
+              method: 'PUT',
+              url: chunkPath,
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Chunk-SHA256': chunkSha,
+              },
+              body: copy.buffer,
+              onUploadProgress: (loaded) => {
+                const live = Math.min(totalBytes, uploadedBytes + Math.min(loaded, slice.byteLength));
+                emit(live, 'transferring');
+              },
+            });
+            if (res.status >= 200 && res.status < 300) {
+              return;
+            }
+            if (res.status !== 422 && !isRetryableStatus(res.status)) {
+              throw new TransferHttpError(res.status, res.responseText);
+            }
+            if (attempt === 3) {
+              throw new TransferHttpError(res.status, res.responseText);
+            }
+          }
+        } catch (err) {
+          if (attempt === 3 || !isRetryableError(err)) {
+            throw err;
+          }
+        }
+        await sleep(1000 * Math.pow(2, attempt));
+      }
+    };
+
     emit(uploadedBytes, 'transferring');
-  }
 
-  emit(totalBytes, 'verifying');
-  const completePath = `/api/uploads/${encodeURIComponent(initResp.upload_id)}/complete`;
-  let completeResp: UploadCompleteResp;
-  try {
-    completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
-  } catch (err) {
-    if (err instanceof TransferHttpError && err.status === 409) {
-      let missing: number[] = [];
-      try {
-        const parsed = JSON.parse(err.bodyText) as { missing_chunks?: number[] };
-        missing = Array.isArray(parsed.missing_chunks) ? parsed.missing_chunks : [];
-      } catch {
-        missing = [];
-      }
-      if (!missing.length) throw err;
-      for (const idx of missing) {
-        await uploadSingleChunk(idx);
-      }
-      completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
-    } else {
-      throw err;
+    for (let idx = 0; idx < totalChunks; idx++) {
+      if (doneSet.has(idx)) continue;
+      await uploadSingleChunk(idx);
+      doneSet.add(idx);
+      const start = idx * chunkSize;
+      uploadedBytes += Math.min(start + chunkSize, totalBytes) - start;
+      emit(uploadedBytes, 'transferring');
     }
-  }
 
-  emit(totalBytes, 'done');
-  if (opts.target === 'drop') {
-    return completeResp.drop_file as T;
+    emit(totalBytes, 'verifying');
+    const completePath = `/api/uploads/${encodeURIComponent(initResp.upload_id)}/complete`;
+    let completeResp: UploadCompleteResp;
+    try {
+      completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
+    } catch (err) {
+      if (err instanceof TransferHttpError && err.status === 409) {
+        let missing: number[] = [];
+        try {
+          const parsed = JSON.parse(err.bodyText) as { missing_chunks?: number[] };
+          missing = Array.isArray(parsed.missing_chunks) ? parsed.missing_chunks : [];
+        } catch {
+          missing = [];
+        }
+        if (!missing.length) throw err;
+        for (const idx of missing) {
+          await uploadSingleChunk(idx);
+        }
+        completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
+      } else {
+        throw err;
+      }
+    }
+
+    emit(totalBytes, 'done');
+    if (opts.target === 'drop') {
+      return completeResp.drop_file as T;
+    }
+    return completeResp.attachment as T;
+  } catch (err) {
+    emitGlobal('error', 0, 0, err instanceof Error ? err.message : '上传失败', false);
+    throw err;
   }
-  return completeResp.attachment as T;
 }
 
 /**

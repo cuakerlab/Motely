@@ -220,8 +220,35 @@ export class SystemActions {
       path: destPath,
       name: baseName,
       mime: mime,
+      size: buffer.byteLength,
     });
     hilog.info(LOG_DOMAIN, LOG_TAG, '已缓存分享文件: %{public}s (%{public}d 字节)', baseName, buffer.byteLength);
+  }
+
+  /**
+   * 预览当前待处理的分享文件元数据（不移除队列，供前端弹出目标选择框）
+   */
+  peekPendingShared(): Array<PendingSharedMeta> {
+    const out: Array<PendingSharedMeta> = [];
+    for (let i = 0; i < this.pendingShared.length; i++) {
+      const item = this.pendingShared[i];
+      out.push({
+        name: item.name,
+        mime: item.mime,
+        size: item.size,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 取消分享时清空待处理队列并清理缓存文件
+   */
+  clearPendingShared(): void {
+    const items = this.pendingShared.splice(0, this.pendingShared.length);
+    for (let i = 0; i < items.length; i++) {
+      this.removeCachedFile(items[i].path);
+    }
   }
 
   /**
@@ -263,6 +290,13 @@ export interface SharedFileItem {
   path: string;
   name: string;
   mime: string;
+  size: number;
+}
+
+export interface PendingSharedMeta {
+  name: string;
+  mime: string;
+  size: number;
 }
 
 /** 分享文件的常见 MIME 推断（ArkTS 不允许未声明类型的对象字面量，故用分支实现） */

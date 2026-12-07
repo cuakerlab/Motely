@@ -279,7 +279,10 @@ export class NetClient {
     }
   }
 
-  async uploadMultipart(req: NativeUploadReqPayload): Promise<NativeHttpResPayload> {
+  async uploadMultipart(
+    req: NativeUploadReqPayload,
+    onSendProgress?: (sentBytes: number, totalBytes: number) => void,
+  ): Promise<NativeHttpResPayload> {
     const serverUrl = this.requireServerUrl();
     const relPath = validateApiPath(req.path);
     const target = `${serverUrl}${relPath}`;
@@ -332,7 +335,30 @@ export class NetClient {
     this.applyNativeHeaders(headers);
 
     const client = http.createHttp();
+    let lastEmitAt = 0;
+    let lastPct = -1;
+    const onSend = (info: http.DataSendProgressInfo) => {
+      if (!onSendProgress) {
+        return;
+      }
+      const total = info.totalSize > 0 ? info.totalSize : bodyBuffer.byteLength;
+      const sent = Math.min(total, Math.max(0, info.sendSize));
+      const pct = total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : 0;
+      const now = Date.now();
+      if (now - lastEmitAt >= 100 || pct - lastPct >= 2 || (total > 0 && sent >= total)) {
+        lastEmitAt = now;
+        lastPct = pct;
+        onSendProgress(sent, total);
+      }
+    };
     try {
+      if (onSendProgress) {
+        try {
+          client.on('dataSendProgress', onSend);
+        } catch {
+          // 部分环境不支持监听时静默降级为阶段提示
+        }
+      }
       const res = await client.request(target, {
         method: http.RequestMethod.POST,
         header: headers,
@@ -359,6 +385,13 @@ export class NetClient {
       hilog.error(LOG_DOMAIN, LOG_TAG, '上传失败: %{public}s', formatErr(err));
       throw new Error(`上传请求失败: ${formatErr(err)}`);
     } finally {
+      if (onSendProgress) {
+        try {
+          client.off('dataSendProgress', onSend);
+        } catch {
+          // ignore
+        }
+      }
       client.destroy();
     }
   }

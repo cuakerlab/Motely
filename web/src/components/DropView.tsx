@@ -205,14 +205,23 @@ export function DropView({
   const uploadBrowserFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
-      let okCount = 0;
+      const validFiles: File[] = [];
       for (const f of files) {
         if (f.size > maxBytes) {
           onToast(`「${f.name}」超过单文件上限 ${formatBytes(maxBytes)}`);
           continue;
         }
+        validFiles.push(f);
+      }
+      let okCount = 0;
+      for (let i = 0; i < validFiles.length; i++) {
+        const f = validFiles[i];
         try {
-          await api.uploadDrop(f, { onProgress: handleEngineProgress });
+          await api.uploadDrop(f, {
+            batchIndex: i + 1,
+            batchTotal: validFiles.length,
+            onProgress: handleEngineProgress,
+          });
           okCount += 1;
         } catch (err) {
           onToast(err instanceof Error ? err.message : `上传「${f.name}」失败`);

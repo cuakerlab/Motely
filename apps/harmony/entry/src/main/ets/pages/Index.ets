@@ -15,6 +15,7 @@ import {
   APP_KEY_SHARED_TICK,
   APP_KEY_SYSTEM_ACTIONS,
   APP_KEY_TOP_AVOID_PX,
+  APP_KEY_UPLOAD_PROGRESS,
 } from '../entryability/EntryAbility';
 
 const LOG_DOMAIN = 0x0001;
@@ -36,6 +37,7 @@ struct Index {
   @StorageProp(APP_KEY_BOTTOM_AVOID_PX) @Watch('syncViewportInsets') bottomAvoidPx: number = 0;
   @StorageProp(APP_KEY_KEYBOARD_PX) @Watch('syncViewportInsets') keyboardPx: number = 0;
   @StorageProp(APP_KEY_SHARED_TICK) @Watch('notifySharedFile') sharedTick: number = 0;
+  @StorageProp(APP_KEY_UPLOAD_PROGRESS) @Watch('notifyUploadProgress') uploadProgressJson: string = '';
   @State webMissingError: boolean = false;
   private pageLoaded: boolean = false;
 
@@ -51,6 +53,21 @@ struct Index {
       );
     } catch {
       // 控制器尚未绑定 Web 组件时忽略，Web 层有轮询兜底
+    }
+  }
+
+  /** 将原生上传/分享进度实时同步给 Web 层居中等待弹层 */
+  private notifyUploadProgress(): void {
+    if (!this.pageLoaded || !this.uploadProgressJson || this.uploadProgressJson.length === 0) {
+      return;
+    }
+    try {
+      this.controller.runJavaScript(
+        `window.dispatchEvent(new CustomEvent('motely:upload-progress', { detail: ${this.uploadProgressJson} }));`,
+        () => {},
+      );
+    } catch {
+      // ignore
     }
   }
 
@@ -336,6 +353,12 @@ struct Index {
           .onPageEnd(() => {
             this.pageLoaded = true;
             this.syncViewportInsets();
+            if (this.uploadProgressJson.length > 0) {
+              this.notifyUploadProgress();
+            }
+            if (this.sharedTick > 0) {
+              this.notifySharedFile();
+            }
           })
           .onShowFileSelector((event) => {
             if (!event) {

@@ -972,6 +972,7 @@ export const api = {
   uploadAttachment: async (
     file: File,
     onProgress?: (p: TransferProgress) => void,
+    batch?: { index: number; total: number },
   ): Promise<AttachmentMeta> => {
     return trackRequest(async () => {
       try {
@@ -981,6 +982,8 @@ export const api = {
           bytes,
           fileName: file.name,
           mimeType: file.type || 'application/octet-stream',
+          batchIndex: batch?.index,
+          batchTotal: batch?.total,
           onProgress,
         });
       } catch (e) {
@@ -998,6 +1001,7 @@ export const api = {
     encNonce: string,
     cipherBytes: Uint8Array,
     onProgress?: (p: TransferProgress) => void,
+    batch?: { index: number; total: number },
   ): Promise<AttachmentMeta> => {
     return trackRequest(async () => {
       try {
@@ -1010,6 +1014,8 @@ export const api = {
           encNonce,
           origMime: origMime || 'application/octet-stream',
           origIsImage: isImage,
+          batchIndex: batch?.index,
+          batchTotal: batch?.total,
           onProgress,
         });
       } catch (e) {
@@ -1172,6 +1178,8 @@ export const api = {
       note?: string;
       pinned?: boolean;
       ttl_secs?: number;
+      batchIndex?: number;
+      batchTotal?: number;
       onProgress?: (p: TransferProgress) => void;
     },
   ): Promise<DropFile> => {
@@ -1186,6 +1194,8 @@ export const api = {
           note: opts?.note,
           pinned: opts?.pinned,
           ttlSecs: opts?.ttl_secs,
+          batchIndex: opts?.batchIndex,
+          batchTotal: opts?.batchTotal,
           onProgress: opts?.onProgress,
         });
       } catch (e) {
