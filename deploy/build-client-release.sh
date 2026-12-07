@@ -113,15 +113,18 @@ else
 fi
 
 mkdir -p "${DIST_DIR}"
+BUNDLES="app,dmg,updater"
 TAURI_CONFIG='{"build":{"beforeBuildCommand":""}}'
 if [[ "${NO_SIGN}" == "true" ]]; then
+  BUNDLES="app,dmg"
   TAURI_CONFIG='{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
 fi
 (
   cd "${ROOT_DIR}/apps/client"
-  cargo tauri build \
+  # 传入 CI=true 使 tauri-bundler 向 bundle_dmg.sh 添加 --skip-jenkins，跳过无头环境下会失败的 Finder AppleScript
+  CI=true cargo tauri build \
     --target "${RUST_TARGET}" \
-    --bundles app,dmg \
+    --bundles "${BUNDLES}" \
     --config "${TAURI_CONFIG}"
 )
 
