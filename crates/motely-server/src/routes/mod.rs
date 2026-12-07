@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod drop;
 pub mod mcp;
 pub mod ops;
 pub mod share;
@@ -246,8 +247,9 @@ pub async fn search_notes(
 
 pub async fn upload_attachment(
     State(st): State<AppState>,
+    headers: HeaderMap,
     mut multipart: Multipart,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
     let mut file_name: Option<String> = None;
     let mut file_bytes: Option<Vec<u8>> = None;
     let mut is_e2ee = false;
@@ -255,6 +257,8 @@ pub async fn upload_attachment(
     let mut orig_mime: Option<String> = None;
     let mut orig_is_image = false;
     let mut orig_name_field: Option<String> = None;
+    let mut expected_sha: Option<String> = None;
+    let mut expected_size: Option<u64> = None;
 
     while let Some(field) = multipart
         .next_field()
@@ -279,6 +283,14 @@ pub async fn upload_attachment(
             Some("orig_name") => {
                 orig_name_field = Some(field.text().await.unwrap_or_default());
             }
+            Some("expected_sha256") => {
+                expected_sha = Some(field.text().await.unwrap_or_default());
+            }
+            Some("expected_size") => {
+                if let Ok(v) = field.text().await.unwrap_or_default().trim().parse::<u64>() {
+                    expected_size = Some(v);
+                }
+            }
             name if name == Some("file") || file_bytes.is_none() => {
                 file_name = field.file_name().map(|s| s.to_string());
                 let data = field
@@ -292,24 +304,36 @@ pub async fn upload_attachment(
     }
 
     let bytes = file_bytes.ok_or_else(|| CoreError::InvalidInput("缺少 file 字段".into()))?;
+    if bytes.len() as u64 > drop::attachment_max_bytes() {
+        return Err(CoreError::InvalidInput("附件体积超出上限".into()).into());
+    }
+    let (exp_sha, exp_size) =
+        drop::extract_expected_integrity(&headers, expected_sha.as_deref(), expected_size)?;
     let name = orig_name_field
         .filter(|s| !s.trim().is_empty())
         .or(file_name)
         .unwrap_or_else(|| "upload.bin".to_string());
     let core = st.core.clone();
-    let meta = tokio::task::spawn_blocking(move || {
-        if is_e2ee {
-            let nonce = enc_nonce.ok_or_else(|| CoreError::InvalidInput("E2EE 上传缺少 enc_nonce".into()))?;
-            let mime = orig_mime.unwrap_or_else(|| "application/octet-stream".into());
-            core.save_e2ee_attachment(&name, &mime, orig_is_image, &nonce, &bytes)
-        } else {
-            core.save_attachment(&name, &bytes)
-        }
+    let res = tokio::task::spawn_blocking(move || {
+        core.save_attachment_from_reader(
+            &name,
+            std::io::Cursor::new(bytes),
+            exp_size,
+            exp_sha.as_deref(),
+            is_e2ee,
+            enc_nonce.as_deref(),
+            orig_mime.as_deref(),
+            orig_is_image,
+        )
     })
     .await
-    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))?;
 
-    Ok((StatusCode::CREATED, Json(meta)))
+    match res {
+        Ok(meta) => Ok((StatusCode::CREATED, Json(meta)).into_response()),
+        Err(CoreError::InvalidInput(msg)) if msg.contains("校验失败") => Ok(drop::unprocessable(msg)),
+        Err(other) => Err(other.into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -366,6 +390,48 @@ pub(crate) async fn serve_attachment_response(
             }
             return Ok((StatusCode::NOT_MODIFIED, headers).into_response());
         }
+    }
+
+    // 原文件下载走流式 Range 解密 + X-Motely-SHA256 校验头，避免大附件占用过多内存并支持断点续传
+    if width.is_none() {
+        let core_meta = st.core.clone();
+        let sha_owned = sha256.to_string();
+        let meta = tokio::task::spawn_blocking(move || core_meta.get_attachment_meta(&sha_owned))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+        let enc_path = st.core.blobs().attachment_path(sha256)?;
+        let (ct, disp, extra) = if meta.e2ee {
+            let mut ex = vec![
+                ("X-Motely-E2EE", "1".to_string()),
+                ("Content-Security-Policy", "default-src 'none'; sandbox".to_string()),
+            ];
+            if let Some(nonce) = meta.enc_nonce {
+                ex.push(("X-Motely-Nonce", nonce));
+            }
+            ("application/octet-stream".to_string(), "attachment".to_string(), ex)
+        } else if meta.is_image {
+            (meta.mime.clone(), "inline".to_string(), Vec::new())
+        } else {
+            let safe_ascii = meta.orig_name.replace(['"', '\\', '\r', '\n'], "_");
+            (
+                meta.mime.clone(),
+                format!("attachment; filename=\"{safe_ascii}\""),
+                vec![("Content-Security-Policy", "default-src 'none'; sandbox".to_string())],
+            )
+        };
+        let (resp, _) = drop::stream_encrypted_file_response(
+            st.core.storage_key(),
+            enc_path,
+            meta.sha256,
+            ct,
+            disp,
+            cache_control,
+            Some(etag_val),
+            extra,
+            req_headers,
+        )
+        .await?;
+        return Ok(resp);
     }
 
     let core = st.core.clone();

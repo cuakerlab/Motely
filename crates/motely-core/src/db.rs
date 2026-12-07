@@ -259,6 +259,37 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_note_shares_note ON note_shares(note_id, revoked_at);
             CREATE UNIQUE INDEX IF NOT EXISTS idx_note_shares_token ON note_shares(token);
 
+            CREATE TABLE IF NOT EXISTS drop_files (
+                id TEXT PRIMARY KEY,
+                orig_name TEXT NOT NULL,
+                mime TEXT NOT NULL,
+                is_image INTEGER NOT NULL DEFAULT 0,
+                size INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                source_device TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER,
+                download_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_drop_files_created ON drop_files(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_drop_files_expires ON drop_files(pinned, expires_at);
+
+            CREATE TABLE IF NOT EXISTS drop_shares (
+                id TEXT PRIMARY KEY,
+                file_id TEXT NOT NULL REFERENCES drop_files(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                max_downloads INTEGER,
+                download_count INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER,
+                created_at INTEGER NOT NULL,
+                revoked_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_drop_shares_file ON drop_shares(file_id, revoked_at);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_drop_shares_hash ON drop_shares(token_hash);
+
             CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
                 at INTEGER NOT NULL,

@@ -1,3 +1,4 @@
+mod drop_transfer;
 mod net;
 mod updater;
 
@@ -453,34 +454,56 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.app_handle().state::<ClientState>();
-                if !state.quitting.load(Ordering::SeqCst) && window.label() == "main" {
-                    let behavior = state
-                        .close_behavior
-                        .read()
-                        .ok()
-                        .map(|g| g.clone())
-                        .unwrap_or_else(|| "ask".to_string());
-                    match behavior.as_str() {
-                        "background" => {
-                            api.prevent_close();
-                            let _ = window.hide();
-                        }
-                        "quit" => {
-                            state.quitting.store(true, Ordering::SeqCst);
-                            window.app_handle().exit(0);
-                        }
-                        _ => {
-                            api.prevent_close();
+            match event {
+                WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. })
+                    if window.label() == "main" =>
+                {
+                    let str_paths: Vec<String> = paths
+                        .iter()
+                        .filter(|p| p.is_file())
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    if !str_paths.is_empty() {
+                        if let Ok(json) = serde_json::to_string(&str_paths) {
                             if let Some(win) = window.app_handle().get_webview_window("main") {
-                                let _ = win.eval(
-                                    "window.dispatchEvent(new CustomEvent('motely:close-requested'))",
+                                let js = format!(
+                                    "window.dispatchEvent(new CustomEvent('motely:native-file-drop', {{ detail: {json} }}))"
                                 );
+                                let _ = win.eval(&js);
                             }
                         }
                     }
                 }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let state = window.app_handle().state::<ClientState>();
+                    if !state.quitting.load(Ordering::SeqCst) && window.label() == "main" {
+                        let behavior = state
+                            .close_behavior
+                            .read()
+                            .ok()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|| "ask".to_string());
+                        match behavior.as_str() {
+                            "background" => {
+                                api.prevent_close();
+                                let _ = window.hide();
+                            }
+                            "quit" => {
+                                state.quitting.store(true, Ordering::SeqCst);
+                                window.app_handle().exit(0);
+                            }
+                            _ => {
+                                api.prevent_close();
+                                if let Some(win) = window.app_handle().get_webview_window("main") {
+                                    let _ = win.eval(
+                                        "window.dispatchEvent(new CustomEvent('motely:close-requested'))",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = (window, event);
@@ -566,6 +589,11 @@ pub fn run() {
             updater::check_app_update,
             updater::download_and_install_update,
             updater::open_external_url,
+            drop_transfer::native_pick_and_upload_drop_files,
+            drop_transfer::native_upload_paths_to_drop,
+            drop_transfer::native_drop_download_and_save,
+            drop_transfer::native_drop_copy_to_clipboard,
+            drop_transfer::native_read_clipboard_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Motely client application");

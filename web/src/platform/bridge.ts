@@ -72,6 +72,7 @@ export interface NativeHttpReq {
   path: string;
   headers?: Record<string, string>;
   body_text?: string;
+  body_b64?: string;
   response_type?: 'text' | 'base64';
 }
 
@@ -97,6 +98,22 @@ export interface SharedUploadResult {
   error: string;
 }
 
+export interface TransferProgressEvent {
+  transfer_id: string;
+  direction: 'upload' | 'download';
+  file_name: string;
+  done_bytes: number;
+  total_bytes: number;
+  percent: number;
+  stage: 'hashing' | 'transferring' | 'verifying' | 'done';
+}
+
+export interface UploadedDropResult {
+  path: string;
+  file_name: string;
+  item: unknown;
+}
+
 interface TauriInternals {
   invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
 }
@@ -115,7 +132,7 @@ interface HarmonyBridgeInternals {
   downloadBytesB64(path: string): Promise<string> | string;
   saveFileB64(filename: string, b64: string): Promise<boolean> | boolean;
   consumeSharedFile(): Promise<string> | string;
-  uploadSharedFiles(): Promise<string> | string;
+  uploadSharedFiles(targetPath?: string): Promise<string> | string;
   copySecretWithTtl(text: string, ttlSecs: number): Promise<void> | void;
   openExternalUrl?(url: string): Promise<void> | void;
   secureSet(account: string, secret: string): Promise<void> | void;
@@ -344,19 +361,82 @@ export async function nativeUploadMultipart(params: NativeUploadParams): Promise
 
 /**
  * 原生侧直接上传已缓存的分享文件（仅鸿蒙端支持）。
- * 返回每个文件的上传结果：ok / metaJson（服务端返回的 AttachmentMeta）/ error。
- * 这样大文件不必转成 base64 跨桥来回传两遍。
+ * 返回每个文件的上传结果：ok / metaJson / error。
+ * targetPath 默认为 '/api/attachments'，在文件中转站页面时可传 '/api/drop'。
  */
-export async function nativeUploadSharedFiles(): Promise<SharedUploadResult[]> {
+export async function nativeUploadSharedFiles(targetPath?: string): Promise<SharedUploadResult[]> {
   if (getRuntime() !== 'harmony') {
     return [];
   }
-  const raw = await getHarmonyInternals()!.uploadSharedFiles();
+  const raw = await getHarmonyInternals()!.uploadSharedFiles(targetPath);
   if (!raw) {
     return [];
   }
   const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as SharedUploadResult[];
   return Array.isArray(parsed) ? parsed : [];
+}
+
+/** Tauri 桌面端：原生文件选择器并走分片+SHA-256校验上传到文件中转站 */
+export async function pickAndUploadDropFiles(opts?: {
+  note?: string;
+  pinned?: boolean;
+  ttlSecs?: number;
+}): Promise<UploadedDropResult[]> {
+  return await desktopInvoke<UploadedDropResult[]>('native_pick_and_upload_drop_files', {
+    note: opts?.note ?? null,
+    pinned: opts?.pinned ?? null,
+    ttlSecs: opts?.ttlSecs ?? null,
+  });
+}
+
+/** Tauri 桌面端：将本地文件路径数组分片校验上传到文件中转站（用于原生拖拽与系统剪贴板粘贴） */
+export async function uploadPathsToDrop(
+  paths: string[],
+  opts?: { note?: string; pinned?: boolean; ttlSecs?: number },
+): Promise<UploadedDropResult[]> {
+  if (!paths.length) return [];
+  return await desktopInvoke<UploadedDropResult[]>('native_upload_paths_to_drop', {
+    paths,
+    note: opts?.note ?? null,
+    pinned: opts?.pinned ?? null,
+    ttlSecs: opts?.ttlSecs ?? null,
+  });
+}
+
+/** Tauri 桌面端：读取操作系统文件剪贴板中的本地文件路径列表 */
+export async function readClipboardFilePaths(): Promise<string[]> {
+  if (getRuntime() !== 'tauri') return [];
+  return await desktopInvoke<string[]>('native_read_clipboard_files');
+}
+
+/** Tauri 桌面端：Range 断点校验下载中转站文件并弹出系统保存对话框 */
+export async function downloadDropFileAndSave(
+  id: string,
+  origName: string,
+  expectedSha256: string,
+  expectedSize: number,
+): Promise<boolean> {
+  return await desktopInvoke<boolean>('native_drop_download_and_save', {
+    id,
+    origName,
+    expectedSha256,
+    expectedSize,
+  });
+}
+
+/** Tauri 桌面端：Range 校验下载中转站文件后直接写入操作系统文件剪贴板 */
+export async function copyDropFileToClipboard(
+  id: string,
+  origName: string,
+  expectedSha256: string,
+  expectedSize: number,
+): Promise<void> {
+  await desktopInvoke<void>('native_drop_copy_to_clipboard', {
+    id,
+    origName,
+    expectedSha256,
+    expectedSize,
+  });
 }
 
 export async function nativeDownloadBytes(path: string): Promise<ArrayBuffer> {

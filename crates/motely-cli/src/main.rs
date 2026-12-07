@@ -158,6 +158,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     cli.data_dir.display()
                 ),
             }
+            let core_gc = core.clone();
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30 * 60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let c = core_gc.clone();
+                    if let Ok(Ok(purged)) =
+                        tokio::task::spawn_blocking(move || c.purge_expired_drop_files()).await
+                    {
+                        if purged > 0 {
+                            tracing::info!("purged {purged} expired drop files");
+                        }
+                    }
+                }
+            });
+
             motely_server::serve(listener, core, resolved_web, setup_tokens, clean_domain).await?;
         }
         Command::Doctor {

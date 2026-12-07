@@ -2,9 +2,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::DefaultBodyLimit;
+use axum::http::{Extensions, HeaderMap, StatusCode, Version};
 use axum::middleware as axum_mw;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -15,10 +17,12 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, mcp, ops, share, updates, vault, AppState};
+use crate::routes::{self, auth, drop, mcp, ops, share, updates, vault, AppState};
 
-/// 附件最大上传体积（默认 50 MiB）
+/// 附件与直传单包最大上传体积（默认 50 MiB；更大文件自动走 2 MiB 分片通道）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
+/// 单个分片上传接口体限制（8 MiB）
+const MAX_CHUNK_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 /// 备份恢复文件最大上传体积（默认 512 MiB）
 const MAX_RESTORE_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
 
@@ -52,6 +56,11 @@ pub fn build_router(
         .route(
             "/api/share/:token/a/:sha256",
             get(share::get_public_share_attachment),
+        )
+        .route("/api/drop-share/:token", get(drop::get_public_drop_share))
+        .route(
+            "/api/drop-share/:token/download",
+            get(drop::download_public_drop_share),
         )
         .route("/api/updates/*file", get(updates::serve_update_file))
         .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
@@ -100,6 +109,7 @@ pub fn build_router(
         .route("/api/shares/:id", delete(share::revoke_share_by_id))
         .route("/api/audit", get(auth::get_audit_log))
         .route("/api/system/doctor", get(ops::system_doctor))
+        .route("/api/system/verify-blobs", post(ops::verify_blobs))
         .route("/api/export", get(ops::export_zip))
         .route(
             "/api/backups",
@@ -156,6 +166,29 @@ pub fn build_router(
         )
         .route("/api/attachments/:sha256/meta", get(vault::get_attachment_meta))
         .route("/a/:sha256", get(routes::get_attachment))
+        .route("/api/uploads/init", post(drop::init_chunked_upload))
+        .route(
+            "/api/uploads/:upload_id/chunks/:index",
+            put(drop::upload_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_UPLOAD_BYTES)),
+        )
+        .route("/api/uploads/:upload_id/complete", post(drop::complete_chunked_upload))
+        .route("/api/uploads/:upload_id", delete(drop::cancel_chunked_upload))
+        .route(
+            "/api/drop",
+            get(drop::list_drop).post(drop::upload_drop_direct).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route("/api/drop/purge-expired", post(drop::purge_expired_drop))
+        .route(
+            "/api/drop/:id",
+            axum::routing::patch(drop::update_drop).delete(drop::delete_drop),
+        )
+        .route("/api/drop/:id/download", get(drop::download_drop))
+        .route(
+            "/api/drop/:id/share",
+            get(drop::get_drop_share)
+                .post(drop::create_drop_share)
+                .delete(drop::revoke_drop_share),
+        )
         .layer(axum_mw::from_fn_with_state(state.clone(), require_auth))
         .with_state(state);
 
@@ -168,7 +201,17 @@ pub fn build_router(
         api
     };
 
+    let compression = CompressionLayer::new().compress_when(
+        DefaultPredicate::new().and(
+            |status: StatusCode, _ver: Version, headers: &HeaderMap, _ext: &Extensions| {
+                status != StatusCode::PARTIAL_CONTENT
+                    && !headers.contains_key("x-motely-no-compress")
+                    && !headers.contains_key(axum::http::header::ACCEPT_RANGES)
+            },
+        ),
+    );
+
     app.layer(axum_mw::from_fn(security_headers))
-        .layer(CompressionLayer::new())
+        .layer(compression)
         .layer(TraceLayer::new_for_http())
 }

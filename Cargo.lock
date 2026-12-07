@@ -1013,7 +1013,9 @@ name = "motely-server"
 version = "0.2.2"
 dependencies = [
  "axum",
+ "bytes",
  "chrono",
+ "futures-core",
  "hex",
  "image",
  "motely-auth",
@@ -1022,6 +1024,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tower",

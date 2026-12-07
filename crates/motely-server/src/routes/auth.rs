@@ -72,7 +72,7 @@ fn infer_device_kind(headers: &HeaderMap, default_kind: &str) -> &'static str {
     }
 }
 
-fn infer_device_name(headers: &HeaderMap, explicit: Option<String>) -> String {
+pub(crate) fn infer_device_name(headers: &HeaderMap, explicit: Option<String>) -> String {
     if let Some(n) = explicit.filter(|s| !s.trim().is_empty()) {
         return n.trim().chars().take(64).collect();
     }

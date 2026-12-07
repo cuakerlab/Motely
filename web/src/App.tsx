@@ -71,6 +71,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
 import { ConnectingView } from './components/ConnectingView';
+import { DropView } from './components/DropView';
 import { HistoryModal } from './components/HistoryModal';
 import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
@@ -136,6 +137,7 @@ type FilterState =
   | { type: 'tag'; value: string }
   | { type: 'trash' }
   | { type: 'vault' }
+  | { type: 'drop' }
   | { type: 'settings' };
 
 const SAFE_IMAGE_MIMES = new Set([
@@ -281,7 +283,11 @@ export function App() {
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; note: NoteSummary } | null>(null);
   const [swipedNoteId, setSwipedNoteId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<NoteSummary | null>(null);
+  const [dropCount, setDropCount] = useState<number>(0);
+  const [dropRefresh, setDropRefresh] = useState<number>(0);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  const filterTypeRef = useRef<FilterState['type']>(filter.type);
+  filterTypeRef.current = filter.type;
 
   const cmRef = useRef<CodeMirrorHandle>(null);
   const edScrollRef = useRef<HTMLDivElement>(null);
@@ -586,7 +592,15 @@ export function App() {
     setListLoading(true);
     setSwipedNoteId(null);
     try {
-      const needNotes = f.type !== 'trash' && f.type !== 'settings' && f.type !== 'vault';
+      const needNotes =
+        f.type !== 'trash' &&
+        f.type !== 'settings' &&
+        f.type !== 'vault' &&
+        f.type !== 'drop';
+      void api
+        .listDrop()
+        .then((res) => setDropCount(res.stats.total_count))
+        .catch(() => {});
       const noteParams =
         f.type === 'nb'
           ? { notebook: f.value }
@@ -1391,7 +1405,10 @@ export function App() {
 
     const nb = filter.type === 'nb' ? filter.value : 'inbox';
     const nextFilter: FilterState =
-      filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault'
+      filter.type === 'trash' ||
+      filter.type === 'settings' ||
+      filter.type === 'vault' ||
+      filter.type === 'drop'
         ? { type: 'all' }
         : filter;
 
@@ -1545,9 +1562,25 @@ export function App() {
       }
       busy = true;
       try {
+        const isDropView = filterTypeRef.current === 'drop';
         // 鸿蒙端：文件已在原生缓存里，由原生直接上传（避免大文件走 base64 跨桥）
-        const results = await nativeUploadSharedFiles();
+        const results = await nativeUploadSharedFiles(isDropView ? '/api/drop' : '/api/attachments');
         if (!results.length) {
+          return;
+        }
+        if (isDropView) {
+          let okCount = 0;
+          for (const r of results) {
+            if (!r.ok) {
+              toast(r.error || '分享内容上传失败');
+            } else {
+              okCount += 1;
+            }
+          }
+          if (okCount > 0) {
+            setDropRefresh((n) => n + 1);
+            toast(`已收到分享并存入文件中转站（${okCount} 个文件）`);
+          }
           return;
         }
         const snippets: string[] = [];
@@ -2543,11 +2576,13 @@ export function App() {
           ? '回收站'
           : filter.type === 'vault'
             ? '密码保险库'
-            : filter.type === 'settings'
-              ? '设置与安全'
-              : filter.type === 'tag'
-                ? `#${filter.value}`
-                : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
+            : filter.type === 'drop'
+              ? '文件中转站'
+              : filter.type === 'settings'
+                ? '设置与安全'
+                : filter.type === 'tag'
+                  ? `#${filter.value}`
+                  : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
 
   const selectSidebarFilter = (next: FilterState, reloadList = true) => {
     setMobileNavOpen(false);
@@ -2622,6 +2657,15 @@ export function App() {
             {vaultKey ? vaultItems.length : (vaultMeta?.item_count ?? 0)}
             {vaultKey ? ' 🔓' : ' 🔒'}
           </span>
+        </button>
+
+        <button
+          className={`nav-item${filter.type === 'drop' ? ' on' : ''}`}
+          onClick={() => selectSidebarFilter({ type: 'drop' }, false)}
+        >
+          <CloudUpload size={15} style={{ color: 'var(--red)' }} />
+          文件中转站
+          <span className="count">{dropCount}</span>
         </button>
 
         <button
@@ -2705,11 +2749,14 @@ export function App() {
           </button>
           <div className="mobile-topbar-title">
             <span className="mobile-topbar-name">{filterTitle}</span>
-            {filter.type !== 'vault' && filter.type !== 'settings' && filter.type !== 'trash' && (
-              <span className="mobile-topbar-count">
-                {(workspaceLoading || listLoading) && notes.length === 0 ? '…' : notes.length}
-              </span>
-            )}
+            {filter.type !== 'vault' &&
+              filter.type !== 'settings' &&
+              filter.type !== 'trash' &&
+              filter.type !== 'drop' && (
+                <span className="mobile-topbar-count">
+                  {(workspaceLoading || listLoading) && notes.length === 0 ? '…' : notes.length}
+                </span>
+              )}
           </div>
           <button
             type="button"
@@ -2776,6 +2823,13 @@ export function App() {
               setVaultMeta((prev) => (prev ? { ...prev, item_count: next.length } : prev));
             }}
             onCopySecret={copySecret}
+            onToast={toast}
+          />
+        ) : filter.type === 'drop' ? (
+          <DropView
+            refreshSignal={dropRefresh}
+            onCountChange={setDropCount}
+            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
             onToast={toast}
           />
         ) : filter.type === 'settings' ? (
@@ -3439,7 +3493,12 @@ export function App() {
         onClose={() => setCmdkOpen(false)}
         onSelectNote={(id, lineNo) => {
           setMobileNavOpen(false);
-          if (filter.type === 'trash' || filter.type === 'settings' || filter.type === 'vault') {
+          if (
+            filter.type === 'trash' ||
+            filter.type === 'settings' ||
+            filter.type === 'vault' ||
+            filter.type === 'drop'
+          ) {
             setFilter({ type: 'all' });
             void loadSidebarAndList({ type: 'all' });
           }

@@ -27,6 +27,14 @@ pub async fn system_doctor(State(st): State<AppState>) -> Result<impl IntoRespon
     Ok(Json(report))
 }
 
+pub async fn verify_blobs(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let report = tokio::task::spawn_blocking(move || core.verify_all_blobs())
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(Json(report))
+}
+
 pub async fn export_zip(
     State(st): State<AppState>,
     Extension(session): Extension<AuthedSession>,

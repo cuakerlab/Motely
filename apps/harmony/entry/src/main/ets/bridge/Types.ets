@@ -22,6 +22,7 @@ export interface NativeHttpReqPayload {
   path: string;
   headers?: Record<string, string>;
   body_text?: string;
+  body_b64?: string;
   response_type?: 'text' | 'base64';
 }
 

@@ -1,10 +1,11 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 
 use crate::model::{CoreError, CoreResult};
 
@@ -13,6 +14,10 @@ const MAGIC: &[u8; 5] = b"MTLY1";
 const CHUNK_SIZE: usize = 64 * 1024;
 const PREFIX_LEN: usize = 8;
 const TAG_LEN: usize = 16;
+
+pub const STREAM_HEADER_LEN: usize = MAGIC.len() + PREFIX_LEN;
+pub const STREAM_CHUNK_SIZE: usize = CHUNK_SIZE;
+pub const STREAM_ENC_CHUNK_SIZE: usize = CHUNK_SIZE + TAG_LEN;
 
 /// 服务端静态落盘存储密钥（独立于数据库，用于 SQLCipher 与附件流式加密）
 #[derive(Clone)]
@@ -244,4 +249,265 @@ fn read_up_to(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> 
         total += n;
     }
     Ok(total)
+}
+
+/// 根据 MTLY1 密文总字节数反推明文大小与密文分块总数
+pub fn encrypted_plaintext_len(enc_file_len: u64) -> CoreResult<u64> {
+    let header_len = STREAM_HEADER_LEN as u64;
+    let tag_len = TAG_LEN as u64;
+    let enc_chunk = STREAM_ENC_CHUNK_SIZE as u64;
+    let plain_chunk = STREAM_CHUNK_SIZE as u64;
+
+    if enc_file_len < header_len + tag_len {
+        return Err(CoreError::Crypto("加密文件过短或头部损坏".into()));
+    }
+    let body = enc_file_len - header_len;
+    if body == tag_len {
+        return Ok(0);
+    }
+    let full_chunks = body / enc_chunk;
+    let rem = body % enc_chunk;
+    if rem == 0 {
+        return Ok(full_chunks * plain_chunk);
+    }
+    if rem < tag_len {
+        return Err(CoreError::Crypto("加密文件末尾截断".into()));
+    }
+    Ok(full_chunks * plain_chunk + (rem - tag_len))
+}
+
+struct Sha256CountingReader<R: Read> {
+    inner: R,
+    hasher: Sha256,
+    total: u64,
+}
+
+impl<R: Read> Read for Sha256CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+            self.total += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+struct Sha256CountingWriter {
+    hasher: Sha256,
+    total: u64,
+}
+
+impl Write for Sha256CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.hasher.update(buf);
+        self.total += buf.len() as u64;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 单趟流式计算明文 SHA-256 与总字节数，并按 MTLY1 分块加密写入目标 Writer
+pub fn encrypt_reader_with_sha256(
+    key: &StorageKey,
+    reader: impl Read,
+    writer: impl Write,
+) -> CoreResult<(u64, String)> {
+    let mut wrapped = Sha256CountingReader {
+        inner: reader,
+        hasher: Sha256::new(),
+        total: 0,
+    };
+    encrypt_stream(key, &mut wrapped, writer)?;
+    let sha = hex::encode(wrapped.hasher.finalize());
+    Ok((wrapped.total, sha))
+}
+
+/// 按明文字节闭区间 [start, end_inclusive] 执行 O(1) seek 流式解密并校验每块 AEAD Tag
+pub fn decrypt_range_to_writer(
+    key: &StorageKey,
+    reader: &mut (impl Read + Seek),
+    enc_file_len: u64,
+    start: u64,
+    end_inclusive: u64,
+    mut writer: impl Write,
+) -> CoreResult<u64> {
+    let total_plain = encrypted_plaintext_len(enc_file_len)?;
+    if total_plain == 0 {
+        return Err(CoreError::InvalidInput("空文件不支持非空字节范围读取".into()));
+    }
+    if start > end_inclusive || end_inclusive >= total_plain {
+        return Err(CoreError::InvalidInput("请求的 Range 越界".into()));
+    }
+
+    let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
+        .map_err(|e| CoreError::Crypto(format!("初始化 AES-GCM 失败: {e}")))?;
+
+    reader.seek(SeekFrom::Start(0))?;
+    let mut header = [0u8; STREAM_HEADER_LEN];
+    reader
+        .read_exact(&mut header)
+        .map_err(|e| CoreError::Crypto(format!("读取加密头失败: {e}")))?;
+    if &header[..MAGIC.len()] != MAGIC {
+        return Err(CoreError::Crypto("加密文件魔数不匹配".into()));
+    }
+    let mut prefix = [0u8; PREFIX_LEN];
+    prefix.copy_from_slice(&header[MAGIC.len()..]);
+
+    let plain_chunk = STREAM_CHUNK_SIZE as u64;
+    let enc_chunk = STREAM_ENC_CHUNK_SIZE as u64;
+    let total_chunks = ((total_plain + plain_chunk - 1) / plain_chunk) as u32;
+    let first_chunk = (start / plain_chunk) as u32;
+    let last_chunk = (end_inclusive / plain_chunk) as u32;
+
+    let seek_pos = STREAM_HEADER_LEN as u64 + first_chunk as u64 * enc_chunk;
+    reader.seek(SeekFrom::Start(seek_pos))?;
+
+    let mut written: u64 = 0;
+    let mut buf = vec![0u8; STREAM_ENC_CHUNK_SIZE];
+    for chunk_idx in first_chunk..=last_chunk {
+        let is_final = chunk_idx == total_chunks - 1;
+        let expected_plain_len = if is_final {
+            let rem = total_plain % plain_chunk;
+            if rem == 0 {
+                plain_chunk as usize
+            } else {
+                rem as usize
+            }
+        } else {
+            STREAM_CHUNK_SIZE
+        };
+        let expected_enc_len = expected_plain_len + TAG_LEN;
+        reader
+            .read_exact(&mut buf[..expected_enc_len])
+            .map_err(|e| CoreError::Crypto(format!("读取加密分块失败: {e}")))?;
+
+        let nonce_bytes = chunk_nonce(&prefix, chunk_idx);
+        let aad = chunk_aad(chunk_idx, is_final);
+        let pt = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &buf[..expected_enc_len],
+                    aad: &aad,
+                },
+            )
+            .map_err(|e| CoreError::Crypto(format!("分块解密或完整性校验失败: {e}")))?;
+
+        let chunk_plain_start = chunk_idx as u64 * plain_chunk;
+        let slice_start = if chunk_idx == first_chunk {
+            (start - chunk_plain_start) as usize
+        } else {
+            0
+        };
+        let slice_end_excl = if chunk_idx == last_chunk {
+            (end_inclusive - chunk_plain_start + 1) as usize
+        } else {
+            pt.len()
+        };
+        let slice = &pt[slice_start..slice_end_excl];
+        writer.write_all(slice)?;
+        written += slice.len() as u64;
+    }
+
+    Ok(written)
+}
+
+/// 零内存囤积流式解密磁盘加密文件，并严格核对明文 SHA-256 与预期字节数
+pub fn verify_encrypted_file_sha256(
+    key: &StorageKey,
+    path: &Path,
+    expected_sha256: &str,
+    expected_size: Option<u64>,
+) -> CoreResult<u64> {
+    let file = fs::File::open(path)?;
+    let mut verifier = Sha256CountingWriter {
+        hasher: Sha256::new(),
+        total: 0,
+    };
+    decrypt_stream_to_writer(key, std::io::BufReader::new(file), &mut verifier)?;
+    if let Some(exp_sz) = expected_size {
+        if verifier.total != exp_sz {
+            return Err(CoreError::Crypto(format!(
+                "文件字节数不匹配：预期 {exp_sz}，实际 {}",
+                verifier.total
+            )));
+        }
+    }
+    let actual_sha = hex::encode(verifier.hasher.finalize());
+    if actual_sha != expected_sha256 {
+        return Err(CoreError::Crypto(format!(
+            "文件 SHA-256 不匹配：预期 {expected_sha256}，实际 {actual_sha}"
+        )));
+    }
+    Ok(verifier.total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn stream_encrypt_sha256_and_range_decrypt_work() {
+        let key = StorageKey::generate();
+        let dir = std::env::temp_dir().join(format!("motely_crypto_test_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. 空文件
+        let empty_path = dir.join("empty.enc");
+        let (sz0, sha0) = {
+            let f = fs::File::create(&empty_path).unwrap();
+            encrypt_reader_with_sha256(&key, Cursor::new(Vec::<u8>::new()), f).unwrap()
+        };
+        assert_eq!(sz0, 0);
+        let enc_len0 = fs::metadata(&empty_path).unwrap().len();
+        assert_eq!(encrypted_plaintext_len(enc_len0).unwrap(), 0);
+        assert_eq!(verify_encrypted_file_sha256(&key, &empty_path, &sha0, Some(0)).unwrap(), 0);
+
+        // 2. 跨多块文件（~200 KiB）
+        let plain: Vec<u8> = (0..(200 * 1024 + 137)).map(|i| ((i * 31) % 251) as u8).collect();
+        let multi_path = dir.join("multi.enc");
+        let (sz, sha) = {
+            let f = fs::File::create(&multi_path).unwrap();
+            encrypt_reader_with_sha256(&key, Cursor::new(&plain), f).unwrap()
+        };
+        assert_eq!(sz, plain.len() as u64);
+        let enc_len = fs::metadata(&multi_path).unwrap().len();
+        assert_eq!(encrypted_plaintext_len(enc_len).unwrap(), sz);
+        assert_eq!(verify_encrypted_file_sha256(&key, &multi_path, &sha, Some(sz)).unwrap(), sz);
+
+        // 跨块随机 Range（跨越第 0、1、2 块边界）
+        let start = 65_500u64;
+        let end = 132_000u64;
+        let mut out = Vec::new();
+        let mut rf = fs::File::open(&multi_path).unwrap();
+        let written = decrypt_range_to_writer(&key, &mut rf, enc_len, start, end, &mut out).unwrap();
+        assert_eq!(written, end - start + 1);
+        assert_eq!(out, &plain[start as usize..=end as usize]);
+
+        // 末尾局部读取
+        let tail_start = sz - 500;
+        let tail_end = sz - 1;
+        let mut tail_out = Vec::new();
+        let written_tail = decrypt_range_to_writer(&key, &mut rf, enc_len, tail_start, tail_end, &mut tail_out).unwrap();
+        assert_eq!(written_tail, 500);
+        assert_eq!(tail_out, &plain[tail_start as usize..=tail_end as usize]);
+
+        // 篡改密文 1 字节必然导致 AEAD 校验失败
+        let mut corrupted = fs::read(&multi_path).unwrap();
+        let idx = corrupted.len() / 2;
+        corrupted[idx] ^= 0x01;
+        fs::write(&multi_path, &corrupted).unwrap();
+        assert!(verify_encrypted_file_sha256(&key, &multi_path, &sha, Some(sz)).is_err());
+
+        // 截断文件报错
+        assert!(encrypted_plaintext_len(enc_len - 20).is_ok()); // 中间块减少20字节仍处于 rem 计算，但解密 AEAD 必失败
+        assert!(encrypted_plaintext_len(10).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

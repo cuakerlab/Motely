@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Archive,
+  CheckCircle2,
   Copy,
   Download,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   RotateCcw,
   Share2,
   Shield,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
@@ -26,6 +28,7 @@ import {
   api,
   AuditEntry,
   BackupFileInfo,
+  BlobIntegrityReport,
   CaptureTokenInfo,
   DeviceInfo,
   DoctorReport,
@@ -142,6 +145,8 @@ export function SettingsView({
   const [captureTokens, setCaptureTokens] = useState<CaptureTokenInfo[]>([]);
   const [auditList, setAuditList] = useState<AuditEntry[]>([]);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [blobVerifyReport, setBlobVerifyReport] = useState<BlobIntegrityReport | null>(null);
+  const [verifyingBlobs, setVerifyingBlobs] = useState(false);
   const [backups, setBackups] = useState<BackupFileInfo[]>([]);
   const [exporting, setExporting] = useState(false);
 
@@ -1083,6 +1088,29 @@ export function SettingsView({
               <div className="st-acts">
                 <button
                   className="btn-ghost"
+                  disabled={verifyingBlobs}
+                  onClick={async () => {
+                    setVerifyingBlobs(true);
+                    try {
+                      const rep = await api.verifyBlobs();
+                      setBlobVerifyReport(rep);
+                      if (rep.failed.length === 0) {
+                        onToast(`全量校验通过：共验证 ${rep.ok_count} 个加密文件`);
+                      } else {
+                        onToast(`发现 ${rep.failed.length} 个损坏或异常文件`);
+                      }
+                    } catch (err) {
+                      onToast(err instanceof Error ? err.message : '全量文件校验失败');
+                    } finally {
+                      setVerifyingBlobs(false);
+                    }
+                  }}
+                >
+                  {verifyingBlobs ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}
+                  {verifyingBlobs ? '校验中…' : '深度校验全部文件'}
+                </button>
+                <button
+                  className="btn-ghost"
                   onClick={async () => {
                     const [doc, baks] = await Promise.all([api.doctor(), api.listBackups()]);
                     setDoctor(doc);
@@ -1094,6 +1122,43 @@ export function SettingsView({
                 </button>
               </div>
             </div>
+
+            {blobVerifyReport && (
+              <div
+                style={{
+                  margin: '0 0 14px',
+                  padding: '10px 14px',
+                  border: `1px solid ${blobVerifyReport.failed.length === 0 ? 'var(--line-2)' : 'var(--red)'}`,
+                  background: 'var(--bg)',
+                  fontSize: 12.5,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                  {blobVerifyReport.failed.length === 0 ? (
+                    <CheckCircle2 size={15} style={{ color: '#1b8a4b' }} />
+                  ) : (
+                    <AlertTriangle size={15} style={{ color: 'var(--red)' }} />
+                  )}
+                  <span>
+                    {blobVerifyReport.failed.length === 0
+                      ? `全部 ${blobVerifyReport.ok_count} 个加密存储文件已通过 AEAD + SHA-256 逐块完整性校验`
+                      : `检测到 ${blobVerifyReport.failed.length} 个完整性异常文件`}
+                  </span>
+                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--faint)' }}>
+                    附件 {blobVerifyReport.attachments_checked} · 中转站 {blobVerifyReport.drop_files_checked}
+                  </span>
+                </div>
+                {blobVerifyReport.failed.length > 0 && (
+                  <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: 'var(--red)' }}>
+                    {blobVerifyReport.failed.map((f, idx) => (
+                      <li key={`${f.scope}-${f.id}-${idx}`} className="mono" style={{ fontSize: 11.5 }}>
+                        [{f.scope}] {f.orig_name} ({f.id}): {f.reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             {doctor && (
               <div className="doc-grid">

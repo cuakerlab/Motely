@@ -71,7 +71,8 @@ export class MotelyBridge {
    * 直接在原生侧上传已缓存的分享文件，返回每个文件的上传结果 JSON 数组。
    * 文件已经在应用缓存里，没必要再转成 base64 跨 JS 桥传回来再传回去。
    */
-  async uploadSharedFiles(): Promise<string> {
+  async uploadSharedFiles(targetPath?: string): Promise<string> {
+    const dest = targetPath === '/api/drop' ? '/api/drop' : '/api/attachments';
     const items = this.systemActions.takePendingShared();
     const results: SharedUploadResult[] = [];
     for (let i = 0; i < items.length; i++) {
@@ -81,7 +82,7 @@ export class MotelyBridge {
       try {
         const bytes = this.systemActions.readFileBytes(item.path);
         const payload: NativeUploadReqPayload = {
-          path: '/api/attachments',
+          path: dest,
           fields: {},
           file_field: 'file',
           file_name: item.name,

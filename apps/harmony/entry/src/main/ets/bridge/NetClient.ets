@@ -218,9 +218,17 @@ export class NetClient {
       header: headers,
       expectDataType: expectBase64 ? http.HttpDataType.ARRAY_BUFFER : http.HttpDataType.STRING,
       connectTimeout: 15000,
-      readTimeout: 60000,
+      readTimeout: relPath.startsWith('/api/uploads/') || req.body_b64 ? 120000 : 60000,
     };
-    if (req.body_text !== undefined) {
+    if (req.body_b64 !== undefined) {
+      const raw = this.base64.decodeSync(req.body_b64.trim());
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
+      options.extraData = copy.buffer;
+      if (!hasHeaderCaseInsensitive(headers, 'content-type')) {
+        headers['Content-Type'] = 'application/octet-stream';
+      }
+    } else if (req.body_text !== undefined) {
       options.extraData = req.body_text;
       if (!hasHeaderCaseInsensitive(headers, 'content-type')) {
         headers['Content-Type'] = 'application/json';
@@ -283,21 +291,33 @@ export class NetClient {
     let mimeType = req.mime_type || 'application/octet-stream';
 
     // 跨洋链路上有效上传带宽只有几十 KB/s，大图先缩放重编码再传。
-    // E2EE 附件在 Web 层已经加密，字节是密文，不能再压。
-    const isEncrypted = req.fields['e2ee'] === '1';
-    if (!isEncrypted) {
+    // E2EE 附件在 Web 层已经加密，字节是密文，不能再压；
+    // 文件中转站 (/api/drop) 为文件维度逐字节原样中转，同样禁止压缩重编码。
+    const fieldsCopy: Record<string, string> = {};
+    const fieldEntries = Object.entries(req.fields);
+    for (let i = 0; i < fieldEntries.length; i++) {
+      fieldsCopy[fieldEntries[i][0]] = fieldEntries[i][1];
+    }
+    const isEncrypted = fieldsCopy['e2ee'] === '1';
+    const isDropUpload = relPath.startsWith('/api/drop');
+    if (!isEncrypted && !isDropUpload) {
       const compressed = await compressImageIfNeeded(fileBytes, mimeType, fileName);
       if (compressed.changed) {
         fileBytes = compressed.bytes;
         fileName = compressed.fileName;
         mimeType = compressed.mime;
+        if (fieldsCopy['expected_sha256']) {
+          fieldsCopy['expected_sha256'] = await this.sha256Hex(fileBytes);
+          fieldsCopy['expected_size'] = String(fileBytes.byteLength);
+        }
       }
     }
 
+    const fileSha = await this.sha256Hex(fileBytes);
     const boundary = `----MotelyHarmonyBoundary${Date.now().toString(16)}`;
     const bodyBuffer = buildMultipartBody(
       boundary,
-      req.fields,
+      fieldsCopy,
       req.file_field,
       fileName,
       mimeType,
@@ -307,6 +327,8 @@ export class NetClient {
 
     const headers: Record<string, string> = {};
     headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
+    headers['X-Motely-SHA256'] = fileSha;
+    headers['X-Motely-Size'] = String(fileBytes.byteLength);
     this.applyNativeHeaders(headers);
 
     const client = http.createHttp();
@@ -317,9 +339,7 @@ export class NetClient {
         extraData: bodyBuffer,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 15000,
-        // 隧道僵死时读超时会一直等到 120 秒才失败，这里收紧到 60 秒，
-        // 让 Web 层能更快感知失败并触发退避重试
-        readTimeout: 60000,
+        readTimeout: 120000,
       });
       const status = res.responseCode;
       const resHeaders = normalizeResponseHeaders(res.header);
@@ -347,10 +367,14 @@ export class NetClient {
     const serverUrl = this.requireServerUrl();
     const relPath = validateApiPath(path);
     const cacheKey = this.hasSession() ? buildAssetCacheKey(relPath) : null;
+    const rawSha = extractRawAssetSha(relPath);
     if (cacheKey) {
       const hit = this.readAssetFromDiskCache(cacheKey);
       if (hit) {
-        return hit;
+        if (!rawSha || (await this.sha256Hex(hit.bytes)) === rawSha) {
+          return hit;
+        }
+        this.deleteAssetFromDiskCache(cacheKey);
       }
     }
     const target = `${serverUrl}${relPath}`;
@@ -365,7 +389,7 @@ export class NetClient {
         header: headers,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: 15000,
-        readTimeout: 60000,
+        readTimeout: 120000,
       });
       const resHeaders = normalizeResponseHeaders(res.header);
       const mimeType = resHeaders['content-type'] || 'application/octet-stream';
@@ -375,8 +399,25 @@ export class NetClient {
         // 401 会清掉本地令牌，Web 侧据此跳回登录页
         const errText = this.decoder.decodeToString(bytes);
         await this.maybeUpdateSession(serverUrl, relPath, res.responseCode, errText, undefined);
-      } else if (cacheKey && bytes.byteLength > 0 && bytes.byteLength <= MAX_SINGLE_ASSET_CACHE_BYTES) {
-        this.writeAssetToDiskCache(cacheKey, mimeType, bytes);
+      } else {
+        const expSizeRaw = resHeaders['x-motely-size'];
+        if (expSizeRaw) {
+          const expSize = Number(expSizeRaw.trim());
+          if (Number.isFinite(expSize) && bytes.byteLength !== expSize) {
+            throw new Error(`下载文件大小校验失败：预期 ${expSize} 字节，实际 ${bytes.byteLength} 字节`);
+          }
+        }
+        const headerSha = resHeaders['x-motely-sha256']?.trim().toLowerCase();
+        const expectedSha = headerSha && /^[0-9a-f]{64}$/.test(headerSha) ? headerSha : rawSha;
+        if (expectedSha) {
+          const actualSha = await this.sha256Hex(bytes);
+          if (actualSha !== expectedSha) {
+            throw new Error(`下载内容 SHA-256 校验失败（预期 ${expectedSha.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`);
+          }
+        }
+        if (cacheKey && bytes.byteLength > 0 && bytes.byteLength <= MAX_SINGLE_ASSET_CACHE_BYTES) {
+          this.writeAssetToDiskCache(cacheKey, mimeType, bytes);
+        }
       }
       return {
         status: res.responseCode,
@@ -386,6 +427,39 @@ export class NetClient {
     } finally {
       client.destroy();
     }
+  }
+
+  private deleteAssetFromDiskCache(cacheKey: string): void {
+    if (!this.cacheDir) {
+      return;
+    }
+    try {
+      fileIo.unlinkSync(`${this.cacheDir}/${cacheKey}.bin`);
+    } catch {
+      // ignore
+    }
+    try {
+      fileIo.unlinkSync(`${this.cacheDir}/${cacheKey}.mime`);
+    } catch {
+      // ignore
+    }
+  }
+
+  private async sha256Hex(bytes: Uint8Array): Promise<string> {
+    const md = cryptoFramework.createMd('SHA256');
+    const chunkSize = 1024 * 1024;
+    for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+      const end = Math.min(offset + chunkSize, bytes.byteLength);
+      const view = bytes.slice(offset, end);
+      await md.update({ data: view });
+    }
+    const digest = await md.digest();
+    let hex = '';
+    const out = digest.data;
+    for (let i = 0; i < out.length; i++) {
+      hex += out[i].toString(16).padStart(2, '0');
+    }
+    return hex;
   }
 
   private readAssetFromDiskCache(cacheKey: string): AssetFetchResult | null {
@@ -622,6 +696,11 @@ export function validateApiPath(path: string): string {
     throw new Error('非法的相对路径');
   }
   return trimmed;
+}
+
+function extractRawAssetSha(relPath: string): string | null {
+  const m = relPath.match(/^\/a\/([0-9a-f]{64})$/);
+  return m ? m[1] : null;
 }
 
 function buildAssetCacheKey(relPath: string): string | null {

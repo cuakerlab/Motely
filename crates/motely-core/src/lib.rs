@@ -1,6 +1,7 @@
 pub mod blob;
 pub mod crypto;
 pub mod db;
+pub mod drop;
 pub mod model;
 pub mod ops;
 pub mod search;
@@ -29,7 +30,7 @@ use crate::model::{
 use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
 
 /// 仅这些安全位图 MIME 支持在正文中内联预览，其余一切文件（含 SVG/PDF/ZIP）均强制下载
-const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
+pub(crate) const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
     "image/png",
     "image/jpeg",
     "image/webp",
@@ -37,8 +38,8 @@ const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
     "image/avif",
 ];
 
-const MAX_IMAGE_DIM: u32 = 16_384;
-const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+pub(crate) const MAX_IMAGE_DIM: u32 = 16_384;
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 
 /// 根据文件头魔数识别图片 MIME（兼容历史 WebP 缩略图与新生成的高压缩 JPEG 缩略图）
 pub fn detect_image_mime<'a>(bytes: &[u8], fallback: &'a str) -> &'a str {
@@ -81,7 +82,7 @@ fn has_transparent_pixels(img: &DynamicImage) -> bool {
 }
 
 /// 生成轻量缩略图：不透明图采用有损 JPEG（大幅缩减 5~15 倍体积），含透明像素保留 WebP
-fn encode_thumbnail_bytes(img: &DynamicImage, target_w: u32) -> Option<Vec<u8>> {
+pub(crate) fn encode_thumbnail_bytes(img: &DynamicImage, target_w: u32) -> Option<Vec<u8>> {
     let resized = if img.width() > target_w {
         img.resize(target_w, u32::MAX, FilterType::Triangle)
     } else {
@@ -1259,7 +1260,7 @@ fn extract_attachment_refs(body_md: &str) -> BTreeSet<String> {
     refs
 }
 
-fn detect_mime(clean_name: &str, bytes: &[u8]) -> String {
+pub(crate) fn detect_mime(clean_name: &str, bytes: &[u8]) -> String {
     if let Some(kind) = infer::get(bytes) {
         return kind.mime_type().to_string();
     }
@@ -1277,7 +1278,7 @@ fn detect_mime(clean_name: &str, bytes: &[u8]) -> String {
     }
 }
 
-fn sanitize_filename(raw: &str) -> String {
+pub(crate) fn sanitize_filename(raw: &str) -> String {
     let base = Path::new(raw)
         .file_name()
         .and_then(|s| s.to_str())

@@ -1,10 +1,15 @@
 import {
   base64ToBytes,
   isNativeApp,
-  nativeDownloadBytes,
   nativeHttpRequest,
   nativeUploadMultipart,
 } from '../platform/bridge';
+import {
+  TransferHttpError,
+  type TransferProgress,
+  downloadVerifiedBytes,
+  uploadFileReliably,
+} from '../utils/transferEngine';
 
 export interface Notebook {
   id: string;
@@ -105,6 +110,80 @@ export interface DoctorReport {
   attachments_count: number;
   orphan_attachments_count: number;
   attachments_dir_ok: boolean;
+}
+
+export interface BlobVerifyFailure {
+  scope: 'attachment' | 'drop' | string;
+  id: string;
+  orig_name: string;
+  reason: string;
+}
+
+export interface BlobIntegrityReport {
+  checked_at: number;
+  attachments_checked: number;
+  drop_files_checked: number;
+  ok_count: number;
+  failed: BlobVerifyFailure[];
+}
+
+export interface DropFile {
+  id: string;
+  orig_name: string;
+  mime: string;
+  is_image: boolean;
+  size: number;
+  sha256: string;
+  note: string;
+  source_device: string;
+  pinned: boolean;
+  download_count: number;
+  created_at: number;
+  expires_at: number | null;
+}
+
+export interface DropStats {
+  total_count: number;
+  pinned_count: number;
+  total_bytes: number;
+}
+
+export interface DropListResponse {
+  items: DropFile[];
+  stats: DropStats;
+  max_bytes: number;
+}
+
+export interface DropShareInfo {
+  id: string;
+  file_id: string;
+  share_url: string;
+  max_downloads: number | null;
+  download_count: number;
+  expires_at: number | null;
+  created_at: number;
+}
+
+export interface DropShareStatus {
+  active: boolean;
+  share: Omit<DropShareInfo, 'share_url'> | null;
+}
+
+export interface PublicDropShare {
+  file: {
+    id: string;
+    orig_name: string;
+    mime: string;
+    is_image: boolean;
+    size: number;
+    sha256: string;
+    note: string;
+    source_device: string;
+    created_at: number;
+  };
+  max_downloads: number | null;
+  download_count: number;
+  expires_at: number | null;
 }
 
 export interface BackupFileInfo {
@@ -890,45 +969,27 @@ export const api = {
   search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   attachmentMeta: (sha256: string) =>
     req<AttachmentMeta>(`/api/attachments/${encodeURIComponent(sha256)}/meta`),
-  uploadAttachment: async (file: File): Promise<AttachmentMeta> => {
-    if (isNativeApp()) {
-      return trackRequest(async () => {
+  uploadAttachment: async (
+    file: File,
+    onProgress?: (p: TransferProgress) => void,
+  ): Promise<AttachmentMeta> => {
+    return trackRequest(async () => {
+      try {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        return withTunnelRetry(async () => {
-          const res = await nativeUploadMultipart({
-            path: '/api/attachments',
-            fields: {},
-            file_field: 'file',
-            file_name: file.name,
-            mime_type: file.type || 'application/octet-stream',
-            bytes,
-          });
-          if (res.status < 200 || res.status >= 300) {
-            if (isRetryableStatus(res.status)) {
-              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
-            }
-            throwHttpError(res.status, res.body, true);
-          }
-          return JSON.parse(res.body) as AttachmentMeta;
-        }, 3, 8000);
-      });
-    }
-    return trackRequest(() =>
-      withTunnelRetry(async () => {
-        // 每次重试都要重建 FormData：请求体一旦被 fetch 消耗就无法复用
-        const body = new FormData();
-        body.append('file', file);
-        const res = await fetch('/api/attachments', { method: 'POST', body });
-        if (!res.ok) {
-          const text = await res.text();
-          if (isRetryableStatus(res.status)) {
-            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
-          }
-          throwHttpError(res.status, text, true);
+        return await uploadFileReliably<AttachmentMeta>({
+          target: 'attachment',
+          bytes,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          onProgress,
+        });
+      } catch (e) {
+        if (e instanceof TransferHttpError) {
+          throwHttpError(e.status, e.bodyText, true);
         }
-        return (await res.json()) as AttachmentMeta;
-      }, 3, 8000),
-    );
+        throw e;
+      }
+    });
   },
   uploadE2eeAttachment: async (
     origName: string,
@@ -936,76 +997,49 @@ export const api = {
     isImage: boolean,
     encNonce: string,
     cipherBytes: Uint8Array,
+    onProgress?: (p: TransferProgress) => void,
   ): Promise<AttachmentMeta> => {
-    const fields = {
-      e2ee: '1',
-      enc_nonce: encNonce,
-      orig_name: origName,
-      orig_mime: origMime || 'application/octet-stream',
-      orig_is_image: isImage ? '1' : '0',
-    };
-    if (isNativeApp()) {
-      return trackRequest(async () =>
-        withTunnelRetry(async () => {
-          const res = await nativeUploadMultipart({
-            path: '/api/attachments',
-            fields,
-            file_field: 'file',
-            file_name: `${origName}.enc`,
-            mime_type: 'application/octet-stream',
-            bytes: cipherBytes,
-          });
-          if (res.status < 200 || res.status >= 300) {
-            if (isRetryableStatus(res.status)) {
-              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
-            }
-            throwHttpError(res.status, res.body, true);
-          }
-          return JSON.parse(res.body) as AttachmentMeta;
-        }, 3, 8000),
-      );
-    }
-    return trackRequest(() =>
-      withTunnelRetry(async () => {
-        const fd = new FormData();
-        fd.append('e2ee', fields.e2ee);
-        fd.append('enc_nonce', fields.enc_nonce);
-        fd.append('orig_name', fields.orig_name);
-        fd.append('orig_mime', fields.orig_mime);
-        fd.append('orig_is_image', fields.orig_is_image);
-        const copy = new Uint8Array(cipherBytes.byteLength);
-        copy.set(cipherBytes);
-        fd.append('file', new Blob([copy.buffer], { type: 'application/octet-stream' }), `${origName}.enc`);
-        const res = await fetch('/api/attachments', { method: 'POST', body: fd });
-        if (!res.ok) {
-          const text = await res.text();
-          if (isRetryableStatus(res.status)) {
-            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
-          }
-          throwHttpError(res.status, text, true);
+    return trackRequest(async () => {
+      try {
+        return await uploadFileReliably<AttachmentMeta>({
+          target: 'attachment',
+          bytes: cipherBytes,
+          fileName: origName,
+          mimeType: origMime || 'application/octet-stream',
+          e2ee: true,
+          encNonce,
+          origMime: origMime || 'application/octet-stream',
+          origIsImage: isImage,
+          onProgress,
+        });
+      } catch (e) {
+        if (e instanceof TransferHttpError) {
+          throwHttpError(e.status, e.bodyText, true);
         }
-        return (await res.json()) as AttachmentMeta;
-      }, 3, 8000),
-    );
+        throw e;
+      }
+    });
   },
   fetchAttachmentBytes: async (sha256: string): Promise<ArrayBuffer> => {
     return trackRequest(async () => {
       const path = `/a/${encodeURIComponent(sha256)}`;
-      if (isNativeApp()) {
-        try {
-          return await nativeDownloadBytes(path);
-        } catch (e) {
-          const raw = e instanceof Error ? e.message : String(e);
-          const m = raw.match(/^__MOTELY_HTTP__:(\d+):([\s\S]*)$/);
-          if (m) {
-            throwHttpError(Number(m[1]), m[2], true);
-          }
-          throw e;
+      const expectedSha = /^[0-9a-f]{64}$/i.test(sha256) ? sha256 : undefined;
+      try {
+        const bytes = await downloadVerifiedBytes(path, expectedSha, undefined, undefined, sha256);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        return copy.buffer;
+      } catch (e) {
+        if (e instanceof TransferHttpError) {
+          throwHttpError(e.status, e.bodyText, true);
         }
+        const raw = e instanceof Error ? e.message : String(e);
+        const m = raw.match(/^__MOTELY_HTTP__:(\d+):([\s\S]*)$/);
+        if (m) {
+          throwHttpError(Number(m[1]), m[2], true);
+        }
+        throw e;
       }
-      const res = await fetch(path);
-      if (!res.ok) throw new Error(`下载附件失败: HTTP ${res.status}`);
-      return res.arrayBuffer();
     });
   },
 
@@ -1124,4 +1158,75 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   downloadExportZip: () => downloadBlob('/api/export', 'motely-export.zip'),
+
+  listDrop: (params?: { q?: string; kind?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.kind && params.kind !== 'all') qs.set('kind', params.kind);
+    const q = qs.toString();
+    return req<DropListResponse>(`/api/drop${q ? `?${q}` : ''}`);
+  },
+  uploadDrop: async (
+    file: File,
+    opts?: {
+      note?: string;
+      pinned?: boolean;
+      ttl_secs?: number;
+      onProgress?: (p: TransferProgress) => void;
+    },
+  ): Promise<DropFile> => {
+    return trackRequest(async () => {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        return await uploadFileReliably<DropFile>({
+          target: 'drop',
+          bytes,
+          fileName: file.name || 'file.bin',
+          mimeType: file.type || 'application/octet-stream',
+          note: opts?.note,
+          pinned: opts?.pinned,
+          ttlSecs: opts?.ttl_secs,
+          onProgress: opts?.onProgress,
+        });
+      } catch (e) {
+        if (e instanceof TransferHttpError) {
+          throwHttpError(e.status, e.bodyText, true);
+        }
+        throw e;
+      }
+    });
+  },
+  updateDrop: (
+    id: string,
+    patch: { note?: string; pinned?: boolean; ttl_secs?: number; orig_name?: string },
+  ) =>
+    req<DropFile>(`/api/drop/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  deleteDrop: (id: string) =>
+    req<{ ok: boolean }>(`/api/drop/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  purgeExpiredDrop: () =>
+    req<{ purged: number }>('/api/drop/purge-expired', { method: 'POST' }),
+  getDropShare: (id: string) =>
+    req<DropShareStatus>(`/api/drop/${encodeURIComponent(id)}/share`),
+  createDropShare: (id: string, body?: { ttl_hours?: number | null; max_downloads?: number | null }) =>
+    req<DropShareInfo>(`/api/drop/${encodeURIComponent(id)}/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    }),
+  revokeDropShare: (id: string) =>
+    req<{ ok: boolean }>(`/api/drop/${encodeURIComponent(id)}/share`, { method: 'DELETE' }),
+  getPublicDropShare: async (token: string): Promise<PublicDropShare> => {
+    const res = await fetch(`/api/drop-share/${encodeURIComponent(token)}`);
+    if (!res.ok) {
+      const text = await res.text();
+      throwHttpError(res.status, text, false);
+    }
+    return (await res.json()) as PublicDropShare;
+  },
+  verifyBlobs: () =>
+    req<BlobIntegrityReport>('/api/system/verify-blobs', { method: 'POST' }),
 };

@@ -63,6 +63,14 @@ fn read_asset_from_cache_dir(
     if bytes.is_empty() {
         return None;
     }
+    if let Some(expected_sha) = extract_raw_asset_sha(path_and_query) {
+        let actual_sha = hex::encode(Sha256::digest(&bytes));
+        if actual_sha != expected_sha {
+            let _ = std::fs::remove_file(&bin_path);
+            let _ = std::fs::remove_file(dir.join(format!("{key}.mime")));
+            return None;
+        }
+    }
     let mime_path = dir.join(format!("{key}.mime"));
     let mime = std::fs::read_to_string(&mime_path)
         .ok()
@@ -235,6 +243,8 @@ pub struct NativeHttpReq {
     pub path: String,
     pub headers: Option<HashMap<String, String>>,
     pub body_text: Option<String>,
+    #[serde(default)]
+    pub body_b64: Option<String>,
     pub response_type: Option<String>,
 }
 
@@ -576,7 +586,7 @@ fn clear_session_for(state: &ClientState, server_url: Option<&str>) {
     }
 }
 
-fn require_server_url(state: &ClientState) -> Result<String, String> {
+pub(crate) fn require_server_url(state: &ClientState) -> Result<String, String> {
     state
         .server_url
         .read()
@@ -585,8 +595,60 @@ fn require_server_url(state: &ClientState) -> Result<String, String> {
         .ok_or_else(|| "尚未配置 Motely 服务器地址".to_string())
 }
 
-fn current_session_token(state: &ClientState) -> Option<String> {
+pub(crate) fn current_session_token(state: &ClientState) -> Option<String> {
     state.session_token.read().ok().and_then(|g| g.clone())
+}
+
+pub(crate) fn extract_raw_asset_sha(path_and_query: &str) -> Option<&str> {
+    if path_and_query.contains('?') {
+        return None;
+    }
+    let rest = path_and_query.strip_prefix("/a/")?;
+    if rest.len() == 64 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn verify_response_integrity(
+    bytes: &[u8],
+    headers: &HeaderMap,
+    expected_sha_override: Option<&str>,
+) -> Result<(), String> {
+    if let Some(exp_size) = headers
+        .get("x-motely-size")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+    {
+        if bytes.len() != exp_size {
+            return Err(format!(
+                "下载文件大小校验失败：预期 {} 字节，实际 {} 字节（可能发生网络丢包）",
+                exp_size,
+                bytes.len()
+            ));
+        }
+    }
+
+    let hdr_sha = headers
+        .get("x-motely-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64);
+
+    let target_sha = expected_sha_override
+        .map(|s| s.to_ascii_lowercase())
+        .or(hdr_sha);
+
+    if let Some(expected) = target_sha {
+        let actual = hex::encode(Sha256::digest(bytes));
+        if actual != expected {
+            return Err(format!(
+                "下载文件 SHA-256 校验失败：预期 {expected}，实际 {actual}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 从响应头 Set-Cookie 中提取 motely_session（兼容 0.1.0 未返回 JSON session_token 的服务端）
@@ -606,7 +668,7 @@ pub(crate) fn extract_session_from_set_cookies(headers: &HeaderMap) -> Option<St
     None
 }
 
-fn apply_native_headers(
+pub(crate) fn apply_native_headers(
     mut builder: reqwest::RequestBuilder,
     state: &ClientState,
 ) -> reqwest::RequestBuilder {
@@ -628,7 +690,7 @@ fn apply_native_headers(
 }
 
 /// 返回 true 表示本次响应清空了会话（登出或 401 UNAUTHORIZED）
-fn maybe_update_session_from_response(
+pub(crate) fn maybe_update_session_from_response(
     state: &ClientState,
     server_url: &str,
     path: &str,
@@ -816,15 +878,27 @@ pub async fn native_http_request(
         .map_err(|e| format!("无效 HTTP 方法: {e}"))?;
 
     let mut builder = state.http.request(method, &full_url);
+    let mut has_content_type = false;
     if let Some(hdrs) = req.headers {
         for (k, v) in hdrs {
             if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie") {
                 continue;
             }
+            if k.eq_ignore_ascii_case("content-type") {
+                has_content_type = true;
+            }
             builder = builder.header(&k, &v);
         }
     }
-    if let Some(body) = req.body_text {
+    if let Some(b64) = req.body_b64 {
+        let raw = BASE64
+            .decode(b64.trim())
+            .map_err(|e| format!("解码请求体失败: {e}"))?;
+        if !has_content_type {
+            builder = builder.header(CONTENT_TYPE, "application/octet-stream");
+        }
+        builder = builder.body(raw);
+    } else if let Some(body) = req.body_text {
         builder = builder.body(body);
     }
     builder = apply_native_headers(builder, &state);
@@ -973,18 +1047,22 @@ pub async fn native_download_bytes(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_string();
+    let res_headers = res.headers().clone();
     let bytes = res
         .bytes()
         .await
         .map_err(|e| format!("读取下载内容失败: {e}"))?;
     let vec = bytes.to_vec();
+    if status == 200 {
+        verify_response_integrity(&vec, &res_headers, extract_raw_asset_sha(&path))?;
+    }
     if cacheable && status == 200 {
         write_asset_to_cache(&app, &server_url, &path, &vec, &content_type);
     }
     Ok(tauri::ipc::Response::new(vec))
 }
 
-fn parse_filename_from_disposition(disp: Option<&str>, fallback: &str) -> String {
+pub(crate) fn parse_filename_from_disposition(disp: Option<&str>, fallback: &str) -> String {
     if let Some(d) = disp {
         if let Some(pos) = d.find("filename=\"") {
             let rest = &d[pos + 10..];
@@ -1054,10 +1132,14 @@ pub async fn native_download_and_save(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let target_name = parse_filename_from_disposition(disp.as_deref(), &fallback_filename);
+    let res_headers = res.headers().clone();
     let bytes = res
         .bytes()
         .await
         .map_err(|e| format!("读取下载内容失败: {e}"))?;
+    if status == 200 {
+        verify_response_integrity(&bytes, &res_headers, extract_raw_asset_sha(&path))?;
+    }
 
     pick_and_write_file(&app, &target_name, &bytes).await
 }
@@ -1136,10 +1218,16 @@ pub async fn handle_asset_protocol(
         .get(reqwest::header::CACHE_CONTROL)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let res_headers = res.headers().clone();
     let body = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
 
-    if status == 200 && has_session {
-        write_asset_to_cache(app, &server_url, path_and_query, &body, &content_type);
+    if status == 200 {
+        if verify_response_integrity(&body, &res_headers, extract_raw_asset_sha(path_and_query)).is_err() {
+            return plain_text_response(502, "Asset integrity verification failed");
+        }
+        if has_session {
+            write_asset_to_cache(app, &server_url, path_and_query, &body, &content_type);
+        }
     }
 
     let mut builder = tauri::http::Response::builder()
