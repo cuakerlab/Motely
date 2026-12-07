@@ -3,7 +3,7 @@
     "bundleName": "space.aiepoch.motely",
     "vendor": "aiepoch",
     "versionCode": 10001,
-    "versionName": "0.2.2",
+    "versionName": "0.2.3",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

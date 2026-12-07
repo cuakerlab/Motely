@@ -1,0 +1,108 @@
+# 更新日志
+
+本文件记录 Motely（私笺）的版本变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+---
+
+## [v0.2.3] — 2026-12-08
+
+### 文档
+- README 新增「免鉴权公开分享」「文件中转站 Drop」「客户端自动更新」「最小权限远程 MCP 协作」四个功能章节
+- README 新增版本更新日志与新增 HTTP 接口附录
+- 新增本 CHANGELOG 文件
+
+---
+
+## [v0.2.2] — 2026-12-07
+
+### 新增
+- **文件中转站（Drop）**：`crates/motely-core/src/drop.rs`、`crates/motely-server/src/routes/drop.rs`
+  - 跨设备文件中转，支持置顶、备注、TTL 自动过期（默认 7 天）
+  - 全链路 SHA-256 校验：分片上传逐片校验（`X-Chunk-SHA256`），服务端合并后校验整体摘要，任何一字节丢失或篡改均可检出
+  - 断点续传：记录已上传分片集合，中断后仅补传缺失分片
+  - 图片自动缩略，受 `MAX_IMAGE_DIM` / `MAX_IMAGE_PIXELS` 上限保护
+  - 公开分享端点：`GET /api/drop-share/:token`、`GET /api/drop-share/:token/download`
+- 前端 `DropView`、`SharedDropView` 与 `transferEngine`（分片传输引擎）
+
+### 修复
+- 移动端保存状态图标裁切问题
+- 分享预览按钮无响应、Tauri 桌面端外链点击无响应
+- 鸿蒙端版本号补齐与外链打开失效
+- CI：macOS runner 配置、updater bundle 漏选、无头 DMG 打包
+
+---
+
+## [v0.2.1] — 2026-12-07
+
+### 新增
+- **客户端自动更新**：`apps/client/src-tauri/src/updater.rs`
+  - 桌面端一键检查更新并升级
+  - minisign 签名校验（内置公钥见 `tauri.conf.json` → `plugins.updater.pubkey`），签名不匹配的包拒绝安装
+  - 服务端更新分发端点 `GET /api/updates/*file`，带目录穿越、隐藏文件、非法后缀与软链逃逸防护
+- **免鉴权公开分享**：`crates/motely-server/src/routes/share.rs`
+  - 笔记生成公开链接，访问者无需登录即可阅读
+  - 附件按 `sha256` 精确寻址并隔离，不泄露笔记库其它附件
+  - 分享可集中列出、一键撤销，并支持设置有效期
+- `deploy/build-client-release.sh`：macOS 客户端包构建与 `.sha256` / `.sig` 签名生成
+- MIT 开源协议文件
+
+### 安全
+- MCP 鉴权隔离强化，避免跨会话越权
+- 桌面端会话加密
+- 修复设置页滚动与复制问题
+
+---
+
+## [v0.2.0] — 2026-12-06
+
+### 新增
+- **一键更新脚本体系**
+  - `deploy/update.sh`：服务端自更新（版本检测 → 下载校验 → 备份 → 替换 → 重启 → 健康检查 → 失败自动回滚），安装时部署至 `/usr/local/bin/motely-update`
+  - `deploy/update-local.sh`：本地打包 + 上传 + 远端自动升级
+  - `deploy/update-mac.sh`：macOS / launchd 部署的本机自更新（含代码签名与回滚）
+  - `deploy/bump-version.sh`：统一提升 Cargo / Web / 桌面端 / 鸿蒙端版本号
+- **最小权限远程 MCP 协作**：能力级细粒度授权，支持逐条吊销与一键吊销全部
+
+### 修复
+- 图片与笔记加载速度优化，新增呼吸加载动画与编辑态图片回显
+- 修复跨洋链路下的加载卡顿与图片上传慢
+
+### 修复（脚本）
+- `install.sh` / `update.sh` 的 sed 分隔符与路径转义冲突，改用 `#` 分隔符
+- 版本比较依赖 `sort -V` 在 BSD 上静默失效，改为 awk 逐段数字比较
+- `update_install_conf` 避免使用 `sed -i`，兼容 GNU / BSD 差异
+
+---
+
+## [v0.1.1] — 2026-12-06
+
+### 优化
+- 修复跨洋链路下的加载卡顿与图片上传慢
+- 鸿蒙端系统分享改为原生直传，并固定生成新的快速笔记
+- 支持系统分享插入笔记与笔记左滑删除
+- 修复大附件上传 502
+
+### 修复
+- 鸿蒙端分享目标匹配失败，补齐分享参数提取
+- 软键盘避让与笔记切换残留旧内容
+- 移动端笔记列表头部重复与新增按钮位置调整
+
+---
+
+## [v0.1.0] — 2026-12-04
+
+### 新增
+- HarmonyOS NEXT 原生客户端工程（ArkTS + ArkWeb + AssetStoreKit）
+- 鸿蒙一键打包安装脚本与签名有效期说明
+- 笔记乐观锁、全文检索、回收站与版本历史
+- 保险库与私密笔记（PBKDF2 + AES-256-GCM + AAD）
+- 一致性热备（`VACUUM INTO` + `age` / Argon2id + AES-256-GCM）
+- Linux 一键安装脚本、frp 内网穿透方案、Docker Compose 部署
+
+[Unreleased]: https://github.com/cuakerlab/Motely/compare/v0.2.3...HEAD
+[v0.2.3]: https://github.com/cuakerlab/Motely/compare/v0.2.2...v0.2.3
+[v0.2.2]: https://github.com/cuakerlab/Motely/compare/v0.2.1...v0.2.2
+[v0.2.1]: https://github.com/cuakerlab/Motely/compare/v0.2.0...v0.2.1
+[v0.2.0]: https://github.com/cuakerlab/Motely/compare/v0.1.1...v0.2.0
+[v0.1.1]: https://github.com/cuakerlab/Motely/compare/v0.1.0...v0.1.1
+[v0.1.0]: https://github.com/cuakerlab/Motely/releases/tag/v0.1.0

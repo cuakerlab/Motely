@@ -67,6 +67,34 @@ Motely（私笺）不是面向公众的协同云笔记，而是一套克制的**
 - **Web 页面可视化运维**：在 **设置 → `// 05 数据自检、备份与恢复`** 中（经 Step-up 口令验证后），可一键自检存储、创建含数据库与全部加密附件的 `.motelybak`（`MBK2`）全量备份、下载归档，或上传本地备份原子热恢复。
 - **服务端自动热备**：依托 SQLite `VACUUM INTO` 一致性快照，配合 systemd 定时器每日生成 `age` 公钥加密或 Argon2id + AES-256-GCM 独立口令加密备份。
 
+### 5. 免鉴权公开分享（v0.2.1+）
+
+- **一键生成分享链接**：在笔记右键菜单或分享面板中生成公开链接，访问者**无需登录**即可在浏览器中阅读该篇笔记的渲染内容。
+- **附件隔离**：公开页仅放行该笔记自身引用的附件，且按 `sha256` 精确寻址（`GET /api/share/:token/a/:sha256`），不会泄露笔记库中其它任何附件。
+- **可撤销与有效期**：分享记录可在设置页集中列出与一键撤销；支持设置过期时间，过期后链接自动失效。
+- **安全边界**：分享内容仍为**已解密后的明文渲染**，这是「公开分享」的固有语义——因此仅建议用于确需对外公开的内容，不要用于私密笔记或密码保险库条目。
+
+### 6. 文件中转站「Drop」（v0.2.2+）
+
+- **跨设备文件中转**：手机、平板、桌面之间互传文件走自建中转站，数据不必经由第三方网盘。
+- **全链路 SHA-256 校验**：分片上传时逐片校验（`X-Chunk-SHA256`），服务端合并后再校验整体摘要，**任何一字节丢失或篡改都会被检出**，杜绝「传完了却损坏」的静默失败。
+- **断点续传**：分片协议记录已上传分片集合（`uploaded_chunks`），中断后只补传缺失分片；支持置顶、备注与 TTL 自动过期（默认 7 天）。
+- **图片自动缩略**：图片类文件自动生成受尺寸上限保护的缩略图（`MAX_IMAGE_DIM` / `MAX_IMAGE_PIXELS`），避免超大图撑爆移动端。
+- **公开分享入口**：中转文件可单独生成 `/api/drop-share/:token` 分享链接与下载端点。
+
+### 7. 客户端自动更新（v0.2.1+）
+
+- **桌面端自动检查更新**：Tauri 客户端在设置页可一键检查新版本并直接升级。
+- **签名校验**：更新包经 **minisign 签名**，客户端内置公钥（`tauri.conf.json` → `plugins.updater.pubkey`）验证，**签名不匹配的包一律拒绝安装**，杜绝投毒风险。
+- **服务端分发**：服务端提供 `/api/updates/*` 只读分发端点（带目录穿越、隐藏文件、非法后缀与软链逃逸防护），可自托管更新源。
+- **发布流水线**：`deploy/build-client-release.sh` 负责构建 macOS 客户端包、生成 `.sha256` 与 `.sig`，随 GitHub Release 一并分发。
+
+### 8. 最小权限远程 MCP 协作（v0.2.0+）
+
+- **能力级授权**：MCP 授权以「细粒度能力（capability）」为粒度单独授予，可随时逐条吊销，也可一次性吊销全部授权。
+- **鉴权隔离**：v0.2.0 起强化了 MCP 会话与主账号口令的隔离边界，避免跨会话越权。
+- **安全研究友好**：为自动化研究场景提供受控的远程调用入口，而不必开放整个管理面。
+
 ---
 
 ## 系统与安全架构
@@ -221,7 +249,7 @@ sudo motely-update --check
 sudo motely-update --status
 
 # 更新到指定版本
-sudo motely-update --version v0.2.0
+sudo motely-update --version v0.2.3
 ```
 
 > `sudo motely-update` 是安装时部署到 `/usr/local/bin/motely-update` 的软链接（实际文件位于 `/opt/motely/bin/update.sh`），随每次升级自动更新到最新版本。
@@ -258,17 +286,17 @@ git pull && ./deploy/update-local.sh --host root@your-server
 
 ```bash
 # 1. 统一提升版本号（同步 Cargo / web / 桌面端 / 鸿蒙端）
-./deploy/bump-version.sh patch        # 或 minor / major，或直接指定 0.2.0
+./deploy/bump-version.sh patch        # 或 minor / major，或直接指定 0.2.3
 
 # 2. 提交并打标签（服务器端一键更新依赖 GitHub Release）
-git commit -am "release v0.2.0"
-git tag -a v0.2.0 -m "release v0.2.0" && git push --tags
+git commit -am "release v0.2.3"
+git tag -a v0.2.3 -m "release v0.2.3" && git push --tags
 
-# 3. 构建发布包并上传到 GitHub Release（产物名为 motely-0.2.0-linux-amd64.tar.gz）
+# 3. 构建发布包并上传到 GitHub Release（产物名为 motely-0.2.3-linux-amd64.tar.gz）
 ./deploy/build-release.sh --arch amd64
 ```
 
-> 服务器端更新脚本默认从 GitHub Releases 拉取最新版本；国内网络可加 `--github-proxy https://ghfast.top/`，或改用 `--package ./motely-0.2.0-linux-amd64.tar.gz` 使用离线包更新。
+> 服务器端更新脚本默认从 GitHub Releases 拉取最新版本；国内网络可加 `--github-proxy https://ghfast.top/`，或改用 `--package ./motely-0.2.3-linux-amd64.tar.gz` 使用离线包更新。
 
 ### 方案四（备选）：Docker Compose 部署
 
@@ -337,17 +365,19 @@ curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/instal
 Motely/
 ├── Cargo.toml                 # Rust Workspace 配置
 ├── crates/
-│   ├── motely-core/           # SQLCipher 存储、AES-GCM 附件分块加密、CJK FTS5 检索、增量同步、保险库
+│   ├── motely-core/           # SQLCipher 存储、AES-GCM 附件分块加密、CJK FTS5 检索、增量同步、保险库、文件中转站
 │   ├── motely-auth/           # SETUP TOKEN、Argon2id 口令、TOTP、会话、限速、配对、恢复码、审计
-│   ├── motely-server/         # Axum HTTP 服务、认证中间件与静态前端托管
+│   ├── motely-server/         # Axum HTTP 服务、认证中间件、静态前端托管、公开分享 / MCP / 更新分发路由
 │   └── motely-cli/            # `motely` 命令行入口（serve / doctor / export / backup / restore / auth reset）
 ├── apps/
 │   ├── client/                # Tauri 2 跨端客户端（macOS/Windows/Android/iOS 工程；钥匙串与全局速记）
 │   └── harmony/               # HarmonyOS NEXT 原生客户端（ArkTS + ArkWeb + AssetStoreKit）
-├── web/                       # React 19 + Vite + CodeMirror 6 前端（含桌面/移动端自适应、PWA 与离线同步）
+├── web/                       # React 19 + Vite + CodeMirror 6 前端（含桌面/移动端自适应、PWA、分享与文件中转）
 ├── deploy/                    # 一键安装 / 一键更新、frp 内网穿透指南与脚本、Docker Compose、Caddy/Nginx/systemd 模板
 ├── prototype/                 # 高保真静态交互原型（纯 HTML/CSS/JS）
-└── design/                    # 视觉参考与设计素材
+├── design/                    # 视觉参考与设计素材
+├── CHANGELOG.md               # 版本更新日志
+└── LICENSE                    # MIT 开源协议
 ```
 
 ---
@@ -409,6 +439,39 @@ cd apps/client/src-tauri && cargo test
 - **M4 打磨 ✅**：一致性热备（`VACUUM INTO` + `age` / Argon2id+AES-GCM 备份封装）、Obsidian 兼容导出、存储自检面板、PWA 离线外壳与手机浏览器响应式兼容（系统 `age` 加密分支依赖宿主机安装 `age`）
 - **M5 桌面端 ✅**：Tauri 2 轻客户端（系统钥匙串快速解锁、`⌥Space` 全局速记、断网只读缓存与待发队列；未做 macOS `.dmg` 公证签名）
 - **M6 同步与跨端 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`）、Tauri 2 移动端工程配置，以及 HarmonyOS NEXT（`apps/harmony`，ArkTS + ArkWeb + `AssetStoreKit`）原生壳工程编译就绪（尚未在真实 iOS / Android / HarmonyOS 物理设备运行联调）
+- **M7 协作与分发 ✅**：最小权限远程 MCP 协作（能力级授权与逐条吊销）、免鉴权公开分享（附件按 `sha256` 隔离、可撤销可过期）、文件中转站 Drop（全链路 SHA-256 校验、断点续传、TTL 过期）、客户端自动更新（minisign 签名校验 + 服务端 `/api/updates/*` 分发）
+- **M8 运维体验 ✅**：一键更新脚本体系（`deploy/update.sh` 服务端、`update-local.sh` 远端推送、`update-mac.sh` 本机自更新）、统一版本号管理（`deploy/bump-version.sh` 同步 Cargo / Web / 桌面端 / 鸿蒙端）、Linux 发布包与客户端安装包自动化流水线
+
+---
+
+## 版本更新日志
+
+完整变更见 [CHANGELOG.md](CHANGELOG.md)。近期里程碑：
+
+| 版本 | 主要内容 |
+|---|---|
+| **v0.2.2** | 文件中转站 Drop（全链路 SHA-256 校验、断点续传）；移动端保存状态图标裁切修复；鸿蒙版本号补齐与外链打开修复；分享预览按钮与 Tauri 外链点击修复；CI 打包修复（含 `update.sh` 补入） |
+| **v0.2.1** | 客户端自动检查更新与 minisign 签名一键升级；服务端 `/api/updates/*` 更新分发；免鉴权公开分享链接与附件隔离；MCP 鉴权隔离强化；桌面端会话加密；MIT 协议 |
+| **v0.2.0** | 一键更新脚本体系（服务端 / 远端 / 本机 macOS）与统一版本号管理；最小权限远程 MCP 协作能力；图片与笔记加载性能优化（含呼吸加载动画） |
+| **v0.1.1** | 跨洋链路加载卡顿与图片上传优化；鸿蒙端系统分享原生直传与笔记左滑删除；大附件上传 502 修复 |
+
+---
+
+## 附录：新增 HTTP 接口
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /api/share/:token` | 免鉴权 | 读取公开分享笔记的渲染内容 |
+| `GET /api/share/:token/a/:sha256` | 免鉴权 | 读取该分享笔记引用的指定附件 |
+| `GET /api/shares` | 需登录 | 列出全部有效分享 |
+| `DELETE /api/shares/:id` | 需登录 | 撤销指定分享 |
+| `POST /api/drop` | 需登录 | 创建中转文件条目 |
+| `GET /api/drop/:id` | 需登录 | 读取中转文件元数据 |
+| `GET /api/drop/:id/download` | 需登录 | 下载中转文件 |
+| `POST /api/drop/:id/share` | 需登录 | 为中转文件生成分享链接 |
+| `POST /api/drop/purge-expired` | 需登录 | 清理已过期中转文件 |
+| `GET /api/drop-share/:token` | 免鉴权 | 读取中转文件的公开分享页 |
+| `GET /api/updates/*file` | 公开只读 | 分发更新包 / 校验文件 / 签名 |
 
 ---
 
