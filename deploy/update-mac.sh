@@ -83,7 +83,7 @@ CARGO_HOME="$REPO/.cargo-home" cargo build --release --bin motely || fail "服�
 SIGNED=/tmp/motely-unsigned
 cp target/release/motely "$SIGNED"
 if [ -f "$KC" ]; then
-  log "签名（固定身份 $APPID）"
+  log "签名（固定身份 ${APPID}）"
   /usr/bin/codesign --force --identifier "$APPID" --sign "$IDENT" --keychain "$KC" "$SIGNED" 2>/dev/null
   /usr/bin/codesign --verify --strict "$SIGNED" || fail "签名校验失败"
 else
