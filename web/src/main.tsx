@@ -4,6 +4,22 @@ import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import { App } from './App';
 import { SharedNoteView } from './components/SharedNoteView';
+import { getRuntime, openExternalUrl } from './platform/bridge';
+
+if (getRuntime() === 'tauri') {
+  document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest('a[href]');
+    if (!(anchor instanceof HTMLAnchorElement)) return;
+    if (anchor.target !== '_blank') return;
+    const href = anchor.href;
+    if (/^https?:\/\//i.test(href)) {
+      e.preventDefault();
+      void openExternalUrl(href).catch(() => {});
+    }
+  });
+}
 
 const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);
 

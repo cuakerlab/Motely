@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, NoteShareInfo } from '../api/client';
+import { openExternalUrl } from '../platform/bridge';
 import { isDraftNoteId } from '../utils/noteSaveEngine';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import {
@@ -271,14 +272,20 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                     >
                       <Copy size={13} /> 复制链接
                     </button>
-                    <a
+                    <button
+                      type="button"
                       className="btn-ghost"
-                      href={publicUrl}
-                      target="_blank"
-                      rel="noreferrer"
+                      onClick={async () => {
+                        if (!publicUrl) return;
+                        try {
+                          await openExternalUrl(publicUrl);
+                        } catch (e) {
+                          onToast(e instanceof Error ? e.message : '打开预览链接失败');
+                        }
+                      }}
                     >
                       <ExternalLink size={13} /> 预览
-                    </a>
+                    </button>
                   </div>
 
                   <div className="share-meta mono">
