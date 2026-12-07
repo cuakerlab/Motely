@@ -214,6 +214,29 @@ export interface CaptureTokenInfo {
   last_used_at: number | null;
 }
 
+export interface McpTokenInfo {
+  id: string;
+  name: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface McpNoteGrantInfo {
+  id: string;
+  note_id: string;
+  note_title: string;
+  source: 'created_by_mcp' | 'shared_link' | string;
+  mcp_token_id: string | null;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface CreateNoteAiGrantResult {
+  grant: McpNoteGrantInfo;
+  grant_token: string;
+  note_url: string;
+}
+
 export interface PairStartInfo {
   pair_id: string;
   code: string;
@@ -698,6 +721,27 @@ export const api = {
     }),
   deleteCaptureToken: (id: string) =>
     req<void>(`/api/capture-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  mcpTokens: () => req<McpTokenInfo[]>('/api/mcp-tokens'),
+  createMcpToken: (name: string) =>
+    req<{ info: McpTokenInfo; token: string }>('/api/mcp-tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  deleteMcpToken: (id: string) =>
+    req<void>(`/api/mcp-tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  mcpGrants: () => req<McpNoteGrantInfo[]>('/api/mcp-grants'),
+  revokeMcpGrant: (id: string) =>
+    req<void>(`/api/mcp-grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  createNoteAiGrant: (noteId: string) =>
+    req<CreateNoteAiGrantResult>(`/api/notes/${encodeURIComponent(noteId)}/ai-grant`, {
+      method: 'POST',
+    }),
+  revokeNoteAiGrants: (noteId: string) =>
+    req<{ ok: boolean; revoked: number }>(
+      `/api/notes/${encodeURIComponent(noteId)}/ai-grant`,
+      { method: 'DELETE' },
+    ),
   audit: () => req<AuditEntry[]>('/api/audit'),
 
   notebooks: () => req<Notebook[]>('/api/notebooks'),

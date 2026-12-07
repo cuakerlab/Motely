@@ -223,8 +223,9 @@ a { color: inherit; text-decoration: none; }
 }
 .nl-swipe .nl-item.dragging { transition: none; }
 .nl-swipe .nl-item:active { transform: translate3d(var(--swipe-x, 0px), 0, 0) scale(0.992); }
-.nl-swipe .nl-item:hover { background: var(--hover); }
-.nl-swipe .nl-item.on { background: var(--surface); }
+.nl-swipe .nl-item:hover { background: color-mix(in srgb, var(--bg), var(--text) 4.5%); }
+.nl-swipe .nl-item.on,
+.nl-swipe .nl-item.on:hover { background: var(--surface); }
 .nl-swipe-action {
   position: absolute;
   top: 0;
@@ -242,8 +243,11 @@ a { color: inherit; text-decoration: none; }
   font-family: var(--mono);
   font-size: 11.5px;
   cursor: pointer;
-  transition: filter .15s ease;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .14s ease, filter .15s ease;
 }
+.nl-swipe.swipe-revealed .nl-swipe-action { opacity: 1; pointer-events: auto; }
 .nl-swipe-action:active { filter: brightness(.9); }
 .nl-swipe-action svg { flex: none; }
 .nl-empty { padding: 54px 20px; text-align: center; color: var(--faint); font-family: var(--mono); font-size: 12px; line-height: 2; }
@@ -698,6 +702,19 @@ a { color: inherit; text-decoration: none; }
 .st-input { height: 32px; border: 1px solid var(--line-2); background: var(--surface); padding: 0 10px; font-family: var(--mono); font-size: 12.5px; border-radius: 2px; outline: none; }
 .st-input:focus { border-color: var(--red); }
 .st-subbox { width: 100%; margin-top: 12px; padding: 12px; background: var(--surface); border: 1px dashed var(--line-2); }
+.st-codebox {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 
 /* M3: Zero-Knowledge Vault & Secret Refs & Locked Note */
 .vault-locked {

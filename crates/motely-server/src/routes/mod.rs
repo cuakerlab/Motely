@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod mcp;
 pub mod ops;
 pub mod sync;
 pub mod vault;

@@ -10,8 +10,11 @@ import {
   Eye,
   FilePlus2,
   Files,
+  Link2,
   Lock,
   Pin,
+  ShieldOff,
+  Sparkles,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -37,6 +40,9 @@ interface Props {
   onCopyTitle: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
+  onCopyAiCollaboratePrompt: () => void;
+  onCopyAiCollaborateLink: () => void;
+  onRevokeAiGrants: () => void;
   onDelete: () => void;
 }
 
@@ -60,6 +66,9 @@ export function NoteContextMenu({
   onCopyTitle,
   onCopyMarkdown,
   onExportMarkdown,
+  onCopyAiCollaboratePrompt,
+  onCopyAiCollaborateLink,
+  onRevokeAiGrants,
   onDelete,
 }: Props) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -243,6 +252,40 @@ export function NoteContextMenu({
       <button type="button" className="ctx-item" onClick={() => run(onExportMarkdown)}>
         <Download size={14} />
         <span>导出为 .md 文件</span>
+      </button>
+
+      <div className="ctx-sep" />
+
+      <button
+        type="button"
+        className="ctx-item"
+        disabled={!online || note.is_locked}
+        onClick={() => run(onCopyAiCollaboratePrompt)}
+        title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '生成专属链接与 AI 协作提示词'}
+      >
+        <Sparkles size={14} />
+        <span>复制 AI 协作提示词（含链接）</span>
+      </button>
+
+      <button
+        type="button"
+        className="ctx-item"
+        disabled={!online || note.is_locked}
+        onClick={() => run(onCopyAiCollaborateLink)}
+        title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '仅复制含单篇授权码的协作链接'}
+      >
+        <Link2 size={14} />
+        <span>复制 AI 协作链接</span>
+      </button>
+
+      <button
+        type="button"
+        className="ctx-item"
+        disabled={!online || note.is_locked}
+        onClick={() => run(onRevokeAiGrants)}
+      >
+        <ShieldOff size={14} />
+        <span>撤销本文 AI 协作授权</span>
       </button>
 
       <div className="ctx-sep" />

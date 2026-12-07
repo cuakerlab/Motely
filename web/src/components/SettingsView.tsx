@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -25,11 +26,20 @@ import {
   CaptureTokenInfo,
   DeviceInfo,
   DoctorReport,
+  McpNoteGrantInfo,
+  McpTokenInfo,
   PairLookupInfo,
   RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
 import { CloseBehavior, isNativeApp, PlatformInfo, saveFile } from '../platform/bridge';
+import {
+  buildCreateNotePrompt,
+  buildMcpConfigJson,
+  buildMcpEndpointUrl,
+  copyTextSafely,
+  resolvePublicBaseUrl,
+} from '../utils/mcpPrompt';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -132,14 +142,23 @@ export function SettingsView({
   const [pairLookup, setPairLookup] = useState<PairLookupInfo | null>(null);
   const [newCapName, setNewCapName] = useState('');
   const [createdCapPlain, setCreatedCapPlain] = useState<string | null>(null);
+  const [mcpTokens, setMcpTokens] = useState<McpTokenInfo[]>([]);
+  const [mcpGrants, setMcpGrants] = useState<McpNoteGrantInfo[]>([]);
+  const [newMcpName, setNewMcpName] = useState('');
+  const [createdMcpPlain, setCreatedMcpPlain] = useState<string | null>(null);
   const [newCodes, setNewCodes] = useState<string[] | null>(null);
+
+  const publicBaseUrl = resolvePublicBaseUrl(serverUrl, publicDomain);
+  const mcpEndpointUrl = buildMcpEndpointUrl(publicBaseUrl);
 
   const loadAll = useCallback(async () => {
     try {
-      const [devs, rec, caps, audits, doc, baks] = await Promise.all([
+      const [devs, rec, caps, mcps, grants, audits, doc, baks] = await Promise.all([
         api.devices(),
         api.recoveryStatus(),
         api.captureTokens(),
+        api.mcpTokens().catch(() => [] as McpTokenInfo[]),
+        api.mcpGrants().catch(() => [] as McpNoteGrantInfo[]),
         api.audit(),
         api.doctor(),
         api.listBackups(),
@@ -148,6 +167,8 @@ export function SettingsView({
       setDevices(devs.devices);
       setRecStatus(rec);
       setCaptureTokens(caps);
+      setMcpTokens(mcps);
+      setMcpGrants(grants);
       setAuditList(audits);
       setDoctor(doc);
       setBackups(baks);
@@ -241,6 +262,19 @@ export function SettingsView({
       setNewCapName('');
       await loadAll();
       onToast('速记 Token 已创建（仅显示这一次）');
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '创建失败');
+    }
+  };
+
+  const handleCreateMcp = async () => {
+    const clean = newMcpName.trim() || 'AI MCP Client';
+    try {
+      const res = await api.createMcpToken(clean);
+      setCreatedMcpPlain(res.token);
+      setNewMcpName('');
+      await loadAll();
+      onToast('MCP Token 已创建（仅显示这一次）');
     } catch (e) {
       onToast(e instanceof Error ? e.message : '创建失败');
     }
@@ -564,6 +598,163 @@ export function SettingsView({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+
+        {/* AI / MCP 远程接入 */}
+        <div className="st-sec">
+          <div className="st-head"><span>// MCP</span> AI 笔记协作与最小权限接入</div>
+          <div className="st-card">
+            <div className="st-row" style={{ flexWrap: 'wrap' }}>
+              <span className="st-ico"><Sparkles size={16} /></span>
+              <div className="st-main">
+                <h4>远程 MCP 服务端点</h4>
+                <p>
+                  端点：<code>POST {mcpEndpointUrl}</code>。AI 仅允许<b>新建笔记</b>（并在新建笔记内自由编辑），以及编辑你明确分享了<b>单篇 AI 协作链接</b>的笔记；严禁读取/搜索其他私人笔记、严禁删除笔记、严禁访问 E2EE 上锁笔记与保险库，AI 创建或编辑的笔记将自动打上 <code>#AI</code> 标签。
+                </p>
+              </div>
+              <div className="st-acts">
+                <button
+                  className="btn-ghost"
+                  onClick={async () => {
+                    const prompt = buildCreateNotePrompt({ baseUrl: publicBaseUrl });
+                    await copyTextSafely(prompt);
+                    onToast('已复制「AI 创建笔记提示词」（含 MCP 链接）');
+                  }}
+                >
+                  <Copy size={13} /> 复制 AI 创建提示词
+                </button>
+              </div>
+            </div>
+
+            <div className="st-row" style={{ flexWrap: 'wrap' }}>
+              <span className="st-ico"><Key size={16} /></span>
+              <div className="st-main">
+                <h4>MCP 接入 Token</h4>
+                <p>为 Claude、Cursor、Codex、Antigravity 等支持远程 HTTP MCP 的客户端生成专属访问令牌。</p>
+              </div>
+              <div className="st-acts">
+                <input
+                  className="st-input"
+                  placeholder="客户端名称，如 Cursor / Claude"
+                  value={newMcpName}
+                  onChange={(e) => setNewMcpName(e.target.value)}
+                />
+                <button className="btn-red" onClick={() => void handleCreateMcp()}>
+                  <Plus size={13} /> 生成 Token
+                </button>
+              </div>
+              {createdMcpPlain && (
+                <div className="st-subbox">
+                  <div className="mono" style={{ fontSize: 12 }}>
+                    MCP Token（仅显示这一次）：<b>{createdMcpPlain}</b>
+                  </div>
+                  <pre className="st-codebox">{buildMcpConfigJson(publicBaseUrl, createdMcpPlain)}</pre>
+                  <div className="st-acts" style={{ marginTop: 10 }}>
+                    <button
+                      className="btn-ghost"
+                      onClick={async () => {
+                        await copyTextSafely(createdMcpPlain);
+                        onToast('已复制 MCP Token');
+                      }}
+                    >
+                      <Copy size={12} /> 复制 Token
+                    </button>
+                    <button
+                      className="btn-ghost"
+                      onClick={async () => {
+                        await copyTextSafely(buildMcpConfigJson(publicBaseUrl, createdMcpPlain));
+                        onToast('已复制 MCP 客户端配置 JSON');
+                      }}
+                    >
+                      <Copy size={12} /> 复制客户端 JSON
+                    </button>
+                    <button
+                      className="btn-red"
+                      onClick={async () => {
+                        const prompt = buildCreateNotePrompt({
+                          baseUrl: publicBaseUrl,
+                          mcpToken: createdMcpPlain,
+                        });
+                        await copyTextSafely(prompt);
+                        onToast('已复制带鉴权信息的 AI 创建提示词');
+                      }}
+                    >
+                      <Sparkles size={12} /> 复制 AI 创建提示词（含链接）
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {mcpTokens.map((t) => (
+              <div key={t.id} className="st-row">
+                <span className="st-ico"><Key size={15} /></span>
+                <div className="st-main">
+                  <h4>{t.name}</h4>
+                  <p className="mono" style={{ fontSize: 11 }}>
+                    创建于 {new Date(t.created_at).toLocaleString()}
+                    {t.last_used_at ? ` · 最近使用 ${new Date(t.last_used_at).toLocaleString()}` : ' · 未使用'}
+                  </p>
+                </div>
+                <div className="st-acts">
+                  <button
+                    className="btn-ghost danger"
+                    onClick={async () => {
+                      await api.deleteMcpToken(t.id);
+                      await loadAll();
+                      onToast('已吊销 MCP Token');
+                    }}
+                  >
+                    <Trash2 size={13} /> 吊销
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <div className="st-row">
+              <span className="st-ico"><Shield size={16} /></span>
+              <div className="st-main">
+                <h4>已授权 AI 协作的笔记（{mcpGrants.length}）</h4>
+                <p>仅这里列出的笔记可被 MCP 读取或编辑；可随时在此单篇撤销，也可在笔记编辑器/右键菜单签发单篇协作链接。</p>
+              </div>
+            </div>
+
+            {mcpGrants.length === 0 ? (
+              <div className="nl-empty" style={{ padding: '20px 16px' }}>
+                暂无生效中的 AI 协作笔记授权
+              </div>
+            ) : (
+              mcpGrants.map((g) => (
+                <div key={g.id} className="st-row">
+                  <span className="st-ico"><Sparkles size={14} /></span>
+                  <div className="st-main">
+                    <h4>
+                      {g.note_title || '无标题'}{' '}
+                      <span className={`st-badge${g.source === 'shared_link' ? ' green' : ''}`}>
+                        {g.source === 'shared_link' ? '协作链接授权' : 'AI 新建'}
+                      </span>
+                    </h4>
+                    <p className="mono" style={{ fontSize: 11 }}>
+                      ID: {g.note_id} · 创建于 {new Date(g.created_at).toLocaleString()}
+                      {g.last_used_at ? ` · 最近编辑 ${new Date(g.last_used_at).toLocaleString()}` : ''}
+                    </p>
+                  </div>
+                  <div className="st-acts">
+                    <button
+                      className="btn-ghost danger"
+                      onClick={async () => {
+                        await api.revokeMcpGrant(g.id);
+                        await loadAll();
+                        onToast('已撤销该笔记的 AI 协作授权');
+                      }}
+                    >
+                      <Trash2 size={13} /> 撤销
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 

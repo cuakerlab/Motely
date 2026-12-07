@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod capture;
+pub mod mcp;
 pub mod pairing;
 pub mod passphrase;
 pub mod ratelimit;
@@ -18,6 +19,9 @@ pub enum AuthError {
 
     #[error("TOTP 处理失败: {0}")]
     Totp(String),
+
+    #[error("{0}")]
+    InvalidInput(String),
 
     #[error("数据库错误: {0}")]
     Db(#[from] rusqlite::Error),

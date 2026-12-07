@@ -18,6 +18,8 @@ interface Props {
   note: NoteSummary;
   active: boolean;
   opening: boolean;
+  /** 是否允许左滑露出删除按钮（仅移动端启用） */
+  enableSwipeDelete?: boolean;
   /** 是否处于滑开状态（由列表统一管理，保证同时只有一条滑开） */
   swiped: boolean;
   fmtTime: (ms: number) => string;
@@ -28,12 +30,13 @@ interface Props {
 }
 
 /**
- * 笔记列表项：支持左滑露出「删除」按钮（触屏），点击删除由上层弹出确认框。
+ * 笔记列表项：移动端支持左滑露出「删除」按钮，桌面端直接点击打开或右键打开菜单。
  */
 export function NoteListItem({
   note,
   active,
   opening,
+  enableSwipeDelete = false,
   swiped,
   fmtTime,
   onOpen,
@@ -41,33 +44,41 @@ export function NoteListItem({
   onRequestDelete,
   onContextMenu,
 }: Props) {
-  const [offset, setOffset] = useState(swiped ? -ACTION_WIDTH : 0);
+  const [offset, setOffset] = useState(enableSwipeDelete && swiped ? -ACTION_WIDTH : 0);
   const [dragging, setDragging] = useState(false);
   const offsetRef = useRef(offset);
   const dragRef = useRef<{ x: number; y: number; axis: 'x' | 'y' | null } | null>(null);
-  const swipedRef = useRef(swiped);
+  const swipedRef = useRef(enableSwipeDelete && swiped);
   // 记录最近一次横向手势的时间，用于忽略紧随其后的 click
   const lastGestureRef = useRef(0);
 
-  swipedRef.current = swiped;
+  swipedRef.current = enableSwipeDelete && swiped;
 
   const applyOffset = (v: number) => {
     offsetRef.current = v;
     setOffset(v);
   };
 
-  // 上层统一管理滑开状态（如打开其它笔记时收起），这里同步视觉位移
+  // 上层统一管理滑开状态（或从移动端切换回桌面端时收起），这里同步视觉位移
   useEffect(() => {
+    if (!enableSwipeDelete) {
+      dragRef.current = null;
+      setDragging(false);
+      applyOffset(0);
+      return;
+    }
     applyOffset(swiped ? -ACTION_WIDTH : 0);
-  }, [swiped]);
+  }, [enableSwipeDelete, swiped]);
 
   const handleTouchStart = (e: ReactTouchEvent) => {
+    if (!enableSwipeDelete) return;
     const t = e.touches[0];
     if (!t) return;
     dragRef.current = { x: t.clientX, y: t.clientY, axis: null };
   };
 
   const handleTouchMove = (e: ReactTouchEvent) => {
+    if (!enableSwipeDelete) return;
     const drag = dragRef.current;
     const t = e.touches[0];
     if (!drag || !t) return;
@@ -86,6 +97,7 @@ export function NoteListItem({
   };
 
   const handleTouchEnd = () => {
+    if (!enableSwipeDelete) return;
     const drag = dragRef.current;
     dragRef.current = null;
     setDragging(false);
@@ -97,6 +109,10 @@ export function NoteListItem({
   };
 
   const handleClick = () => {
+    if (!enableSwipeDelete) {
+      onOpen(note.id);
+      return;
+    }
     if (Date.now() - lastGestureRef.current < 350) {
       // 刚完成一次滑动，忽略随后的点击，避免误打开笔记
       return;
@@ -114,25 +130,29 @@ export function NoteListItem({
     onRequestDelete(note);
   };
 
+  const swipeRevealed = enableSwipeDelete && (offset < -1 || swiped);
+
   return (
-    <div className="nl-swipe">
-      <button
-        type="button"
-        className="nl-swipe-action"
-        onClick={handleDelete}
-        aria-label={`删除笔记「${note.title || '无标题'}」`}
-      >
-        <Trash2 size={16} />
-        <span>删除</span>
-      </button>
+    <div className={`nl-swipe${swipeRevealed ? ' swipe-revealed' : ''}`}>
+      {enableSwipeDelete && (
+        <button
+          type="button"
+          className="nl-swipe-action"
+          onClick={handleDelete}
+          aria-label={`删除笔记「${note.title || '无标题'}」`}
+        >
+          <Trash2 size={16} />
+          <span>删除</span>
+        </button>
+      )}
       <div
         className={`nl-item${active ? ' on' : ''}${opening ? ' loading' : ''}${dragging ? ' dragging' : ''}`}
-        style={{ '--swipe-x': `${offset}px` } as CSSProperties}
+        style={{ '--swipe-x': enableSwipeDelete ? `${offset}px` : '0px' } as CSSProperties}
         onClick={handleClick}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        onTouchStart={enableSwipeDelete ? handleTouchStart : undefined}
+        onTouchMove={enableSwipeDelete ? handleTouchMove : undefined}
+        onTouchEnd={enableSwipeDelete ? handleTouchEnd : undefined}
+        onTouchCancel={enableSwipeDelete ? handleTouchEnd : undefined}
         onContextMenu={(e) => onContextMenu(e, note)}
       >
         <h4>

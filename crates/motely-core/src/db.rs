@@ -226,6 +226,27 @@ impl Database {
                 last_used_at INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS mcp_tokens (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS mcp_note_grants (
+                id TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                mcp_token_id TEXT REFERENCES mcp_tokens(id) ON DELETE CASCADE,
+                grant_hash TEXT,
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER,
+                revoked_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_mcp_grants_note ON mcp_note_grants(note_id, revoked_at);
+            CREATE INDEX IF NOT EXISTS idx_mcp_grants_hash ON mcp_note_grants(grant_hash);
+
             CREATE TABLE IF NOT EXISTS audit_log (
                 id TEXT PRIMARY KEY,
                 at INTEGER NOT NULL,

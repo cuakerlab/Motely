@@ -15,7 +15,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, ops, vault, AppState};
+use crate::routes::{self, auth, mcp, ops, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -48,6 +48,7 @@ pub fn build_router(
         .route("/api/pair/start", post(auth::pair_start))
         .route("/api/pair/:id/poll", get(auth::pair_poll))
         .route("/api/capture", post(auth::append_capture))
+        .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
         .with_state(state.clone());
 
     // 受保护核心路由：必须持有有效设备会话 Cookie
@@ -69,6 +70,17 @@ pub fn build_router(
             get(auth::get_capture_tokens).post(auth::add_capture_token),
         )
         .route("/api/capture-tokens/:id", delete(auth::remove_capture_token))
+        .route(
+            "/api/mcp-tokens",
+            get(mcp::get_mcp_tokens).post(mcp::add_mcp_token),
+        )
+        .route("/api/mcp-tokens/:id", delete(mcp::remove_mcp_token))
+        .route("/api/mcp-grants", get(mcp::get_mcp_grants))
+        .route("/api/mcp-grants/:id", delete(mcp::remove_mcp_grant))
+        .route(
+            "/api/notes/:id/ai-grant",
+            post(mcp::create_note_grant).delete(mcp::revoke_note_grants),
+        )
         .route("/api/audit", get(auth::get_audit_log))
         .route("/api/system/doctor", get(ops::system_doctor))
         .route("/api/export", get(ops::export_zip))

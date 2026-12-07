@@ -24,6 +24,7 @@ import {
   Search,
   Send,
   Shield,
+  Sparkles,
   Sun,
   Trash2,
   Unlock,
@@ -84,6 +85,13 @@ import {
   SaveSnapshot,
 } from './utils/noteSaveEngine';
 import { clearAllImageCaches, clearE2eeImageCache } from './utils/imageCache';
+import {
+  buildCollaborateNotePrompt,
+  buildCreateNotePrompt,
+  buildNoteCollaborateLink,
+  copyTextSafely,
+  resolvePublicBaseUrl,
+} from './utils/mcpPrompt';
 import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
@@ -253,6 +261,23 @@ export function App() {
   const pendingVaultActionRef = useRef<((vk: CryptoKey, items: DecryptedVaultItem[]) => void) | null>(null);
   const isFlushingRef = useRef(false);
   const syncNowRef = useRef<(opts?: { silent?: boolean }) => Promise<void>>(async () => {});
+  const initialUrlNoteIdRef = useRef<string | null>(null);
+  const urlInitCheckedRef = useRef(false);
+  if (!urlInitCheckedRef.current && typeof window !== 'undefined') {
+    urlInitCheckedRef.current = true;
+    const sp = new URLSearchParams(window.location.search);
+    const noteParam = sp.get('note')?.trim() || '';
+    if (noteParam) {
+      initialUrlNoteIdRef.current = noteParam;
+    }
+    if (sp.has('note') || sp.has('ai_grant')) {
+      sp.delete('note');
+      sp.delete('ai_grant');
+      const nextQs = sp.toString();
+      const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }
   const saveCoordRef = useRef(new NoteSaveCoordinator());
   const draftRegistryRef = useRef(new DraftNoteRegistry<Note, NoteSummary>());
   const noteMemCacheRef = useRef<Map<string, Note>>(new Map());
@@ -387,7 +412,12 @@ export function App() {
   // 移动端判定（与 tokens.css 的 900px 断点保持一致）
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 900px)');
-    const onChange = () => setIsMobile(mq.matches);
+    const onChange = () => {
+      setIsMobile(mq.matches);
+      if (!mq.matches) {
+        setSwipedNoteId(null);
+      }
+    };
     onChange();
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
@@ -1153,7 +1183,13 @@ export function App() {
           .catch(() => null);
 
         const list = await loadSidebarAndList({ type: 'all' });
-        if (list[0]) {
+        const deepNoteId = initialUrlNoteIdRef.current;
+        if (deepNoteId) {
+          initialUrlNoteIdRef.current = null;
+          setOpeningNoteId(deepNoteId);
+          void openNote(deepNoteId);
+          if (isMobile) setMobilePane('editor');
+        } else if (list[0]) {
           setOpeningNoteId(list[0].id);
           void openNote(list[0].id);
         }
@@ -1704,6 +1740,97 @@ export function App() {
       toast('已另存为冲突副本');
     } finally {
       setBusyAction((cur) => (cur === 'conflict-copy' ? null : cur));
+    }
+  };
+
+  const handleCopyAiCreatePrompt = async () => {
+    const baseUrl = resolvePublicBaseUrl(serverUrl, auth?.public_domain);
+    const nb =
+      filter.type === 'nb'
+        ? notebooks.find((n) => n.id === filter.value)
+        : undefined;
+    const prompt = buildCreateNotePrompt({
+      baseUrl,
+      notebookId: nb?.id,
+      notebookName: nb?.name,
+    });
+    const ok = await copyTextSafely(prompt);
+    toast(ok ? '已复制「AI 创建笔记提示词」（含 MCP 链接）' : '复制失败，请检查剪贴板权限');
+  };
+
+  const handleCopyNoteAiGrant = async (
+    target: { id: string; title: string; notebook_id: string; is_locked?: boolean },
+    kind: 'prompt' | 'link',
+  ) => {
+    if (!online) {
+      toast('离线状态下无法签发 AI 协作链接');
+      return;
+    }
+    if (target.is_locked) {
+      toast('已上锁的 E2EE 私密笔记禁止开启 AI 协作');
+      return;
+    }
+    const busyKey = `ai-grant:${target.id}`;
+    setBusyAction(busyKey);
+    try {
+      let realId = draftRegistryRef.current.getRealId(target.id);
+      if (isDraftNoteId(realId)) {
+        const real = await ensureRealNote(target.id);
+        if (!real) {
+          toast('笔记尚未同步到服务端，请稍后再试');
+          return;
+        }
+        realId = real.id;
+      }
+      const res = await api.createNoteAiGrant(realId);
+      const baseUrl = resolvePublicBaseUrl(serverUrl, auth?.public_domain);
+      const nbName = notebooks.find((n) => n.id === target.notebook_id)?.name;
+      const text =
+        kind === 'link'
+          ? buildNoteCollaborateLink(baseUrl, realId, res.grant_token)
+          : buildCollaborateNotePrompt({
+              baseUrl,
+              noteId: realId,
+              noteTitle: target.title,
+              notebookName: nbName,
+              grantToken: res.grant_token,
+            });
+      const ok = await copyTextSafely(text);
+      if (!ok) {
+        toast('复制失败，请检查剪贴板权限');
+        return;
+      }
+      toast(
+        kind === 'link'
+          ? '已复制本篇笔记专属 AI 协作链接'
+          : '已复制 AI 协作提示词（含本篇专属链接）',
+      );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '生成 AI 协作链接失败');
+    } finally {
+      setBusyAction((cur) => (cur === busyKey ? null : cur));
+    }
+  };
+
+  const handleRevokeNoteAiGrants = async (noteId: string) => {
+    if (!online) {
+      toast('离线状态下无法撤销 AI 协作授权');
+      return;
+    }
+    const realId = draftRegistryRef.current.getRealId(noteId);
+    if (isDraftNoteId(realId)) {
+      toast('当前笔记尚未产生服务端授权');
+      return;
+    }
+    try {
+      const res = await api.revokeNoteAiGrants(realId);
+      toast(
+        res.revoked > 0
+          ? `已撤销本文 ${res.revoked} 条 AI 协作链接`
+          : '本文暂无生效中的协作链接',
+      );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '撤销 AI 协作授权失败');
     }
   };
 
@@ -2613,6 +2740,13 @@ export function App() {
                   <Search size={16} />
                 </button>
                 <button
+                  className="icon-btn"
+                  onClick={() => void handleCopyAiCreatePrompt()}
+                  title="复制 AI 创建笔记提示词（含 MCP 链接）"
+                >
+                  <Sparkles size={16} />
+                </button>
+                <button
                   className="icon-btn red"
                   disabled={!online}
                   onClick={() => handleNewNote()}
@@ -2647,7 +2781,8 @@ export function App() {
                       note={n}
                       active={activeNote?.id === n.id}
                       opening={openingNoteId === n.id}
-                      swiped={swipedNoteId === n.id}
+                      enableSwipeDelete={isMobile}
+                      swiped={isMobile && swipedNoteId === n.id}
                       fmtTime={fmtTime}
                       onOpen={(id) => {
                         setMobilePane('editor');
@@ -2826,6 +2961,33 @@ export function App() {
                     }
                   >
                     <Clock size={16} />
+                  </button>
+                  <button
+                    className={`icon-btn${busyAction === (activeNote ? `ai-grant:${activeNote.id}` : '') ? ' is-busy' : ''}`}
+                    disabled={!activeNote || activeNote.is_locked || !online}
+                    onClick={() =>
+                      activeNote &&
+                      void handleCopyNoteAiGrant(
+                        {
+                          id: activeNote.id,
+                          title,
+                          notebook_id: activeNote.notebook_id,
+                          is_locked: activeNote.is_locked,
+                        },
+                        'prompt',
+                      )
+                    }
+                    title={
+                      activeNote?.is_locked
+                        ? '已上锁私密笔记禁止 AI 协作'
+                        : '复制 AI 协作提示词（含本篇专属链接）'
+                    }
+                  >
+                    {busyAction === (activeNote ? `ai-grant:${activeNote.id}` : '') ? (
+                      <Loader2 size={16} className="spin" />
+                    ) : (
+                      <Sparkles size={16} />
+                    )}
                   </button>
                   <button
                     className="icon-btn"
@@ -3396,6 +3558,33 @@ export function App() {
               type: 'text/markdown;charset=utf-8',
             });
             await saveFile(mdBlob, `${(resolved.title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
+          }}
+          onCopyAiCollaboratePrompt={() => {
+            const t = ctxMenu.note;
+            void handleCopyNoteAiGrant(
+              {
+                id: t.id,
+                title: activeNote?.id === t.id ? title : t.title,
+                notebook_id: t.notebook_id,
+                is_locked: t.is_locked,
+              },
+              'prompt',
+            );
+          }}
+          onCopyAiCollaborateLink={() => {
+            const t = ctxMenu.note;
+            void handleCopyNoteAiGrant(
+              {
+                id: t.id,
+                title: activeNote?.id === t.id ? title : t.title,
+                notebook_id: t.notebook_id,
+                is_locked: t.is_locked,
+              },
+              'link',
+            );
+          }}
+          onRevokeAiGrants={() => {
+            void handleRevokeNoteAiGrants(ctxMenu.note.id);
           }}
           onDelete={async () => {
             const target = ctxMenu.note;
