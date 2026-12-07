@@ -23,6 +23,10 @@ usage() {
                            Cargo 源模式（默认: auto，自动探测本机清华源缓存）
   --skip-web               跳过前端构建，直接复用现有 web/dist
   -h, --help               显示帮助信息
+
+环境变量:
+  RUSTUP_DIST_SERVER       rustup 发行版镜像（国内服务器建议设置，加速 target 下载）
+                           例：https://mirrors.ustc.edu.cn/rust-static
 EOF
 }
 
@@ -106,6 +110,15 @@ if [[ "${USE_TUNA}" == "true" ]]; then
   DOCKER_ARGS+=(-e "MOTELY_USE_TUNA=1")
 fi
 
+# rustup 源镜像：国内服务器直连 static.rust-lang.org 常常卡住，可用镜像加速
+# 注意：只设 RUSTUP_DIST_SERVER 不够，还要设 RUSTUP_UPDATE_ROOT，否则 rustup 仍会访问官方源
+RUSTUP_DIST_SERVER="${RUSTUP_DIST_SERVER:-}"
+if [[ -n "${RUSTUP_DIST_SERVER}" ]]; then
+  echo "    已设置 rustup 镜像: ${RUSTUP_DIST_SERVER}"
+  DOCKER_ARGS+=(-e "RUSTUP_DIST_SERVER=${RUSTUP_DIST_SERVER}")
+  DOCKER_ARGS+=(-e "RUSTUP_UPDATE_ROOT=${RUSTUP_DIST_SERVER}/rustup")
+fi
+
 docker run "${DOCKER_ARGS[@]}" \
   -v "${STAGE_DIR}/bin:/out" \
   rust:1-bookworm \
@@ -113,7 +126,17 @@ docker run "${DOCKER_ARGS[@]}" \
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
       musl-tools linux-libc-dev perl make pkg-config file >/dev/null
-    rustup target add "'"${MUSL_TARGET}"'"
+    # rustup target add 加上超时重试，避免网络卡死导致构建无限挂起
+    _added=false
+    for _try in 1 2 3; do
+      if timeout 600 rustup target add "'"${MUSL_TARGET}"'"; then
+        _added=true
+        break
+      fi
+      echo "rustup target add 第 ${_try} 次失败，重试中…" >&2
+      sleep 5
+    done
+    [ "${_added}" = true ] || { echo "rustup target add 失败" >&2; exit 1; }
     export CARGO_TARGET_DIR=/build-target
     export CC_'"${TARGET_ENV}"'=musl-gcc
     export CFLAGS_'"${TARGET_ENV}"'="-idirafter '"${GNU_INC}"'"
