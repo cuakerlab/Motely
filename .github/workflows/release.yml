@@ -90,8 +90,89 @@ jobs:
           name: motely-linux-${{ matrix.arch }}
           path: dist/*.tar.gz*
 
+  build-macos-client:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            updater_platform: darwin-aarch64
+          - arch: x64
+            target: x86_64-apple-darwin
+            updater_platform: darwin-x86_64
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust & macOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri macOS client (${{ matrix.arch }})
+        working-directory: apps/client
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            TAURI_CONFIG='{"build":{"beforeBuildCommand":""}}'
+          else
+            TAURI_CONFIG='{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+          npx --yes @tauri-apps/cli@2 build \
+            --target "${{ matrix.target }}" \
+            --bundles app,dmg \
+            --config "${TAURI_CONFIG}"
+
+      - name: Package macOS client artifacts
+        run: |
+          TAG="${GITHUB_REF_NAME:-v$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)}"
+          VER="${TAG#v}"
+          BUNDLE_DIR="apps/client/src-tauri/target/${{ matrix.target }}/release/bundle"
+          mkdir -p dist-client
+          DMG_SRC="$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+          DMG_OUT="motely-client-${VER}-macos-${{ matrix.arch }}.dmg"
+          cp -f "${DMG_SRC}" "dist-client/${DMG_OUT}"
+          (cd dist-client && shasum -a 256 "${DMG_OUT}" > "${DMG_OUT}.sha256")
+
+          TAR_SRC="$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
+          SIG_SRC="$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -name '*.app.tar.gz.sig' | head -n 1 || true)"
+          if [ -n "${TAR_SRC}" ] && [ -n "${SIG_SRC}" ] && [ -f "${SIG_SRC}" ]; then
+            TAR_OUT="motely-client-${VER}-macos-${{ matrix.arch }}.app.tar.gz"
+            cp -f "${TAR_SRC}" "dist-client/${TAR_OUT}"
+            cp -f "${SIG_SRC}" "dist-client/${TAR_OUT}.sig"
+            BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+            python3 -c 'import json,sys; out_p,plat,url,sig_p=sys.argv[1:5]; sig=open(sig_p,encoding="utf-8").read().strip(); json.dump({plat:{"signature":sig,"url":url}},open(out_p,"w",encoding="utf-8"),indent=2)' \
+              "dist-client/updater-platform-${{ matrix.arch }}.json" \
+              "${{ matrix.updater_platform }}" \
+              "${BASE_URL}/${TAR_OUT}" \
+              "dist-client/${TAR_OUT}.sig"
+          fi
+
+      - name: Upload macOS client artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-client-macos-${{ matrix.arch }}
+          path: dist-client/*
+
   publish-release:
-    needs: build-linux
+    needs: [build-linux, build-macos-client]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -101,10 +182,14 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Build updater latest.json if signatures exist
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          python3 -c 'import datetime,glob,json,os,sys; ver=sys.argv[1]; plats={}; [plats.update(json.load(open(p,encoding="utf-8"))) or os.remove(p) for p in sorted(glob.glob("dist/updater-platform-*.json"))]; plats and open("dist/latest.json","w",encoding="utf-8").write(json.dumps({"version":ver,"notes":f"Motely v{ver} release","pub_date":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),"platforms":plats},ensure_ascii=False,indent=2)+"\n")' "${VER}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
+          files: dist/*
           generate_release_notes: true

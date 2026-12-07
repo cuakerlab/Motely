@@ -1,6 +1,43 @@
 export type ClientRuntime = 'web' | 'tauri' | 'harmony';
 export type CloseBehavior = 'ask' | 'background' | 'quit';
 export type SessionPersistence = 'encrypted_disk' | 'memory_only';
+export type UpdateSource = 'auto' | 'github' | 'server' | 'custom';
+
+export interface UpdateSettings {
+  auto_check: boolean;
+  source: UpdateSource;
+  custom_url: string | null;
+  skipped_version: string | null;
+}
+
+export interface UpdateSettingsPatch {
+  auto_check?: boolean;
+  source?: UpdateSource;
+  custom_url?: string | null;
+  skipped_version?: string | null;
+  clear_skipped?: boolean;
+}
+
+export interface UpdateCheckResult {
+  has_update: boolean;
+  current_version: string;
+  latest_version: string | null;
+  mode: 'auto' | 'manual' | 'none';
+  notes: string | null;
+  pub_date: string | null;
+  download_url: string | null;
+  release_url: string | null;
+  source_used: string | null;
+  skipped: boolean;
+  warning: string | null;
+}
+
+export interface UpdateProgressEvent {
+  stage: 'downloading' | 'installing' | 'restarting';
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
+}
 
 export interface PlatformInfo {
   runtime: ClientRuntime;
@@ -180,7 +217,7 @@ export async function getPlatformInfo(): Promise<PlatformInfo> {
     runtime: 'web',
     os: 'browser',
     arch: 'web',
-    version: '0.1.1',
+    version: '0.2.0',
     is_mobile: window.innerWidth <= 900,
     shortcut: '',
     shortcut_registered: false,
@@ -530,4 +567,201 @@ export async function keychainDelete(account: string): Promise<void> {
       /* ignore */
     }
   }
+}
+
+const LOCAL_UPDATE_SETTINGS_KEY = 'motely-update-settings';
+const DEFAULT_GITHUB_RELEASE_URL = 'https://github.com/cuakerlab/Motely/releases/latest';
+
+function readLocalUpdateSettings(): UpdateSettings {
+  try {
+    const raw = localStorage.getItem(LOCAL_UPDATE_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<UpdateSettings>;
+      const source: UpdateSource =
+        parsed.source === 'github' || parsed.source === 'server' || parsed.source === 'custom'
+          ? parsed.source
+          : 'auto';
+      return {
+        auto_check: parsed.auto_check !== false,
+        source,
+        custom_url: typeof parsed.custom_url === 'string' && parsed.custom_url.trim()
+          ? parsed.custom_url.trim()
+          : null,
+        skipped_version: typeof parsed.skipped_version === 'string' && parsed.skipped_version.trim()
+          ? parsed.skipped_version.trim()
+          : null,
+      };
+    }
+  } catch {
+    /* ignore */
+  }
+  return {
+    auto_check: true,
+    source: 'auto',
+    custom_url: null,
+    skipped_version: null,
+  };
+}
+
+function compareSemverClient(a: string, b: string): number {
+  const clean = (s: string) => s.trim().replace(/^v/i, '').split('-', 1)[0];
+  const pa = clean(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = clean(b).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export async function getUpdateSettings(): Promise<UpdateSettings> {
+  if (getRuntime() === 'tauri') {
+    return await desktopInvoke<UpdateSettings>('get_update_settings');
+  }
+  return readLocalUpdateSettings();
+}
+
+export async function setUpdateSettings(patch: UpdateSettingsPatch): Promise<UpdateSettings> {
+  if (getRuntime() === 'tauri') {
+    return await desktopInvoke<UpdateSettings>('set_update_settings', { patch });
+  }
+  const cur = readLocalUpdateSettings();
+  const next: UpdateSettings = {
+    auto_check: patch.auto_check ?? cur.auto_check,
+    source: patch.source ?? cur.source,
+    custom_url: patch.custom_url !== undefined ? (patch.custom_url?.trim() || null) : cur.custom_url,
+    skipped_version: patch.clear_skipped
+      ? null
+      : patch.skipped_version !== undefined
+        ? (patch.skipped_version?.trim() || null)
+        : cur.skipped_version,
+  };
+  try {
+    localStorage.setItem(LOCAL_UPDATE_SETTINGS_KEY, JSON.stringify(next));
+  } catch {
+    /* ignore */
+  }
+  return next;
+}
+
+export async function checkAppUpdate(manual = false): Promise<UpdateCheckResult> {
+  const rt = getRuntime();
+  if (rt === 'tauri') {
+    return await desktopInvoke<UpdateCheckResult>('check_app_update', { manual });
+  }
+
+  const info = cachedPlatformInfo ?? (await getPlatformInfo());
+  const current = info.version || '0.2.0';
+  if (rt === 'harmony') {
+    const settings = readLocalUpdateSettings();
+    let manifest: {
+      version?: string;
+      notes?: string;
+      pub_date?: string;
+      platforms?: Record<string, { url?: string }>;
+    } | null = null;
+    let usedSource: string | null = null;
+
+    if (
+      (settings.source === 'auto' || settings.source === 'server') &&
+      info.server_url
+    ) {
+      try {
+        const res = await nativeHttpRequest({ method: 'GET', path: '/api/updates/latest.json' });
+        if (res.status >= 200 && res.status < 300) {
+          manifest = JSON.parse(res.body);
+          usedSource = 'server';
+        }
+      } catch {
+        /* 尝试回退 GitHub Releases API */
+      }
+    }
+
+    if (!manifest && settings.source !== 'server' && settings.source !== 'custom') {
+      try {
+        const resp = await fetch('https://api.github.com/repos/cuakerlab/Motely/releases/latest');
+        if (resp.ok) {
+          const gh = (await resp.json()) as {
+            tag_name?: string;
+            body?: string;
+            published_at?: string;
+            html_url?: string;
+            assets?: Array<{ name?: string; browser_download_url?: string }>;
+          };
+          const latest = (gh.tag_name || '').replace(/^v/i, '');
+          const hapAsset = (gh.assets || []).find((a) => (a.name || '').toLowerCase().endsWith('.hap'));
+          const hasNew = Boolean(latest && compareSemverClient(current, latest) < 0);
+          return {
+            has_update: hasNew,
+            current_version: current,
+            latest_version: latest || null,
+            mode: hasNew ? 'manual' : 'none',
+            notes: gh.body || null,
+            pub_date: gh.published_at || null,
+            download_url: hapAsset?.browser_download_url || gh.html_url || DEFAULT_GITHUB_RELEASE_URL,
+            release_url: gh.html_url || DEFAULT_GITHUB_RELEASE_URL,
+            source_used: 'github',
+            skipped: Boolean(latest && settings.skipped_version === latest),
+            warning: hasNew ? '鸿蒙端暂不支持应用内静默覆盖安装，请下载新版 HAP 后安装更新。' : null,
+          };
+        }
+      } catch {
+        if (manual) throw new Error('检查更新失败，请检查网络连接或服务端更新配置');
+      }
+    }
+
+    if (manifest?.version) {
+      const latest = manifest.version.replace(/^v/i, '');
+      const hasNew = compareSemverClient(current, latest) < 0;
+      const dl =
+        manifest.platforms?.['harmonyos-arm64']?.url ||
+        manifest.platforms?.harmonyos?.url ||
+        (info.server_url ? `${info.server_url.replace(/\/+$/, '')}/api/updates/` : DEFAULT_GITHUB_RELEASE_URL);
+      return {
+        has_update: hasNew,
+        current_version: current,
+        latest_version: latest,
+        mode: hasNew ? 'manual' : 'none',
+        notes: manifest.notes || null,
+        pub_date: manifest.pub_date || null,
+        download_url: dl,
+        release_url: DEFAULT_GITHUB_RELEASE_URL,
+        source_used: usedSource,
+        skipped: Boolean(settings.skipped_version === latest),
+        warning: hasNew ? '鸿蒙端暂不支持应用内静默覆盖安装，请下载新版安装包完成更新。' : null,
+      };
+    }
+    if (manual) {
+      throw new Error('暂未获取到可用更新清单，请稍后重试');
+    }
+  }
+
+  return {
+    has_update: false,
+    current_version: current,
+    latest_version: null,
+    mode: 'none',
+    notes: null,
+    pub_date: null,
+    download_url: null,
+    release_url: null,
+    source_used: null,
+    skipped: false,
+    warning: null,
+  };
+}
+
+export async function installAppUpdate(): Promise<void> {
+  if (getRuntime() !== 'tauri') {
+    throw new Error('当前运行环境不支持应用内一键升级');
+  }
+  await desktopInvoke<void>('download_and_install_update');
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (getRuntime() === 'tauri') {
+    await desktopInvoke<void>('open_external_url', { url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
 }

@@ -3,6 +3,7 @@ pub mod mcp;
 pub mod ops;
 pub mod share;
 pub mod sync;
+pub mod updates;
 pub mod vault;
 
 use axum::body::Body;

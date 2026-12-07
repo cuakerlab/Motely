@@ -173,6 +173,14 @@ pub struct ClientConfig {
     pub close_behavior: Option<String>,
     #[serde(default)]
     pub session_persistence: Option<String>,
+    #[serde(default)]
+    pub auto_check_updates: Option<bool>,
+    #[serde(default)]
+    pub update_source: Option<String>,
+    #[serde(default)]
+    pub custom_update_url: Option<String>,
+    #[serde(default)]
+    pub skipped_version: Option<String>,
 }
 
 pub fn normalize_close_behavior(raw: Option<&str>) -> String {
@@ -188,6 +196,30 @@ pub fn normalize_session_persistence(raw: Option<&str>) -> String {
         Some("memory_only") => "memory_only".to_string(),
         _ => "encrypted_disk".to_string(),
     }
+}
+
+pub fn normalize_update_source(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some("github") => "github".to_string(),
+        Some("server") => "server".to_string(),
+        Some("custom") => "custom".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn normalize_update_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("请输入更新清单地址".into());
+    }
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("更新清单地址必须以 http:// 或 https:// 开头".into());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("更新清单地址格式无效: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("更新清单地址仅支持 http 或 https 协议且须包含主机名".into());
+    }
+    Ok(trimmed.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]

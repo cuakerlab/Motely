@@ -15,7 +15,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, mcp, ops, share, vault, AppState};
+use crate::routes::{self, auth, mcp, ops, share, updates, vault, AppState};
 
 /// 附件最大上传体积（默认 50 MiB）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -53,6 +53,7 @@ pub fn build_router(
             "/api/share/:token/a/:sha256",
             get(share::get_public_share_attachment),
         )
+        .route("/api/updates/*file", get(updates::serve_update_file))
         .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
         .with_state(state.clone());
 

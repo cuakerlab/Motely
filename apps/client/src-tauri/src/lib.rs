@@ -1,4 +1,5 @@
 mod net;
+mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -47,6 +48,9 @@ pub struct PlatformInfo {
 pub struct ClientState {
     pub shortcut_registered: Arc<AtomicBool>,
     pub quitting: Arc<AtomicBool>,
+    pub updating: Arc<AtomicBool>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub pending_update: tauri::async_runtime::Mutex<Option<tauri_plugin_updater::Update>>,
     pub config_dir: Arc<RwLock<Option<std::path::PathBuf>>>,
     pub close_behavior: Arc<RwLock<String>>,
     pub session_persistence: Arc<RwLock<String>>,
@@ -287,6 +291,7 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
         .accelerator("Alt+Space")
         .build(app)?;
     let switch_srv = MenuItemBuilder::with_id("switch_server", "切换服务器…").build(app)?;
+    let check_upd = MenuItemBuilder::with_id("check_update", "检查更新…").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "退出 Motely")
         .accelerator("CmdOrCtrl+Q")
         .build(app)?;
@@ -294,6 +299,7 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
     #[cfg(target_os = "macos")]
     let app_submenu = SubmenuBuilder::new(app, "Motely")
         .item(&PredefinedMenuItem::about(app, Some("关于 Motely · 私笺"), None)?)
+        .item(&check_upd)
         .separator()
         .item(&PredefinedMenuItem::hide(app, Some("隐藏 Motely"))?)
         .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
@@ -302,6 +308,16 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
         .item(&quit_item)
         .build()?;
 
+    #[cfg(not(target_os = "macos"))]
+    let file_submenu = SubmenuBuilder::new(app, "文件")
+        .item(&quick_item)
+        .item(&switch_srv)
+        .item(&check_upd)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .build()?;
+
+    #[cfg(target_os = "macos")]
     let file_submenu = SubmenuBuilder::new(app, "文件")
         .item(&quick_item)
         .item(&switch_srv)
@@ -342,9 +358,10 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
     let tray_show = MenuItemBuilder::with_id("tray_show", "显示主窗口").build(app)?;
     let tray_quick = MenuItemBuilder::with_id("tray_quick", "快速速记 (⌥Space)").build(app)?;
     let tray_lock = MenuItemBuilder::with_id("tray_lock", "锁定密码保险库").build(app)?;
+    let tray_check_upd = MenuItemBuilder::with_id("tray_check_update", "检查更新…").build(app)?;
     let tray_quit = MenuItemBuilder::with_id("tray_quit", "退出 Motely").build(app)?;
     let tray_menu = MenuBuilder::new(app)
-        .items(&[&tray_show, &tray_quick, &tray_lock])
+        .items(&[&tray_show, &tray_quick, &tray_lock, &tray_check_upd])
         .separator()
         .item(&tray_quit)
         .build()?;
@@ -373,6 +390,9 @@ fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error
         "quick_capture" | "tray_quick" => dispatch_frontend_event(app_handle, "motely:quick-capture"),
         "tray_lock" => dispatch_frontend_event(app_handle, "motely:lock-vault"),
         "switch_server" => dispatch_frontend_event(app_handle, "motely:switch-server"),
+        "check_update" | "tray_check_update" => {
+            dispatch_frontend_event(app_handle, "motely:check-update")
+        }
         "quit" | "tray_quit" => {
             let state = app_handle.state::<ClientState>();
             state.quitting.store(true, Ordering::SeqCst);
@@ -405,11 +425,17 @@ pub fn run() {
         .build()
         .expect("failed to build reqwest client");
 
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    let app = builder
         .manage(ClientState {
             shortcut_registered: shortcut_flag,
             quitting: quitting_flag,
+            updating: Arc::new(AtomicBool::new(false)),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            pending_update: tauri::async_runtime::Mutex::new(None),
             config_dir: config_dir_lock,
             close_behavior: close_behavior_lock,
             session_persistence: session_persistence_lock,
@@ -535,6 +561,11 @@ pub fn run() {
             net::native_download_bytes,
             net::native_download_and_save,
             net::save_bytes_dialog,
+            updater::get_update_settings,
+            updater::set_update_settings,
+            updater::check_app_update,
+            updater::download_and_install_update,
+            updater::open_external_url,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Motely client application");

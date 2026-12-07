@@ -9,6 +9,7 @@ import {
   Globe,
   Key,
   Laptop,
+  Loader2,
   LogOut,
   Plus,
   QrCode,
@@ -41,6 +42,10 @@ import {
   PlatformInfo,
   saveFile,
   SessionPersistence,
+  UpdateCheckResult,
+  UpdateSettings,
+  UpdateSettingsPatch,
+  UpdateSource,
 } from '../platform/bridge';
 import {
   buildCreateNotePrompt,
@@ -81,6 +86,12 @@ interface Props {
   onCloseBehaviorChange?: (next: CloseBehavior) => void | Promise<void>;
   sessionPersistence?: SessionPersistence;
   onSessionPersistenceChange?: (next: SessionPersistence) => void | Promise<void>;
+  updateSettings?: UpdateSettings | null;
+  updateInfo?: UpdateCheckResult | null;
+  checkingUpdate?: boolean;
+  onCheckUpdate?: () => void | Promise<void>;
+  onOpenUpdateModal?: () => void;
+  onUpdateSettingsChange?: (patch: UpdateSettingsPatch) => void | Promise<void>;
   onSwitchServer?: () => void;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
@@ -97,6 +108,12 @@ export function SettingsView({
   onCloseBehaviorChange,
   sessionPersistence = 'encrypted_disk',
   onSessionPersistenceChange,
+  updateSettings,
+  updateInfo,
+  checkingUpdate = false,
+  onCheckUpdate,
+  onOpenUpdateModal,
+  onUpdateSettingsChange,
   onSwitchServer,
   onTotpChanged,
   onLoggedOut,
@@ -162,6 +179,11 @@ export function SettingsView({
   const [newMcpName, setNewMcpName] = useState('');
   const [createdMcpPlain, setCreatedMcpPlain] = useState<string | null>(null);
   const [newCodes, setNewCodes] = useState<string[] | null>(null);
+  const [customUpdateUrl, setCustomUpdateUrl] = useState(updateSettings?.custom_url ?? '');
+
+  useEffect(() => {
+    setCustomUpdateUrl(updateSettings?.custom_url ?? '');
+  }, [updateSettings?.custom_url]);
 
   const publicBaseUrl = resolvePublicBaseUrl(serverUrl, publicDomain);
   const mcpEndpointUrl = buildMcpEndpointUrl(publicBaseUrl);
@@ -316,7 +338,7 @@ export function SettingsView({
                     </span>
                   </h4>
                   <p>
-                    客户端 v{platformInfo?.version || '0.1.1'}
+                    客户端 v{platformInfo?.version || '0.2.0'}
                     {platformInfo?.shortcut
                       ? ` · 全局速记快捷键 ${platformInfo.shortcut}（${platformInfo.shortcut_registered ? '已启用' : '被系统占用'}）`
                       : ''}
@@ -388,6 +410,147 @@ export function SettingsView({
                     </div>
                   </div>
                 </div>
+              )}
+              {onCheckUpdate && (
+                <div className="st-row">
+                  <span className="st-ico"><Download size={16} /></span>
+                  <div className="st-main">
+                    <h4>
+                      客户端更新
+                      {updateInfo?.has_update && updateInfo.latest_version ? (
+                        <span className="st-badge red">NEW v{updateInfo.latest_version}</span>
+                      ) : updateInfo && !updateInfo.has_update ? (
+                        <span className="st-badge green">已是最新</span>
+                      ) : null}
+                    </h4>
+                    <p>
+                      当前版本 v{platformInfo?.version || '0.2.0'}
+                      {updateSettings?.skipped_version
+                        ? ` · 已跳过 v${updateSettings.skipped_version}`
+                        : ' · 支持 Ed25519 签名校验与桌面端一键升级'}
+                    </p>
+                  </div>
+                  <div className="st-acts">
+                    {updateSettings?.skipped_version && onUpdateSettingsChange && (
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        onClick={() => void onUpdateSettingsChange({ clear_skipped: true })}
+                      >
+                        恢复提醒
+                      </button>
+                    )}
+                    {updateInfo?.has_update && onOpenUpdateModal && (
+                      <button type="button" className="btn-red" onClick={onOpenUpdateModal}>
+                        查看升级
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      disabled={checkingUpdate}
+                      onClick={() => void onCheckUpdate()}
+                    >
+                      {checkingUpdate ? (
+                        <>
+                          <Loader2 size={13} className="spin" /> 检查中…
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw size={13} /> 检查更新
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {updateSettings && onUpdateSettingsChange && (
+                <>
+                  <div className="st-row">
+                    <span className="st-ico"><Sparkles size={16} /></span>
+                    <div className="st-main">
+                      <h4>启动时自动检查新版本</h4>
+                      <p>客户端启动并登录后延迟静默检查，仅在发现新版本时于右下角轻提示，不打断写作。</p>
+                    </div>
+                    <div className="st-acts">
+                      <div className="seg" role="group" aria-label="启动自动检查更新">
+                        {(
+                          [
+                            { id: true, label: '开启' },
+                            { id: false, label: '关闭' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={String(opt.id)}
+                            type="button"
+                            className={updateSettings.auto_check === opt.id ? 'on' : ''}
+                            onClick={() => void onUpdateSettingsChange({ auto_check: opt.id })}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="st-row" style={{ flexWrap: 'wrap' }}>
+                    <span className="st-ico"><Globe size={16} /></span>
+                    <div className="st-main">
+                      <h4>更新分发源</h4>
+                      <p>
+                        {updateSettings.source === 'server'
+                          ? '从当前已连服务器 /api/updates/latest.json 拉取（可将清单与更新包放于服务端数据目录 updates/ 下）。'
+                          : updateSettings.source === 'github'
+                            ? '仅从 GitHub Releases 检查最新版与安装包。'
+                            : updateSettings.source === 'custom'
+                              ? '从自定义 latest.json 清单地址检查与下载签名包。'
+                              : '优先检查当前服务器自托管更新目录，未配置时自动回退 GitHub Releases。'}
+                      </p>
+                      {updateSettings.source === 'custom' && (
+                        <div className="st-acts" style={{ marginTop: 8 }}>
+                          <input
+                            type="url"
+                            className="st-input"
+                            style={{ minWidth: 260, flex: '1 1 260px' }}
+                            placeholder="https://example.com/motely/latest.json"
+                            value={customUpdateUrl}
+                            onChange={(e) => setCustomUpdateUrl(e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            disabled={!customUpdateUrl.trim()}
+                            onClick={() =>
+                              void onUpdateSettingsChange({ custom_url: customUpdateUrl.trim() })
+                            }
+                          >
+                            保存地址
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="st-acts">
+                      <div className="seg" role="group" aria-label="更新分发源">
+                        {(
+                          [
+                            { id: 'auto', label: '自动' },
+                            { id: 'server', label: '当前服务器' },
+                            { id: 'github', label: 'GitHub' },
+                            { id: 'custom', label: '自定义' },
+                          ] as Array<{ id: UpdateSource; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={updateSettings.source === opt.id ? 'on' : ''}
+                            onClick={() => void onUpdateSettingsChange({ source: opt.id })}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
             </div>
           </div>

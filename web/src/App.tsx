@@ -98,25 +98,35 @@ import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
 import { ShareModal } from './components/ShareModal';
 import { StepUpModal } from './components/StepUpModal';
+import { UpdateModal } from './components/UpdateModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
 import {
+  checkAppUpdate,
   clearNativeSession,
   CloseBehavior,
   copySecretWithTtl,
   getPlatformInfo,
+  getUpdateSettings,
   hideMainWindow,
+  installAppUpdate,
   isDesktopApp,
   isNativeApp,
   nativeUploadSharedFiles,
+  openExternalUrl,
   PlatformInfo,
   quitNativeApp,
   saveFile,
   SessionPersistence,
   setCloseBehavior,
   setSessionPersistence,
+  setUpdateSettings,
   startWindowDrag,
   toggleWindowMaximize,
+  UpdateCheckResult,
+  UpdateProgressEvent,
+  UpdateSettings,
+  UpdateSettingsPatch,
 } from './platform/bridge';
 
 type FilterState =
@@ -255,6 +265,15 @@ export function App() {
     useState<SessionPersistence>('encrypted_disk');
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(true);
+  const [updateSettings, setUpdateSettingsState] = useState<UpdateSettings | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateBannerVisible, setUpdateBannerVisible] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const autoCheckedOnceRef = useRef(false);
   const [showGlobalProgress, setShowGlobalProgress] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [openingNoteId, setOpeningNoteId] = useState<string | null>(null);
@@ -350,6 +369,86 @@ export function App() {
     setToastMsg(msg);
     window.setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 2600);
   }, []);
+
+  const handleCheckUpdate = useCallback(
+    async (manual: boolean) => {
+      if (!isNativeApp()) return;
+      setCheckingUpdate(true);
+      if (manual) setUpdateError(null);
+      try {
+        const res = await checkAppUpdate(manual);
+        setUpdateInfo(res);
+        if (res.has_update) {
+          if (manual) {
+            setUpdateBannerVisible(false);
+            setUpdateModalOpen(true);
+          } else if (!res.skipped) {
+            setUpdateBannerVisible(true);
+          }
+        } else if (manual) {
+          setUpdateBannerVisible(false);
+          toast(`当前已是最新版本 v${res.current_version}`);
+        }
+      } catch (e) {
+        if (manual) {
+          toast(e instanceof Error ? e.message : '检查更新失败，请稍后重试');
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({ stage: 'downloading', downloaded: 0, total: null, percent: null });
+    try {
+      await installAppUpdate();
+    } catch (e) {
+      setUpdateInstalling(false);
+      setUpdateError(e instanceof Error ? e.message : '升级失败，请重试或手动下载安装');
+    }
+  }, []);
+
+  const handleSkipUpdateVersion = useCallback(
+    async (version: string) => {
+      try {
+        const saved = await setUpdateSettings({ skipped_version: version });
+        setUpdateSettingsState(saved);
+        setUpdateBannerVisible(false);
+        setUpdateModalOpen(false);
+        setUpdateInfo((prev) => (prev ? { ...prev, skipped: true } : prev));
+        toast(`已跳过版本 v${version}，可随时在设置中检查更新`);
+      } catch (e) {
+        toast(e instanceof Error ? e.message : '保存跳过状态失败');
+      }
+    },
+    [toast],
+  );
+
+  const handleUpdateSettingsChange = useCallback(
+    async (patch: UpdateSettingsPatch) => {
+      try {
+        const saved = await setUpdateSettings(patch);
+        setUpdateSettingsState(saved);
+        if (patch.clear_skipped) {
+          setUpdateInfo((prev) => (prev ? { ...prev, skipped: false } : prev));
+          toast('已恢复新版本更新提醒');
+        } else if (patch.auto_check !== undefined) {
+          toast(saved.auto_check ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+        } else if (patch.custom_url !== undefined) {
+          toast('自定义更新地址已保存');
+        } else if (patch.source !== undefined) {
+          toast('更新源设置已保存');
+        }
+      } catch (e) {
+        toast(e instanceof Error ? e.message : '更新设置保存失败');
+      }
+    },
+    [toast],
+  );
 
   const copySecret = useCallback(
     (value: string, label: string) => {
@@ -1913,12 +2012,40 @@ export function App() {
     window.addEventListener('motely:switch-server', onSwitchServer);
     window.addEventListener('motely:lock-vault', onLockVaultEvent);
     window.addEventListener('motely:close-requested', onCloseRequested);
+    const onMenuCheckUpdate = () => {
+      void handleCheckUpdate(true);
+    };
+    const onUpdateProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent<UpdateProgressEvent>).detail;
+      if (detail) setUpdateProgress(detail);
+    };
+    window.addEventListener('motely:check-update', onMenuCheckUpdate);
+    window.addEventListener('motely:update-progress', onUpdateProgress);
     return () => {
       window.removeEventListener('motely:switch-server', onSwitchServer);
       window.removeEventListener('motely:lock-vault', onLockVaultEvent);
       window.removeEventListener('motely:close-requested', onCloseRequested);
+      window.removeEventListener('motely:check-update', onMenuCheckUpdate);
+      window.removeEventListener('motely:update-progress', onUpdateProgress);
     };
-  }, [lockVault, toast, vaultKey]);
+  }, [handleCheckUpdate, lockVault, toast, vaultKey]);
+
+  useEffect(() => {
+    if (!isNativeApp()) return;
+    getUpdateSettings()
+      .then((s) => setUpdateSettingsState(s))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeApp() || !auth?.authenticated || !updateSettings) return;
+    if (!updateSettings.auto_check || autoCheckedOnceRef.current) return;
+    autoCheckedOnceRef.current = true;
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdate(false);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [auth?.authenticated, handleCheckUpdate, updateSettings]);
 
   useEffect(() => {
     if (!auth?.authenticated) return;
@@ -2679,6 +2806,16 @@ export function App() {
                   : '已启用 AES-GCM 加密会话落盘（重启免登录）',
               );
             }}
+            updateSettings={updateSettings}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            onCheckUpdate={() => handleCheckUpdate(true)}
+            onOpenUpdateModal={() => {
+              setUpdateBannerVisible(false);
+              setUpdateError(null);
+              setUpdateModalOpen(true);
+            }}
+            onUpdateSettingsChange={handleUpdateSettingsChange}
             onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
             onTotpChanged={(enabled) => setAuth((prev) => (prev ? { ...prev, totp_enabled: enabled } : prev))}
             onLoggedOut={() => {
@@ -3369,6 +3506,54 @@ export function App() {
         onClose={() => setShareTarget(null)}
         onToast={toast}
       />
+
+      <UpdateModal
+        open={updateModalOpen}
+        info={updateInfo}
+        progress={updateProgress}
+        installing={updateInstalling}
+        error={updateError}
+        onInstall={() => void handleInstallUpdate()}
+        onOpenDownload={(url) => void openExternalUrl(url)}
+        onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
+        onClose={() => {
+          if (!updateInstalling) setUpdateModalOpen(false);
+        }}
+      />
+
+      {updateBannerVisible && updateInfo?.has_update && updateInfo.latest_version && !updateModalOpen && (
+        <div className="update-banner" role="status" aria-live="polite">
+          <span className="update-banner-ico"><Sparkles size={16} /></span>
+          <div className="update-banner-body">
+            <div className="update-banner-title">发现新版本 v{updateInfo.latest_version}</div>
+            <div className="update-banner-sub mono">
+              当前 v{updateInfo.current_version} · {updateInfo.mode === 'auto' ? '支持一键升级并重启' : '点击查看下载详情'}
+            </div>
+          </div>
+          <div className="update-banner-acts">
+            <button
+              type="button"
+              className="btn-red"
+              style={{ padding: '4px 10px', fontSize: 12 }}
+              onClick={() => {
+                setUpdateBannerVisible(false);
+                setUpdateError(null);
+                setUpdateModalOpen(true);
+              }}
+            >
+              查看升级
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="暂时关闭更新提示"
+              onClick={() => setUpdateBannerVisible(false)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <VaultUnlockModal
         open={vaultModalOpen}
