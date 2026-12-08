@@ -3,6 +3,8 @@ import Base from '../layouts/Base.astro';
 import Logo from './Logo.astro';
 import {
   afdianUrl,
+  linuxDoBadge,
+  linuxDoUrl,
   releaseAsset,
   releaseTagUrl,
   releasesUrl,
@@ -331,7 +333,9 @@ function ext(item: LinkItem) {
       </div>
       <div class="legal">
         <span>{copy.copyright}</span>
-        <a href={copy.thanksHref} target="_blank" rel="noopener noreferrer">{copy.thanks}</a>
+        <a class="linuxdo-badge" href={linuxDoUrl} target="_blank" rel="noopener noreferrer">
+          <img src={linuxDoBadge} alt="LINUX DO" height="20" />
+        </a>
       </div>
     </div>
   </footer>
