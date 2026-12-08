@@ -80,6 +80,8 @@ Motely（私笺）不是面向公众的协同云笔记，而是一套克制的**
 - **全链路 SHA-256 校验**：分片上传时逐片校验（`X-Chunk-SHA256`），服务端合并后再校验整体摘要，**任何一字节丢失或篡改都会被检出**，杜绝「传完了却损坏」的静默失败。
 - **断点续传**：分片协议记录已上传分片集合（`uploaded_chunks`），中断后只补传缺失分片；支持置顶、备注与 TTL 自动过期（默认 7 天）。
 - **全端上传进度弹层**：Web、桌面端与鸿蒙端统一提供上传进度反馈，大文件传输过程可见、可预期。
+- **笔记与中转站双向流转**：附件可一键送入中转站（`POST /api/drop/from-attachment`），中转站文件也可一键转回笔记附件（`POST /api/drop/:id/to-attachment`），两条通路均为端到端加密流转。
+- **暗房显影灯箱**：笔记内图片支持灯箱式大图查看，缩放与浏览体验更接近原生相册。
 - **图片自动缩略**：图片类文件自动生成受尺寸上限保护的缩略图（`MAX_IMAGE_DIM` / `MAX_IMAGE_PIXELS`），避免超大图撑爆移动端。
 - **公开分享入口**：中转文件可单独生成 `/api/drop-share/:token` 分享链接与下载端点，并支持选择分享目标。
 
@@ -271,17 +273,25 @@ git pull && ./deploy/update-local.sh --host root@your-server
 **本机自更新（macOS / launchd 部署）**（本机同时是开发机和部署机时使用，如 Mac mini）：
 
 ```bash
-# 完整升级：备份 → 拉代码 → 构建 → 签名 → 部署 → 重启 → 健康检查（失败自动回滚）
-./deploy/update-mac.sh
+# 一键部署（推荐）：拉取最新代码 → 构建 → 签名 → 部署 → 重启 → 健康检查 → 失败自动回滚
+./deploy/deploy.sh
+
+# 安装为全局命令，之后在任意目录直接执行
+./deploy/deploy.sh --install
+motely-deploy            # 等价于 ./deploy/deploy.sh
 
 # 只做一次数据备份
-./deploy/update-mac.sh --backup-only
+./deploy/deploy.sh --backup-only
+
+# 查看当前版本与运行状态
+./deploy/deploy.sh --status
 
 # 本地已是目标代码时跳过 git pull
-./deploy/update-mac.sh --no-pull
+./deploy/deploy.sh --local
 ```
 
 > 默认数据目录 `/data/Motely`、监听地址 `127.0.0.1:8080`，可通过 `MOTELY_DATA_DIR`、`MOTELY_ADDR` 覆盖。
+> `motely-deploy` 支持软链调用（脚本会自动解析符号链接定位仓库），安装到 `~/.local/bin` 无需 sudo。
 
 **发布新版本的标准流程**：
 
@@ -471,6 +481,8 @@ cd apps/client/src-tauri && cargo test
 | `GET /api/drop/:id` | 需登录 | 读取中转文件元数据 |
 | `GET /api/drop/:id/download` | 需登录 | 下载中转文件 |
 | `POST /api/drop/:id/share` | 需登录 | 为中转文件生成分享链接 |
+| `POST /api/drop/from-attachment` | 需登录 | 将笔记附件送入中转站 |
+| `POST /api/drop/:id/to-attachment` | 需登录 | 将中转站文件转回笔记附件 |
 | `POST /api/drop/purge-expired` | 需登录 | 清理已过期中转文件 |
 | `GET /api/drop-share/:token` | 免鉴权 | 读取中转文件的公开分享页 |
 | `GET /api/updates/*file` | 公开只读 | 分发更新包 / 校验文件 / 签名 |
