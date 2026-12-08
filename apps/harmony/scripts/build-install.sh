@@ -20,7 +20,9 @@ export PATH="${DEVECO_APP}/Contents/tools/node/bin:${DEVECO_APP}/Contents/tools/
 
 HDC="${DEVECO_APP}/Contents/sdk/default/openharmony/toolchains/hdc"
 BUNDLE="space.aiepoch.motely"
-HAP="${HARMONY_DIR}/entry/build/default/outputs/default/entry-default-signed.hap"
+HAP_DIR="${HARMONY_DIR}/entry/build/default/outputs/default"
+HAP="${HAP_DIR}/entry-default-signed.hap"
+UNSIGNED_HAP="${HAP_DIR}/entry-default-unsigned.hap"
 
 SYNC_WEB=0
 BUILD_ONLY=0
@@ -47,8 +49,13 @@ echo "==> 构建 HAP ..."
 cd "${HARMONY_DIR}"
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 
+if [[ ! -f "${HAP}" && -f "${UNSIGNED_HAP}" ]]; then
+  HAP="${UNSIGNED_HAP}"
+  echo "==> 本次产物未签名。DevEco 的自动签名或发布证书只保存在本机，不要写回 build-profile.json5。"
+  echo "    未签名包不能装到关闭了开发者模式的设备上。"
+fi
 if [[ ! -f "${HAP}" ]]; then
-  echo "✗ 未生成签名包: ${HAP}" >&2
+  echo "✗ 未生成 HAP（已查找签名包与未签名包）: ${HAP_DIR}" >&2
   exit 1
 fi
 

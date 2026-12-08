@@ -2,11 +2,23 @@ target/
 /data
 /dist
 /web/node_modules
+/apps/client/node_modules
 /web/dist
 .DS_Store
 *.key
 *.age
 *.tsbuildinfo
+
+# Tauri mobile (generated build output and signing material)
+apps/client/src-tauri/gen/android/.gradle/
+apps/client/src-tauri/gen/android/build/
+apps/client/src-tauri/gen/android/app/build/
+apps/client/src-tauri/gen/android/local.properties
+apps/client/src-tauri/gen/android/keystore.properties
+apps/client/src-tauri/gen/android/*.jks
+apps/client/src-tauri/gen/android/*.keystore
+apps/client/src-tauri/gen/apple/build/
+apps/client/src-tauri/gen/**/*.xcuserdata/
 
 # HarmonyOS (DevEco Studio / hvigor / ohpm / synced web bundle)
 apps/harmony/.hvigor/

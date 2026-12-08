@@ -6,6 +6,14 @@
     "dev:web": "npm --prefix ../../web run dev",
     "build:web": "npm --prefix ../../web run build",
     "dev:mac": "cargo tauri dev --manifest-path src-tauri/Cargo.toml",
-    "build:mac": "npm run build:web && cargo tauri build --manifest-path src-tauri/Cargo.toml --bundles app,dmg"
+    "build:mac": "npm run build:web && cargo tauri build --manifest-path src-tauri/Cargo.toml --bundles app,dmg",
+    "tauri": "tauri",
+    "android:init": "npx --yes @tauri-apps/cli@2.12.6 android init --ci",
+    "android:build": "npm run build:web && npx --yes @tauri-apps/cli@2.12.6 android build --apk --debug --target aarch64 --ci",
+    "ios:init": "npx --yes @tauri-apps/cli@2.12.6 ios init --ci",
+    "ios:build": "npm run build:web && npx --yes @tauri-apps/cli@2.12.6 ios build --debug --target aarch64-sim --ci"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6"
   }
 }
