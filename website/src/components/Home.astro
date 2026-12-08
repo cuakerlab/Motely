@@ -253,6 +253,16 @@ function ext(item: LinkItem) {
                   </a>
                 ))}
               </div>
+              {client.note && (
+                <div class="client-note">
+                  <p>{client.note}</p>
+                  {client.commands && (
+                    <div class="client-cmds">
+                      {client.commands.map((cmd) => <code>{cmd}</code>)}
+                    </div>
+                  )}
+                </div>
+              )}
             </article>
           ))}
         </div>

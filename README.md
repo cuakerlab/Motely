@@ -92,6 +92,24 @@ Motely（私笺）不是面向公众的协同云笔记，而是一套克制的**
 - **服务端分发**：服务端提供 `/api/updates/*` 只读分发端点（带目录穿越、隐藏文件、非法后缀与软链逃逸防护），可自托管更新源。
 - **发布流水线**：`deploy/build-client-release.sh` 负责构建 macOS 客户端包、生成 `.sha256` 与 `.sig`，随 GitHub Release 一并分发。
 
+### macOS：系统提示「Motely.app 已损坏」
+
+从 GitHub Releases 下载的 `.dmg`（尤其是 Apple 芯片的 `motely-client-1.1.1-macos-arm64.dmg`）目前**没有** Developer ID 签名，也**没有**公证。浏览器（例如 Chrome）下载时还会给文件加上隔离属性。macOS 因此弹出「Motely.app 已损坏，无法打开」，英文界面则是 “You should move it to the Trash”。安装包本身没有损坏。
+
+把 `Motely.app` 拖进「应用程序」后执行：
+
+```bash
+sudo xattr -cr /Applications/Motely.app
+```
+
+如果应用还在挂载的磁盘映像里：
+
+```bash
+sudo xattr -cr "/Volumes/Motely/Motely.app"
+```
+
+然后正常打开。正式修复是发布前做 Apple Developer ID 签名和公证；当前发布包还没有这两步。
+
 ### 8. 最小权限远程 MCP 协作（v0.2.0+）
 
 - **能力级授权**：MCP 授权以「细粒度能力（capability）」为粒度单独授予，可随时逐条吊销，也可一次性吊销全部授权。

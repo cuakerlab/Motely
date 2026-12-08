@@ -63,7 +63,9 @@ SignPath 签的是已经打好的 `.exe` / `.msi`。自动更新用的 `.nsis.zi
 - `motely-client-<ver>-linux-amd64.AppImage` 与 `.deb`
 - 有更新密钥时还有对应的 `.app.tar.gz` / `.nsis.zip` / `.AppImage.tar.gz`、`.sig` 和根上的 `latest.json`
 
-macOS 走的是 **Developer ID + 公证 DMG**，给网页直接下载。Mac App Store 不能和这套应用内更新并存（商店版必须走苹果的更新），本流水线不打 Mac App Store 包。要上架商店时另用 Mac App Store 分发证书，在 Xcode 里开沙箱后用 Transporter 上传，并在客户端关掉 updater。
+macOS 流水线在 Apple secrets 配齐时走 **Developer ID + 公证 DMG**，给网页直接下载。这些 secret 还没配上时，打出来的 DMG **没有** Developer ID 签名，也**没有**公证。不要把已经发出的包说成公证过。Mac App Store 不能和这套应用内更新并存（商店版必须走苹果的更新），本流水线不打 Mac App Store 包。要上架商店时另用 Mac App Store 分发证书，在 Xcode 里开沙箱后用 Transporter 上传，并在客户端关掉 updater。
+
+当前 GitHub Releases 里的 `.dmg`（包括 v1.1.1 的 `motely-client-1.1.1-macos-arm64.dmg`）就是未签名、未公证的。浏览器下载还会带上隔离属性，Gatekeeper 在 Apple 芯片上尤其容易弹出「Motely.app 已损坏，无法打开」（英文：“You should move it to the Trash”）。包没有坏。用户把应用拖进「应用程序」后执行 `sudo xattr -cr /Applications/Motely.app`；若还在磁盘映像里，则用 `sudo xattr -cr "/Volumes/Motely/Motely.app"`。然后正常打开。签名和公证是后续发布才做的事。
 
 Linux 桌面客户端目前只打 amd64。服务端静态二进制仍有 amd64 与 arm64。
 
