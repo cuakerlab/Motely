@@ -10,6 +10,32 @@ Motely 个人版正式定版里程碑：集私密 Markdown 笔记、零知识加
 
 ---
 
+## [v1.0.0] — 2026-12-08
+
+个人版正式定版，同时引入**家庭协作版**能力。
+
+### 新增
+- **家庭协作版**
+  - 多成员数据隔离：笔记、保险库条目、附件与中转文件均带 `owner_id`，服务端逐行校验访问权
+  - 三档可见性：`private` / `family_read` / `family_edit`；私密笔记（`is_locked`）始终不参与共享
+  - 一次性邀请码：邀请码以哈希入库（`code_hash` + 唯一索引），用过即失效
+  - 成员管理：修改成员角色、重置成员口令、撤销邀请与移除成员
+  - 家庭中转站：中转文件同样支持家庭共享可见性档位
+  - 按需开启：`family_enabled` 默认关闭，行为与个人版完全一致
+- 新增 `crates/motely-auth/src/family.rs`、`crates/motely-server/src/routes/family.rs` 与前端 `FamilyJoinView`
+
+### 数据库
+- **纯增量迁移**：新增 `users` / `family_config` / `family_invites` 表，`notes` / `vault_items` / `drop_files` 增加 `owner_id` 与 `visibility` 列，并补建相关索引
+- **无破坏性操作**：不含 `DROP` / `DELETE` / `RENAME`，现有笔记、附件、保险库与版本历史全部保留，`storage.key` 不会重新生成
+
+### 接口
+- `GET /api/family/overview`、`GET /api/family/config`、`PATCH /api/family/config`
+- `GET /api/family/invites`、`POST /api/family/invites`、`DELETE /api/family/invites/:id`
+- `GET /api/family/invites/:id`（免鉴权，用于加入页展示）、`POST /api/family/join`
+- `PATCH /api/family/members/:id`、`POST /api/family/members/:id/reset-passphrase`
+
+---
+
 ## [v0.2.4] — 2026-12-08
 
 ### 修复
