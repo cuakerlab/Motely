@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "motely-auth"
-version = "1.0.0"
+version = "1.1.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "motely-cli"
-version = "1.0.0"
+version = "1.1.1"
 dependencies = [
  "clap",
  "motely-auth",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "motely-core"
-version = "1.0.0"
+version = "1.1.1"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -1010,7 +1010,7 @@ dependencies = [
 
 [[package]]
 name = "motely-server"
-version = "1.0.0"
+version = "1.1.1"
 dependencies = [
  "axum",
  "bytes",

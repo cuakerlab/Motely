@@ -477,6 +477,7 @@ cd apps/client/src-tauri && cargo test
 
 | 版本 | 主要内容 |
 |---|---|
+| **v1.1.1** | Web 与桌面端中英双语（zh-CN / en-US，可跟随系统或在设置中切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留） |
 | **v1.0.0** | 个人版正式定版；新增**家庭协作版**：多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`）、一次性邀请码、成员管理与家庭中转站；数据库纯增量迁移，现有数据零丢失 |
 | **v0.2.4** | 修复 macOS 中转站复制文件失败与分享外链预览无响应；修复公开取件页深浅色按钮错位与深色模式卡片样式 |
 | **v0.2.3** | 暗房显影灯箱；笔记与中转站双向流转；全端上传进度弹层与分享目标选择器；中转站预览修复；新增一键部署脚本 `deploy/deploy.sh`；README 补齐全部新功能说明并新增 CHANGELOG |
