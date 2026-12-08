@@ -1,7 +1,15 @@
 ---
 import Base from '../layouts/Base.astro';
 import Logo from './Logo.astro';
-import { releasesUrl, repoUrl, type Copy, type LinkItem } from '../i18n/ui';
+import {
+  afdianUrl,
+  releaseAsset,
+  releaseTagUrl,
+  releasesUrl,
+  repoUrl,
+  type Copy,
+  type LinkItem,
+} from '../i18n/ui';
 import { publicPath } from '../paths';
 import { demoUrl } from '../../site.config';
 
@@ -11,6 +19,8 @@ interface Props {
 const { copy } = Astro.props;
 const homeHref = publicPath(copy.path);
 const switchTo = publicPath(copy.switchHref);
+const lightShot = publicPath('screenshots/workspace-light.webp');
+const darkShot = publicPath('screenshots/workspace-dark.webp');
 
 function ext(item: LinkItem) {
   return item.external ? { target: '_blank' as const, rel: 'noopener noreferrer' } : {};
@@ -26,7 +36,7 @@ function ext(item: LinkItem) {
         <span class="brand-name">MOTELY</span>
       </a>
       <nav class="nav-desktop" aria-label={copy.lang === 'zh' ? '页内' : 'On this page'}>
-        {copy.nav.map((item) => <a href={item.href}>{item.label}</a>)}
+        {copy.nav.map((item) => <a href={item.href} {...ext(item)}>{item.label}</a>)}
       </nav>
       <div class="header-actions">
         <a class="btn btn-ghost btn-small" href={switchTo} hreflang={copy.lang === 'zh' ? 'en' : 'zh-CN'} aria-label={copy.switchAria}>{copy.switchLabel}</a>
@@ -34,10 +44,8 @@ function ext(item: LinkItem) {
           <span class="when-light">{copy.themeToDark}</span>
           <span class="when-dark">{copy.themeToLight}</span>
         </button>
-        {demoUrl ? (
-          <a class="btn btn-red btn-small" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
-        ) : (
-          <span class="soon header-demo" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
+        {demoUrl && (
+          <a class="btn btn-red btn-small header-demo" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
         )}
         <label class="burger" for="nav-toggle" aria-label={copy.menuOpen}>
           <span></span>
@@ -46,106 +54,110 @@ function ext(item: LinkItem) {
     </div>
   </header>
   <nav class="nav-panel" aria-label={copy.lang === 'zh' ? '菜单' : 'Menu'}>
-      {copy.nav.map((item) => <a href={item.href}>{item.label}</a>)}
-      {demoUrl ? (
-        <a href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
-      ) : (
-        <span class="nav-todo" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
-      )}
-      <a href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.source}</a>
-    </nav>
+    {copy.nav.map((item) => <a href={item.href} {...ext(item)}>{item.label}</a>)}
+    {demoUrl && <a href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>}
+    <a href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.source}</a>
+  </nav>
 
   <main id="main">
     <div class="wrap">
       <section class="hero">
-        <div>
+        <div class="hero-copy">
           <p class="kicker">{copy.heroKicker}</p>
-          <h1>{copy.heroTitle}</h1>
+          <h1 id="hero-title">{copy.heroTitle}</h1>
           <p class="lead">{copy.heroLead}</p>
           <div class="hero-actions">
-            {demoUrl ? (
+            {demoUrl && (
               <a class="btn btn-red" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.heroPrimary}</a>
-            ) : null}
-            <a class={demoUrl ? 'btn btn-ghost' : 'btn btn-red'} href="#host">{copy.heroSecondary}</a>
-            {demoUrl ? null : <span class="soon" role="note" title={copy.demoHint}>{copy.demoTodo}</span>}
+            )}
             <a class="btn btn-ghost" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a class={demoUrl ? 'btn btn-ink' : 'btn btn-red'} href="#download">{copy.heroDownload}</a>
           </div>
-          <ul class="values">
-            {copy.values.map((item) => (
+          <p class="hero-next"><a href="#server">{copy.heroDeploy}</a></p>
+          <ul class="hero-points">
+            {copy.heroPoints.map((item) => (
               <li>
-                <span>{item.n}</span>
-                <div>
-                  <b>{item.title}</b>
-                  <p>{item.body}</p>
-                </div>
+                <b>{item.title}</b>
+                <span>{item.body}</span>
               </li>
             ))}
           </ul>
         </div>
-        <div class="shot">
+        <div class="hero-visual">
           <figure class="frame">
-            <img
-              src={publicPath('screenshots/workspace-light.webp')}
-              alt={copy.shotAlt}
-              width="2160"
-              height="1350"
-              fetchpriority="high"
-            />
-            <figcaption>{copy.shotCaption}</figcaption>
+            <div class="frame-media">
+              <img
+                class="shot-light"
+                src={lightShot}
+                alt={copy.shotAlt}
+                width="2160"
+                height="1350"
+                fetchpriority="high"
+              />
+              <img
+                class="shot-dark"
+                src={darkShot}
+                alt={copy.shotAlt}
+                width="2160"
+                height="1350"
+              />
+            </div>
+            <figcaption>
+              <span class="shot-badge"><i></i>{copy.shotBadge}</span>
+              <span>{copy.shotCaption}</span>
+            </figcaption>
           </figure>
         </div>
       </section>
-
-      <ul class="verbs" aria-label={copy.verbsLabel}>
-        {copy.verbs.map((verb) => (
-          <li>
-            <em>{verb.word}</em>
-            <span>{verb.sub}</span>
-          </li>
-        ))}
-      </ul>
     </div>
 
-    <section class="section" id="features">
+    <section class="section" id="highlights">
       <div class="wrap">
-        <p class="kicker">{copy.featuresKicker}</p>
-        <h2>{copy.featuresTitle}</h2>
-        <p class="lead">{copy.featuresLead}</p>
-        <div class="feature-grid">
-          {copy.features.map((feature) => (
-            <article class="card">
-              <div class="num"><i></i>{feature.n}</div>
-              <h3>{feature.title}</h3>
-              <p>{feature.body}</p>
-              {feature.tokens && (
-                <div class="tokens">
-                  {feature.tokens.map((token) => <code>{token}</code>)}
-                </div>
-              )}
+        <p class="kicker">{copy.highlightsKicker}</p>
+        <h2>{copy.highlightsTitle}</h2>
+        <p class="lead">{copy.highlightsLead}</p>
+        <div class="bento">
+          {copy.highlights.map((item) => (
+            <article class:list={['bento-card', `bento-${item.id}`]}>
+              <div class="bento-copy">
+                <p class="eyebrow">{item.kicker}</p>
+                <h3>{item.title}</h3>
+                <p class="body">{item.body}</p>
+                {item.aside && <p class="aside">{item.aside}</p>}
+              </div>
+              <div class="bento-visual">
+                <ol class="flow">
+                  {item.flow.map((step) => (
+                    <li>
+                      <b>{step.title}</b>
+                      <span>{step.sub}</span>
+                    </li>
+                  ))}
+                </ol>
+                {item.points && item.points.length > 0 && (
+                  <ul class="points">
+                    {item.points.map((point) => <li>{point}</li>)}
+                  </ul>
+                )}
+              </div>
             </article>
           ))}
         </div>
-        <div class="shot">
-          <figure class="frame">
-            <img src={publicPath('screenshots/workspace-dark.webp')} alt={copy.darkAlt} width="2160" height="1350" loading="lazy" />
-            <figcaption>{copy.darkCaption}</figcaption>
-          </figure>
-        </div>
-        <p class="note">{copy.darkTitle}</p>
       </div>
     </section>
 
-    <section class="section" id="phone">
-      <div class="wrap phone-band">
-        <div>
-          <p class="kicker">{copy.phoneKicker}</p>
-          <h2>{copy.phoneTitle}</h2>
-          <p class="lead">{copy.phoneBody}</p>
+    <section class="section" id="more">
+      <div class="wrap">
+        <p class="kicker">{copy.moreKicker}</p>
+        <h2>{copy.moreTitle}</h2>
+        <div class="more-grid">
+          {copy.more.map((item) => (
+            <article>
+              <h3>{item.title}</h3>
+              <p>{item.body}</p>
+            </article>
+          ))}
         </div>
-        <figure class="phone-frame">
-          <img src={publicPath('screenshots/workspace-mobile.webp')} alt={copy.phoneAlt} width="780" height="1688" loading="lazy" />
-          <figcaption>{copy.phoneCaption}</figcaption>
-        </figure>
       </div>
     </section>
 
@@ -165,7 +177,7 @@ function ext(item: LinkItem) {
             ))}
           </ol>
           <div>
-            <h3 class="honest-title">{copy.archTitle}</h3>
+            <h3 class="block-title">{copy.archTitle}</h3>
             <ol class="arch">
               {copy.arch.map((step) => (
                 <li>
@@ -177,29 +189,39 @@ function ext(item: LinkItem) {
             </ol>
           </div>
         </div>
-        <h3 class="honest-title">{copy.honestTitle}</h3>
+        <h3 class="block-title">{copy.honestTitle}</h3>
         <ul class="honest">
           {copy.honest.map((line) => <li>{line}</li>)}
         </ul>
       </div>
     </section>
 
-    <section class="section" id="host">
-      <div class="wrap host">
-        <div>
-          <p class="kicker">{copy.hostKicker}</p>
-          <h2>{copy.hostTitle}</h2>
-          <p class="lead">{copy.hostBody}</p>
-          <div class="host-links">
-            {copy.hostLinks.map((item) => <a href={item.href} {...ext(item)}>{item.label}</a>)}
-          </div>
-        </div>
-        <div class="terminal">
-          <div class="terminal-bar">
-            <span>{copy.dockerLabel}</span>
-            <button class="btn btn-ghost btn-small" type="button" data-copy="docker-snippet" data-copied={copy.copiedLabel}>{copy.copyLabel}</button>
-          </div>
-          <pre id="docker-snippet">{copy.docker}</pre>
+    <section class="section" id="server">
+      <div class="wrap">
+        <p class="kicker">{copy.serverKicker}</p>
+        <h2>{copy.serverTitle}</h2>
+        <p class="lead">{copy.serverLead}</p>
+        <div class="server-grid">
+          {copy.servers.map((server) => (
+            <article class="server-card" id={`server-${server.id}`}>
+              <p class="eyebrow">{server.role}</p>
+              <h3>{server.name}</h3>
+              <p class="summary">{server.summary}</p>
+              {server.snippets.map((snippet) => (
+                <div class="terminal">
+                  <div class="terminal-bar">
+                    <span>{snippet.label}</span>
+                    <button class="btn btn-small" type="button" data-copy={snippet.id} data-copied={copy.copiedLabel}>{copy.copyLabel}</button>
+                  </div>
+                  <pre id={snippet.id}>{snippet.code}</pre>
+                </div>
+              ))}
+              <p class="note">{server.note}</p>
+              <div class="link-row">
+                {server.links.map((item) => <a href={item.href} {...ext(item)}>{item.label}</a>)}
+              </div>
+            </article>
+          ))}
         </div>
       </div>
     </section>
@@ -209,17 +231,53 @@ function ext(item: LinkItem) {
         <p class="kicker">{copy.downloadKicker}</p>
         <h2>{copy.downloadTitle}</h2>
         <p class="lead">{copy.downloadLead}</p>
-        <ul class="platforms">
-          {copy.platforms.map((platform) => (
+        <div class="release-row">
+          <a class="btn btn-ink btn-small" href={releaseTagUrl} target="_blank" rel="noopener noreferrer">{copy.releaseTagLabel}</a>
+          <a class="btn btn-ghost btn-small" href={releasesUrl} target="_blank" rel="noopener noreferrer">{copy.releaseAllLabel}</a>
+        </div>
+        <div class="client-grid">
+          {copy.clients.map((client) => (
+            <article class="client-card">
+              <h3>{client.name}</h3>
+              <p>{client.summary}</p>
+              <div class="file-list">
+                {client.files.map((file) => (
+                  <a class="file" href={releaseAsset(file.file)} target="_blank" rel="noopener noreferrer">
+                    <span>
+                      <b>{file.label}</b>
+                      <code>{file.file.replaceAll('-', '-\u200b').replaceAll('.', '.\u200b')}</code>
+                    </span>
+                    <span class="file-go" aria-hidden="true">↓</span>
+                  </a>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+
+        <div class="web-band">
+          <div>
+            <p class="kicker">{copy.webKicker}</p>
+            <h3>{copy.webTitle}</h3>
+            <p class="lead">{copy.webBody}</p>
+            {demoUrl && (
+              <div class="hero-actions">
+                <a class="btn btn-ghost" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.webDemo}</a>
+              </div>
+            )}
+          </div>
+          <figure class="phone">
+            <img src={publicPath('screenshots/workspace-mobile.webp')} alt={copy.phoneAlt} width="780" height="1688" loading="lazy" />
+            <figcaption>{copy.phoneCaption}</figcaption>
+          </figure>
+        </div>
+
+        <ul class="deferred">
+          {copy.deferred.map((item) => (
             <li>
-              <div>
-                <h3>{platform.name}</h3>
-                <p>{platform.detail}</p>
-              </div>
-              <div class="platform-actions">
-                <a class="btn btn-ink btn-small" href={releasesUrl} target="_blank" rel="noopener noreferrer">{copy.releaseCta}</a>
-                <span class="soon">{platform.store}</span>
-              </div>
+              <h3>{item.name}</h3>
+              <p>{item.body}</p>
+              <a href={item.href} target="_blank" rel="noopener noreferrer">{item.hrefLabel}</a>
             </li>
           ))}
         </ul>
@@ -228,36 +286,25 @@ function ext(item: LinkItem) {
     </section>
 
     <section class="section" id="oss">
-      <div class="wrap oss">
+      <div class="wrap oss-grid">
         <div>
           <p class="kicker">{copy.ossKicker}</p>
           <h2>{copy.ossTitle}</h2>
           <p class="lead">{copy.ossBody}</p>
-          <div class="meta-row">
-            {copy.ossMeta.map((item) => <span>{item}</span>)}
+          <ul class="meta-row">
+            {copy.ossMeta.map((item) => <li>{item}</li>)}
+          </ul>
+          <div class="hero-actions">
+            <a class="btn btn-ink" href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.ossStar}</a>
           </div>
         </div>
-        <div class="oss-actions">
-          <a class="btn btn-red" href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.ossStar}</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="sponsor">
-      <div class="wrap">
-        <p class="kicker">{copy.sponsorKicker}</p>
-        <h2>{copy.sponsorTitle}</h2>
-        <p class="lead">{copy.sponsorLead}</p>
-        <div class="sponsor-grid">
-          {copy.sponsors.map((item) => (
-            <article class="todo-card">
-              <p class="todo-flag">TODO</p>
-              <h3>{item.name}</h3>
-              <p>{item.body}</p>
-              <a href={item.href}>{item.hrefLabel}</a>
-            </article>
-          ))}
-        </div>
+        <aside class="sponsor-card" id="sponsor">
+          <p class="eyebrow">{copy.sponsorKicker}</p>
+          <h3>{copy.sponsorTitle}</h3>
+          <p>{copy.sponsorLead}</p>
+          <a class="btn btn-red" href={afdianUrl} target="_blank" rel="noopener noreferrer">{copy.sponsorCta}</a>
+          <p class="sponsor-host">{copy.sponsorHost}</p>
+        </aside>
       </div>
     </section>
   </main>
@@ -271,20 +318,12 @@ function ext(item: LinkItem) {
             <span class="brand-name">MOTELY</span>
           </a>
           <p>{copy.footerBlurb}</p>
+          <a class="footer-sponsor" href={afdianUrl} target="_blank" rel="noopener noreferrer">{copy.sponsorCta}</a>
         </div>
-        {copy.footerColumns.map((col, index) => (
+        {copy.footerColumns.map((col) => (
           <div>
             <h3>{col.title}</h3>
             <ul>
-              {index === 0 && (
-                <li>
-                  {demoUrl ? (
-                    <a href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
-                  ) : (
-                    <span class="soon" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
-                  )}
-                </li>
-              )}
               {col.links.map((item) => <li><a href={item.href} {...ext(item)}>{item.label}</a></li>)}
             </ul>
           </div>
@@ -297,4 +336,3 @@ function ext(item: LinkItem) {
     </div>
   </footer>
 </Base>
-
