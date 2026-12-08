@@ -503,6 +503,20 @@ h2 {
   background: var(--chip);
   font-size: 14px;
 }
+.client-note { margin-top: 12px; }
+.client-note p { color: var(--muted); font-size: 13.5px; }
+.client-cmds { display: grid; gap: 6px; margin-top: 8px; }
+.client-cmds code {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+}
 
 .web-band {
   display: grid;

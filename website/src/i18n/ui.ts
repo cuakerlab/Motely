@@ -63,6 +63,8 @@ export interface ClientPlatform {
   name: string;
   summary: string;
   files: ClientFile[];
+  note?: string;
+  commands?: string[];
 }
 
 export interface DeferredClient {
@@ -449,6 +451,11 @@ export const copy: Record<'zh' | 'en', Copy> = {
           { label: 'Apple 芯片', file: 'motely-client-1.1.1-macos-arm64.dmg' },
           { label: 'Intel', file: 'motely-client-1.1.1-macos-x64.dmg' },
         ],
+        note: '若打开时提示「Motely.app 已损坏，无法打开」，安装包并没有坏。这一版 .dmg 还没有 Developer ID 签名和公证，浏览器下载还会带上隔离属性，Apple 芯片上更常见。拖进「应用程序」后执行第一条，再打开。应用还在磁盘映像里时用第二条。签名和公证是以后发布才会做的，这一版没有。',
+        commands: [
+          'sudo xattr -cr /Applications/Motely.app',
+          'sudo xattr -cr "/Volumes/Motely/Motely.app"',
+        ],
       },
       {
         name: 'Windows',
@@ -748,6 +755,11 @@ export const copy: Record<'zh' | 'en', Copy> = {
         files: [
           { label: 'Apple silicon', file: 'motely-client-1.1.1-macos-arm64.dmg' },
           { label: 'Intel', file: 'motely-client-1.1.1-macos-x64.dmg' },
+        ],
+        note: 'If macOS says “Motely.app is damaged and can’t be opened. You should move it to the Trash,” the package is not corrupt. This .dmg is not Developer ID signed or notarized, and browsers add a quarantine attribute. It shows up most often on Apple silicon. After dragging Motely.app to Applications, run the first command, then open it. Use the second path if the app is still on the mounted volume. Signing and notarization come in a later release; this build does not have them.',
+        commands: [
+          'sudo xattr -cr /Applications/Motely.app',
+          'sudo xattr -cr "/Volumes/Motely/Motely.app"',
         ],
       },
       {
