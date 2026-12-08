@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::model::{
     CoreError, CoreResult, UpsertVaultItemInput, VaultInitInput, VaultItemRecord,
-    VaultRevisionRecord, VaultWrappedKey,
+    VaultRevisionRecord, VaultWrappedKey, OWNER_USER_ID,
 };
 use crate::MotelyCore;
 
@@ -51,8 +51,12 @@ fn validate_wrapped_keys(keys: &[VaultWrappedKey]) -> CoreResult<()> {
 }
 
 impl MotelyCore {
-    /// 读取所有保险库 KEK 封装条目
+    /// 读取所有保险库 KEK 封装条目（默认归属 owner）
     pub fn get_vault_keys(&self) -> CoreResult<Vec<VaultWrappedKey>> {
+        self.get_vault_keys_for_user(OWNER_USER_ID)
+    }
+
+    pub fn get_vault_keys_for_user(&self, user_id: &str) -> CoreResult<Vec<VaultWrappedKey>> {
         let db = self
             .db
             .lock()
@@ -60,9 +64,10 @@ impl MotelyCore {
         let mut stmt = db.conn().prepare(
             "SELECT id, method, credential_id, kdf_params, salt, wrapped_key
              FROM vault_wrapped_keys
+             WHERE COALESCE(user_id, 'owner') = ?1
              ORDER BY CASE method WHEN 'passphrase' THEN 0 WHEN 'recovery' THEN 1 ELSE 2 END, id ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id], |r| {
             let salt_blob: Option<Vec<u8>> = r.get(4)?;
             let wrapped_blob: Vec<u8> = r.get(5)?;
             Ok(VaultWrappedKey {
@@ -83,13 +88,17 @@ impl MotelyCore {
 
     /// 统计未删除的保险库条目数
     pub fn count_vault_items(&self) -> CoreResult<i64> {
+        self.count_vault_items_for_user(OWNER_USER_ID)
+    }
+
+    pub fn count_vault_items_for_user(&self, user_id: &str) -> CoreResult<i64> {
         let db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let cnt: i64 = db.conn().query_row(
-            "SELECT count(*) FROM vault_items WHERE deleted_at IS NULL",
-            [],
+            "SELECT count(*) FROM vault_items WHERE deleted_at IS NULL AND COALESCE(user_id, 'owner') = ?1",
+            params![user_id],
             |r| r.get(0),
         )?;
         Ok(cnt)
@@ -97,6 +106,14 @@ impl MotelyCore {
 
     /// 首次初始化保险库（已存在封装时拒绝重复初始化）
     pub fn init_vault(&self, input: VaultInitInput) -> CoreResult<Vec<VaultWrappedKey>> {
+        self.init_vault_for_user(OWNER_USER_ID, input)
+    }
+
+    pub fn init_vault_for_user(
+        &self,
+        user_id: &str,
+        input: VaultInitInput,
+    ) -> CoreResult<Vec<VaultWrappedKey>> {
         validate_wrapped_keys(&input.keys)?;
         let mut db = self
             .db
@@ -104,20 +121,31 @@ impl MotelyCore {
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let existing: i64 =
-            tx.query_row("SELECT count(*) FROM vault_wrapped_keys", [], |r| r.get(0))?;
+        let existing: i64 = tx.query_row(
+            "SELECT count(*) FROM vault_wrapped_keys WHERE COALESCE(user_id, 'owner') = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )?;
         if existing > 0 {
             return Err(CoreError::InvalidInput("密码保险库已初始化".into()));
         }
 
-        insert_wrapped_keys(&tx, &input.keys)?;
+        insert_wrapped_keys(&tx, user_id, &input.keys)?;
         tx.commit()?;
         drop(db);
-        self.get_vault_keys()
+        self.get_vault_keys_for_user(user_id)
     }
 
     /// 替换保险库密钥封装（如更改主密语、重置恢复密钥或叠加指纹封装）
     pub fn replace_vault_keys(&self, keys: Vec<VaultWrappedKey>) -> CoreResult<Vec<VaultWrappedKey>> {
+        self.replace_vault_keys_for_user(OWNER_USER_ID, keys)
+    }
+
+    pub fn replace_vault_keys_for_user(
+        &self,
+        user_id: &str,
+        keys: Vec<VaultWrappedKey>,
+    ) -> CoreResult<Vec<VaultWrappedKey>> {
         validate_wrapped_keys(&keys)?;
         let mut db = self
             .db
@@ -125,34 +153,52 @@ impl MotelyCore {
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let existing: i64 =
-            tx.query_row("SELECT count(*) FROM vault_wrapped_keys", [], |r| r.get(0))?;
+        let existing: i64 = tx.query_row(
+            "SELECT count(*) FROM vault_wrapped_keys WHERE COALESCE(user_id, 'owner') = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )?;
         if existing == 0 {
             return Err(CoreError::InvalidInput("密码保险库尚未初始化".into()));
         }
 
-        tx.execute("DELETE FROM vault_wrapped_keys", [])?;
-        insert_wrapped_keys(&tx, &keys)?;
+        tx.execute(
+            "DELETE FROM vault_wrapped_keys WHERE COALESCE(user_id, 'owner') = ?1",
+            params![user_id],
+        )?;
+        insert_wrapped_keys(&tx, user_id, &keys)?;
         tx.commit()?;
         drop(db);
-        self.get_vault_keys()
+        self.get_vault_keys_for_user(user_id)
     }
 
     /// 列出活跃或回收站中的保险库密文条目
     pub fn list_vault_items(&self, only_deleted: bool) -> CoreResult<Vec<VaultItemRecord>> {
+        self.list_vault_items_for_user(OWNER_USER_ID, only_deleted)
+    }
+
+    pub fn list_vault_items_for_user(
+        &self,
+        user_id: &str,
+        only_deleted: bool,
+    ) -> CoreResult<Vec<VaultItemRecord>> {
         let db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let sql = if only_deleted {
             "SELECT id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at
-             FROM vault_items WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+             FROM vault_items
+             WHERE COALESCE(user_id, 'owner') = ?1 AND deleted_at IS NOT NULL
+             ORDER BY deleted_at DESC"
         } else {
             "SELECT id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at
-             FROM vault_items WHERE deleted_at IS NULL ORDER BY updated_at DESC"
+             FROM vault_items
+             WHERE COALESCE(user_id, 'owner') = ?1 AND deleted_at IS NULL
+             ORDER BY updated_at DESC"
         };
         let mut stmt = db.conn().prepare(sql)?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id], |r| {
             let ct: Vec<u8> = r.get(1)?;
             let nonce: Vec<u8> = r.get(2)?;
             Ok(VaultItemRecord {
@@ -174,6 +220,14 @@ impl MotelyCore {
 
     /// 新建或更新保险库密文条目（更新强制乐观锁 base_version，并保留最近 5 条密文历史）
     pub fn upsert_vault_item(&self, input: UpsertVaultItemInput) -> CoreResult<VaultItemRecord> {
+        self.upsert_vault_item_for_user(OWNER_USER_ID, input)
+    }
+
+    pub fn upsert_vault_item_for_user(
+        &self,
+        user_id: &str,
+        input: UpsertVaultItemInput,
+    ) -> CoreResult<VaultItemRecord> {
         let ct = decode_hex_field(&input.ciphertext_hex, "ciphertext")?;
         let nonce = decode_hex_field(&input.nonce_hex, "nonce")?;
         if nonce.len() != 12 {
@@ -196,11 +250,12 @@ impl MotelyCore {
             .unwrap_or(1);
 
         let item_id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let existing: Option<(Vec<u8>, Vec<u8>, i64, Option<i64>)> = tx
+        let existing: Option<(Vec<u8>, Vec<u8>, i64, Option<i64>, String)> = tx
             .query_row(
-                "SELECT ciphertext, nonce, version, deleted_at FROM vault_items WHERE id = ?1",
+                "SELECT ciphertext, nonce, version, deleted_at, COALESCE(user_id, 'owner')
+                 FROM vault_items WHERE id = ?1",
                 params![&item_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .ok();
 
@@ -212,13 +267,16 @@ impl MotelyCore {
                     }
                 }
                 tx.execute(
-                    "INSERT INTO vault_items (id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at)
-                     VALUES (?1, ?2, ?3, 1, ?4, ?5, NULL)",
-                    params![&item_id, &ct, &nonce, next_seq, now],
+                    "INSERT INTO vault_items (id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at, user_id)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?5, NULL, ?6)",
+                    params![&item_id, &ct, &nonce, next_seq, now, user_id],
                 )?;
                 1
             }
-            Some((old_ct, old_nonce, cur_ver, deleted_at)) => {
+            Some((old_ct, old_nonce, cur_ver, deleted_at, item_owner)) => {
+                if item_owner != user_id {
+                    return Err(CoreError::NotFound(format!("保险库条目不存在: {item_id}")));
+                }
                 if deleted_at.is_some() {
                     return Err(CoreError::NotFound(format!("保险库条目已在回收站: {item_id}")));
                 }
@@ -257,8 +315,8 @@ impl MotelyCore {
                 tx.execute(
                     "UPDATE vault_items
                      SET ciphertext = ?1, nonce = ?2, version = ?3, sync_seq = ?4, updated_at = ?5
-                     WHERE id = ?6",
-                    params![&ct, &nonce, next_ver, next_seq, now, &item_id],
+                     WHERE id = ?6 AND COALESCE(user_id, 'owner') = ?7",
+                    params![&ct, &nonce, next_ver, next_seq, now, &item_id, user_id],
                 )?;
                 next_ver
             }
@@ -278,6 +336,10 @@ impl MotelyCore {
 
     /// 软删除保险库条目（移入回收站）
     pub fn delete_vault_item(&self, id: &str) -> CoreResult<()> {
+        self.delete_vault_item_for_user(OWNER_USER_ID, id)
+    }
+
+    pub fn delete_vault_item_for_user(&self, user_id: &str, id: &str) -> CoreResult<()> {
         let now = Utc::now().timestamp_millis();
         let mut db = self
             .db
@@ -288,8 +350,10 @@ impl MotelyCore {
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM vault_items", [], |r| r.get(0))
             .unwrap_or(1);
         let affected = tx.execute(
-            "UPDATE vault_items SET deleted_at = ?1, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NULL",
-            params![now, next_seq, id],
+            "UPDATE vault_items
+             SET deleted_at = ?1, updated_at = ?1, sync_seq = ?2
+             WHERE id = ?3 AND COALESCE(user_id, 'owner') = ?4 AND deleted_at IS NULL",
+            params![now, next_seq, id, user_id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("保险库条目不存在: {id}")));
@@ -300,6 +364,14 @@ impl MotelyCore {
 
     /// 从回收站恢复保险库条目
     pub fn restore_vault_item(&self, id: &str) -> CoreResult<VaultItemRecord> {
+        self.restore_vault_item_for_user(OWNER_USER_ID, id)
+    }
+
+    pub fn restore_vault_item_for_user(
+        &self,
+        user_id: &str,
+        id: &str,
+    ) -> CoreResult<VaultItemRecord> {
         let now = Utc::now().timestamp_millis();
         let mut db = self
             .db
@@ -310,8 +382,10 @@ impl MotelyCore {
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM vault_items", [], |r| r.get(0))
             .unwrap_or(1);
         let affected = tx.execute(
-            "UPDATE vault_items SET deleted_at = NULL, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NOT NULL",
-            params![now, next_seq, id],
+            "UPDATE vault_items
+             SET deleted_at = NULL, updated_at = ?1, sync_seq = ?2
+             WHERE id = ?3 AND COALESCE(user_id, 'owner') = ?4 AND deleted_at IS NOT NULL",
+            params![now, next_seq, id, user_id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("回收站中未找到保险库条目: {id}")));
@@ -340,13 +414,18 @@ impl MotelyCore {
 
     /// 彻底清除回收站中的保险库条目（级联删除 vault_revisions）
     pub fn purge_vault_item(&self, id: &str) -> CoreResult<()> {
+        self.purge_vault_item_for_user(OWNER_USER_ID, id)
+    }
+
+    pub fn purge_vault_item_for_user(&self, user_id: &str, id: &str) -> CoreResult<()> {
         let db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let affected = db.conn().execute(
-            "DELETE FROM vault_items WHERE id = ?1 AND deleted_at IS NOT NULL",
-            params![id],
+            "DELETE FROM vault_items
+             WHERE id = ?1 AND COALESCE(user_id, 'owner') = ?2 AND deleted_at IS NOT NULL",
+            params![id, user_id],
         )?;
         if affected == 0 {
             return Err(CoreError::NotFound(format!("回收站中未找到保险库条目: {id}")));
@@ -356,10 +435,29 @@ impl MotelyCore {
 
     /// 读取保险库条目的历史密文版本（最多 5 条）
     pub fn list_vault_revisions(&self, item_id: &str) -> CoreResult<Vec<VaultRevisionRecord>> {
+        self.list_vault_revisions_for_user(OWNER_USER_ID, item_id)
+    }
+
+    pub fn list_vault_revisions_for_user(
+        &self,
+        user_id: &str,
+        item_id: &str,
+    ) -> CoreResult<Vec<VaultRevisionRecord>> {
         let db = self
             .db
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let owned: i64 = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM vault_items WHERE id = ?1 AND COALESCE(user_id, 'owner') = ?2",
+                params![item_id, user_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if owned == 0 {
+            return Err(CoreError::NotFound(format!("保险库条目不存在: {item_id}")));
+        }
         let mut stmt = db.conn().prepare(
             "SELECT id, item_id, ciphertext, nonce, version, created_at
              FROM vault_revisions
@@ -387,28 +485,39 @@ impl MotelyCore {
     }
 }
 
-fn insert_wrapped_keys(tx: &rusqlite::Transaction<'_>, keys: &[VaultWrappedKey]) -> CoreResult<()> {
+fn insert_wrapped_keys(
+    tx: &rusqlite::Transaction<'_>,
+    user_id: &str,
+    keys: &[VaultWrappedKey],
+) -> CoreResult<()> {
     for k in keys {
         let wrapped_blob = decode_hex_field(&k.wrapped_key_hex, "wrapped_key")?;
         let salt_blob: Option<Vec<u8>> = match &k.salt_hex {
             Some(s) if !s.trim().is_empty() => Some(decode_hex_field(s, "salt")?),
             _ => None,
         };
-        let id = if k.id.trim().is_empty() {
+        let raw_id = if k.id.trim().is_empty() {
             Uuid::new_v4().to_string()
         } else {
             k.id.clone()
         };
+        // 多用户场景避免前端默认固定 id 撞主键（保留 owner 兼容）
+        let id = if user_id == OWNER_USER_ID || raw_id.starts_with(&format!("{user_id}:")) {
+            raw_id
+        } else {
+            format!("{user_id}:{raw_id}")
+        };
         tx.execute(
-            "INSERT INTO vault_wrapped_keys (id, method, credential_id, kdf_params, salt, wrapped_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO vault_wrapped_keys (id, method, credential_id, kdf_params, salt, wrapped_key, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 &k.method,
                 &k.credential_id,
                 &k.kdf_params,
                 salt_blob,
-                wrapped_blob
+                wrapped_blob,
+                user_id
             ],
         )?;
     }
@@ -523,6 +632,7 @@ mod tests {
                 title: "核心密钥记录".into(),
                 body_md: "生产服务器密码在这里 #机密".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         let n2 = core
@@ -535,6 +645,7 @@ mod tests {
                     enc_nonce: None,
                     pinned: None,
                     base_version: n1.version,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -570,6 +681,7 @@ mod tests {
                     enc_nonce: Some("bb".repeat(12)),
                     pinned: None,
                     base_version: locked.version,
+                    ..Default::default()
                 },
             )
             .unwrap();

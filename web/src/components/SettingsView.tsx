@@ -23,6 +23,9 @@ import {
   Terminal,
   Trash2,
   Upload,
+  User,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import {
   api,
@@ -32,10 +35,12 @@ import {
   CaptureTokenInfo,
   DeviceInfo,
   DoctorReport,
+  FamilyOverview,
   McpNoteGrantInfo,
   McpTokenInfo,
   NoteShareInfo,
   PairLookupInfo,
+  PublicUserInfo,
   RestoreSummary,
   StepUpRequiredError,
 } from '../api/client';
@@ -82,6 +87,9 @@ function backupKindLabel(kind: string): { text: string; tone?: 'green' | 'red' }
 
 interface Props {
   totpEnabled: boolean;
+  familyEnabled?: boolean;
+  familyName?: string | null;
+  currentUser?: PublicUserInfo | null;
   publicDomain?: string | null;
   serverUrl?: string | null;
   platformInfo?: PlatformInfo | null;
@@ -96,14 +104,20 @@ interface Props {
   onOpenUpdateModal?: () => void;
   onUpdateSettingsChange?: (patch: UpdateSettingsPatch) => void | Promise<void>;
   onSwitchServer?: () => void;
+  onFamilyChanged?: () => void | Promise<void>;
   onTotpChanged: (enabled: boolean) => void;
   onLoggedOut: () => void;
   onNeedStepUp: (retry: () => Promise<void>) => void;
   onToast: (msg: string) => void;
 }
 
+const AVATAR_COLORS = ['#c43b2a', '#2d7a4f', '#2563eb', '#9333ea', '#d97706', '#0d9488'];
+
 export function SettingsView({
   totpEnabled,
+  familyEnabled = false,
+  familyName,
+  currentUser,
   publicDomain,
   serverUrl,
   platformInfo,
@@ -118,12 +132,14 @@ export function SettingsView({
   onOpenUpdateModal,
   onUpdateSettingsChange,
   onSwitchServer,
+  onFamilyChanged,
   onTotpChanged,
   onLoggedOut,
   onNeedStepUp,
   onToast,
 }: Props) {
   const native = isNativeApp();
+  const isOwner = !currentUser || currentUser.role === 'owner';
   const parsedServerHost = (() => {
     if (!serverUrl) return null;
     try {
@@ -186,6 +202,21 @@ export function SettingsView({
   const [newCodes, setNewCodes] = useState<string[] | null>(null);
   const [customUpdateUrl, setCustomUpdateUrl] = useState(updateSettings?.custom_url ?? '');
 
+  // 家庭协作空间状态
+  const [familyOverview, setFamilyOverview] = useState<FamilyOverview | null>(null);
+  const [profileDisplayName, setProfileDisplayName] = useState(currentUser?.display_name ?? '');
+  const [profileColor, setProfileColor] = useState(currentUser?.avatar_color ?? '#c43b2a');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [familyNameInput, setFamilyNameInput] = useState(familyName ?? '我的家庭空间');
+  const [savingFamilyConfig, setSavingFamilyConfig] = useState(false);
+  const [inviteHint, setInviteHint] = useState('');
+  const [inviteTtlHours, setInviteTtlHours] = useState(72);
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [resetTargetUserId, setResetTargetUserId] = useState<string | null>(null);
+  const [resetPassInput, setResetPassInput] = useState('');
+  const [resettingPass, setResettingPass] = useState(false);
+
   useEffect(() => {
     setCustomUpdateUrl(updateSettings?.custom_url ?? '');
   }, [updateSettings?.custom_url]);
@@ -195,7 +226,7 @@ export function SettingsView({
 
   const loadAll = useCallback(async () => {
     try {
-      const [devs, rec, caps, mcps, grants, activeShares, audits, doc, baks] = await Promise.all([
+      const [devs, rec, caps, mcps, grants, activeShares, audits, doc, baks, fam] = await Promise.all([
         api.devices(),
         api.recoveryStatus(),
         api.captureTokens(),
@@ -203,8 +234,9 @@ export function SettingsView({
         api.mcpGrants().catch(() => [] as McpNoteGrantInfo[]),
         api.listShares().catch(() => [] as NoteShareInfo[]),
         api.audit(),
-        api.doctor(),
-        api.listBackups(),
+        isOwner ? api.doctor() : Promise.resolve(null),
+        isOwner ? api.listBackups() : Promise.resolve([] as BackupFileInfo[]),
+        api.familyOverview().catch(() => null),
       ]);
       setCurDevId(devs.current_device_id);
       setDevices(devs.devices);
@@ -216,10 +248,21 @@ export function SettingsView({
       setAuditList(audits);
       setDoctor(doc);
       setBackups(baks);
+      setFamilyOverview(fam);
+      if (fam?.me) {
+        setProfileDisplayName(fam.me.display_name);
+        setProfileColor(fam.me.avatar_color || '#c43b2a');
+      } else if (currentUser) {
+        setProfileDisplayName(currentUser.display_name);
+        setProfileColor(currentUser.avatar_color || '#c43b2a');
+      }
+      if (fam?.config?.family_name) {
+        setFamilyNameInput(fam.config.family_name);
+      }
     } catch (e) {
       onToast(e instanceof Error ? e.message : '加载设置失败');
     }
-  }, [onToast]);
+  }, [onToast, isOwner, currentUser]);
 
   useEffect(() => {
     void loadAll();
@@ -321,12 +364,116 @@ export function SettingsView({
     });
   };
 
+  const famActive = Boolean(familyOverview?.config.enabled ?? familyEnabled);
+  const effectiveMe = familyOverview?.me ?? currentUser ?? null;
+
+  const handleSaveProfile = async () => {
+    const name = profileDisplayName.trim();
+    if (!name) return onToast('显示昵称不能为空');
+    setSavingProfile(true);
+    try {
+      await api.updateMyProfile({ display_name: name, avatar_color: profileColor });
+      await loadAll();
+      await onFamilyChanged?.();
+      onToast('个人名片已更新');
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '更新名片失败');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleToggleFamilyEnabled = (nextEnabled: boolean) =>
+    runSensitive(async () => {
+      setSavingFamilyConfig(true);
+      try {
+        await api.updateFamilyConfig({
+          enabled: nextEnabled,
+          family_name: familyNameInput.trim() || '我的家庭空间',
+        });
+        await loadAll();
+        await onFamilyChanged?.();
+        onToast(nextEnabled ? '已开启家庭协作空间' : '已切换回个人独享模式（现有成员账号保留，可随时重新开启）');
+      } finally {
+        setSavingFamilyConfig(false);
+      }
+    });
+
+  const handleSaveFamilyName = () =>
+    runSensitive(async () => {
+      const name = familyNameInput.trim();
+      if (!name) return onToast('空间名称不能为空');
+      setSavingFamilyConfig(true);
+      try {
+        await api.updateFamilyConfig({ family_name: name });
+        await loadAll();
+        await onFamilyChanged?.();
+        onToast('家庭空间名称已保存');
+      } finally {
+        setSavingFamilyConfig(false);
+      }
+    });
+
+  const handleCreateInvite = () =>
+    runSensitive(async () => {
+      setCreatingInvite(true);
+      try {
+        const res = await api.createFamilyInvite({
+          display_hint: inviteHint.trim() || undefined,
+          ttl_hours: inviteTtlHours,
+        });
+        const fullUrl = `${publicBaseUrl}${res.join_url}`;
+        setCreatedInviteUrl(fullUrl);
+        setInviteHint('');
+        await loadAll();
+        onToast('一次性邀请链接已生成');
+      } finally {
+        setCreatingInvite(false);
+      }
+    });
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    try {
+      await api.revokeFamilyInvite(inviteId);
+      await loadAll();
+      onToast('已撤销邀请链接');
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '撤销失败');
+    }
+  };
+
+  const handleToggleMemberStatus = (member: PublicUserInfo) =>
+    runSensitive(async () => {
+      const next = member.status === 'active' ? 'disabled' : 'active';
+      await api.updateFamilyMemberStatus(member.id, next);
+      await loadAll();
+      onToast(next === 'disabled' ? `已停用 ${member.display_name}` : `已恢复 ${member.display_name}`);
+    });
+
+  const handleResetMemberPassphrase = (member: PublicUserInfo) =>
+    runSensitive(async () => {
+      if (resetPassInput.trim().length < 8) {
+        return onToast('重置口令至少需要 8 位');
+      }
+      setResettingPass(true);
+      try {
+        await api.resetFamilyMemberPassphrase(member.id, resetPassInput);
+        setResetTargetUserId(null);
+        setResetPassInput('');
+        onToast(`已重置 ${member.display_name} 的登录口令`);
+      } finally {
+        setResettingPass(false);
+      }
+    });
+
   return (
     <div className="settings-pane">
       <div className="st-inner">
         <div className="st-title" data-tauri-drag-region>SETTINGS</div>
         <p className="st-lead">
-          Motely · 私笺 —— 专为你一人定制的私有加密笔记与零知识金库中心。数据留于自有内网，访问口令与加密资产完全受你掌控。
+          {famActive
+            ? `Motely · 私笺（${familyOverview?.config.family_name || familyName || '家庭协作空间'}）—— 个人私密笔记严格隔离，协作笔记本与中转站仅在家庭成员间加密流转。`
+            : 'Motely · 私笺 —— 专为你一人定制的私有加密笔记与零知识金库中心。数据留于自有内网，访问口令与加密资产完全受你掌控。'}
         </p>
 
         {native && (
@@ -634,6 +781,291 @@ export function SettingsView({
                 <p>当前为基础通道（零硬件口令）；将 <code>https://{rpId}</code> 接入 HTTPS 反代（如 Caddy / Cloudflare Tunnel）后，可在此以 RP ID <code>{rpId}</code> 叠加本机 Touch ID / Face ID / Windows PIN 快捷登录。</p>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* 家庭协作空间 */}
+        <div className="st-sec">
+          <div className="st-head">
+            <span>// F</span> 家庭协作空间（FAMILY EDITION）
+          </div>
+          <div className="st-card">
+            {effectiveMe && (
+              <div className="st-row" style={{ flexWrap: 'wrap' }}>
+                <span className="st-ico">
+                  <span
+                    className="member-avatar-dot"
+                    style={{ background: profileColor, width: 16, height: 16 }}
+                  />
+                </span>
+                <div className="st-main">
+                  <h4>
+                    我的身份名片
+                    <span className="st-badge">{effectiveMe.role === 'owner' ? '空间管理员' : '家庭成员'}</span>
+                    <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)', fontWeight: 400 }}>
+                      @{effectiveMe.username}
+                    </span>
+                  </h4>
+                  <p>用于在家庭协作笔记、版本历史与中转站文件中标识作者身份。</p>
+                </div>
+                <div className="st-acts" style={{ flexWrap: 'wrap' }}>
+                  <input
+                    className="st-input"
+                    style={{ width: 140 }}
+                    placeholder="显示昵称"
+                    value={profileDisplayName}
+                    onChange={(e) => setProfileDisplayName(e.target.value)}
+                  />
+                  <div className="avatar-color-picker">
+                    {AVATAR_COLORS.map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        className={`avatar-color-dot${profileColor === c ? ' on' : ''}`}
+                        style={{ background: c }}
+                        onClick={() => setProfileColor(c)}
+                        aria-label={`选择颜色 ${c}`}
+                      />
+                    ))}
+                  </div>
+                  <button
+                    className="btn-ghost"
+                    disabled={savingProfile || !profileDisplayName.trim()}
+                    onClick={() => void handleSaveProfile()}
+                  >
+                    {savingProfile ? '保存中…' : '保存名片'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isOwner && (
+              <div className="st-row" style={{ flexWrap: 'wrap' }}>
+                <span className="st-ico"><Users size={16} /></span>
+                <div className="st-main">
+                  <h4>
+                    家庭协作空间开关
+                    <span className={`st-badge${famActive ? ' green' : ''}`}>
+                      {famActive ? '已开启' : '个人独享模式'}
+                    </span>
+                  </h4>
+                  <p>
+                    开启后，可邀请家人朋友注册独立账号；每个人的「私密笔记 / 保险库 / 速记 Token」严格物理隔离，仅显式设为「家庭可读」或「家庭可协作」的笔记与中转站文件对成员可见。随时可关闭退回个人版。
+                  </p>
+                </div>
+                <div className="st-acts">
+                  {famActive ? (
+                    <button
+                      className="btn-ghost danger"
+                      disabled={savingFamilyConfig}
+                      onClick={() => void handleToggleFamilyEnabled(false)}
+                    >
+                      退回个人模式
+                    </button>
+                  ) : (
+                    <button
+                      className="btn-red"
+                      disabled={savingFamilyConfig}
+                      onClick={() => void handleToggleFamilyEnabled(true)}
+                    >
+                      开启家庭协作
+                    </button>
+                  )}
+                </div>
+
+                {famActive && (
+                  <div className="st-subbox" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="k-label" style={{ marginRight: 4 }}>空间名称</span>
+                    <input
+                      className="st-input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={familyNameInput}
+                      onChange={(e) => setFamilyNameInput(e.target.value)}
+                      placeholder="例如：张家大院 / 我们的私笺"
+                    />
+                    <button
+                      className="btn-ghost"
+                      disabled={savingFamilyConfig || !familyNameInput.trim()}
+                      onClick={() => void handleSaveFamilyName()}
+                    >
+                      保存名称
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {famActive && isOwner && (
+              <div className="st-row" style={{ flexWrap: 'wrap' }}>
+                <span className="st-ico"><UserPlus size={16} /></span>
+                <div className="st-main">
+                  <h4>生成成员邀请链接（一次性有效）</h4>
+                  <p>家人打开链接后自行设定用户名与独立登录口令，服务端仅存 Argon2id 哈希与加密邀请凭证。</p>
+                </div>
+                <div className="st-acts" style={{ flexWrap: 'wrap' }}>
+                  <input
+                    className="st-input"
+                    style={{ width: 150 }}
+                    placeholder="备注称呼（可选，如 妈妈）"
+                    value={inviteHint}
+                    onChange={(e) => setInviteHint(e.target.value)}
+                  />
+                  <select
+                    className="st-input"
+                    style={{ width: 100 }}
+                    value={inviteTtlHours}
+                    onChange={(e) => setInviteTtlHours(Number(e.target.value))}
+                  >
+                    <option value={24}>24 小时</option>
+                    <option value={72}>3 天</option>
+                    <option value={168}>7 天</option>
+                  </select>
+                  <button
+                    className="btn-red"
+                    disabled={creatingInvite}
+                    onClick={() => void handleCreateInvite()}
+                  >
+                    <Plus size={13} /> {creatingInvite ? '生成中…' : '生成邀请'}
+                  </button>
+                </div>
+
+                {createdInviteUrl && (
+                  <div className="st-subbox fam-invite-url-box">
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                      邀请链接已就绪（请发送给受邀家人，使用后立即失效）：
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <code className="mono" style={{ flex: 1, wordBreak: 'break-all', fontSize: 11.5 }}>
+                        {createdInviteUrl}
+                      </code>
+                      <button
+                        className="btn-ghost"
+                        onClick={async () => {
+                          const ok = await copyTextSafely(createdInviteUrl);
+                          onToast(ok ? '已复制邀请链接' : '复制失败，请手动选中复制');
+                        }}
+                      >
+                        <Copy size={12} /> 复制链接
+                      </button>
+                      <button className="btn-ghost" onClick={() => setCreatedInviteUrl(null)}>
+                        收起
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {familyOverview && familyOverview.invites.length > 0 && (
+                  <div className="st-subbox">
+                    <div className="k-label" style={{ marginBottom: 6 }}>
+                      邀请记录（{familyOverview.invites.length}）
+                    </div>
+                    {familyOverview.invites.map((inv) => {
+                      const used = Boolean(inv.used_by);
+                      const expired = !used && inv.expires_at <= Math.floor(Date.now() / 1000);
+                      return (
+                        <div key={inv.id} className="fam-invite-row">
+                          <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
+                            {inv.display_hint || '家庭成员邀请'}
+                          </span>
+                          <span className={`st-badge${used ? ' green' : expired ? ' red' : ''}`}>
+                            {used ? '已使用' : expired ? '已过期' : '待加入'}
+                          </span>
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', flex: 1 }}>
+                            过期：{new Date(inv.expires_at * 1000).toLocaleString()}
+                          </span>
+                          {!used && (
+                            <button
+                              className="btn-ghost danger"
+                              style={{ height: 26, fontSize: 11 }}
+                              onClick={() => void handleRevokeInvite(inv.id)}
+                            >
+                              撤销
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {famActive && familyOverview && (
+              <div className="st-row" style={{ flexWrap: 'wrap' }}>
+                <span className="st-ico"><User size={16} /></span>
+                <div className="st-main">
+                  <h4>家庭成员列表（{familyOverview.members.length} 人）</h4>
+                  <p>{isOwner ? '管理员可随时停用成员会话或为其重置遗忘的口令。' : '仅列出本空间已加入成员的公开名片信息。'}</p>
+                </div>
+                <div className="st-subbox">
+                  {familyOverview.members.map((m) => (
+                    <div key={m.id} className="fam-member-row">
+                      <span className="member-avatar-dot" style={{ background: m.avatar_color || '#c43b2a' }} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <b>{m.display_name}</b>
+                          <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)' }}>@{m.username}</span>
+                          <span className="st-badge">{m.role === 'owner' ? '管理员' : '成员'}</span>
+                          {m.totp_enabled && <span className="st-badge green">TOTP</span>}
+                          {m.status !== 'active' && <span className="st-badge red">已停用</span>}
+                        </div>
+                      </div>
+                      {isOwner && m.role !== 'owner' && (
+                        <div className="st-acts" style={{ flexWrap: 'wrap' }}>
+                          <button
+                            className={`btn-ghost${m.status === 'active' ? ' danger' : ''}`}
+                            style={{ height: 28, fontSize: 11.5 }}
+                            onClick={() => void handleToggleMemberStatus(m)}
+                          >
+                            {m.status === 'active' ? '停用' : '恢复'}
+                          </button>
+                          <button
+                            className="btn-ghost"
+                            style={{ height: 28, fontSize: 11.5 }}
+                            onClick={() => {
+                              setResetTargetUserId((prev) => (prev === m.id ? null : m.id));
+                              setResetPassInput('');
+                            }}
+                          >
+                            重置口令
+                          </button>
+                        </div>
+                      )}
+                      {isOwner && resetTargetUserId === m.id && (
+                        <div style={{ width: '100%', display: 'flex', gap: 8, marginTop: 8 }}>
+                          <input
+                            type="password"
+                            className="st-input"
+                            style={{ flex: 1 }}
+                            placeholder={`为 ${m.display_name} 设置新口令（至少 8 位）`}
+                            value={resetPassInput}
+                            onChange={(e) => setResetPassInput(e.target.value)}
+                          />
+                          <button
+                            className="btn-red"
+                            style={{ height: 32 }}
+                            disabled={resettingPass || resetPassInput.trim().length < 8}
+                            onClick={() => void handleResetMemberPassphrase(m)}
+                          >
+                            确认重置
+                          </button>
+                          <button
+                            className="btn-ghost"
+                            style={{ height: 32 }}
+                            onClick={() => {
+                              setResetTargetUserId(null);
+                              setResetPassInput('');
+                            }}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1068,7 +1500,8 @@ export function SettingsView({
             )}
           </div>
         </div>
-        {/* 05 数据自检、备份与恢复 */}
+        {/* 05 数据自检、备份与恢复（仅管理员） */}
+        {isOwner && (
         <div className="st-sec">
           <div className="st-head"><span>// 05</span> 数据自检、备份与恢复</div>
           <div className="st-card">
@@ -1594,6 +2027,7 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        )}
 
         <div className="st-sec">
           <div className="st-head">

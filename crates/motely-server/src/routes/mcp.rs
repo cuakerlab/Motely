@@ -6,11 +6,13 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use motely_auth::audit::record_audit;
+use motely_auth::audit::record_audit_for_user;
+use motely_auth::family::{get_user_by_id, OWNER_USER_ID};
 use motely_auth::mcp::{
-    create_mcp_token, create_note_ai_grant, delete_mcp_token, list_active_note_grants,
-    list_mcp_tokens, record_mcp_created_note, revoke_all_grants_for_note, revoke_all_shared_grants,
-    revoke_note_grant, verify_mcp_token, verify_note_access,
+    create_mcp_token_for_user, create_note_ai_grant, delete_mcp_token_for_user,
+    list_active_note_grants_for_user, list_mcp_tokens_for_user, record_mcp_created_note,
+    revoke_all_grants_for_note, revoke_all_shared_grants_for_user, revoke_note_grant_for_user,
+    verify_mcp_token_with_user, verify_note_access,
 };
 use motely_auth::session::is_step_up_valid;
 use motely_auth::AuthError;
@@ -95,13 +97,16 @@ fn build_note_url(base_url: Option<&str>, note_id: &str, grant_token: Option<&st
 // 受保护的 MCP Token 与单篇笔记授权管理接口（需 Web/客户端会话）
 // ============================================================================
 
-pub async fn get_mcp_tokens(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn get_mcp_tokens(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let list = list_mcp_tokens(db.conn()).map_err(map_auth_err)?;
+    let list = list_mcp_tokens_for_user(db.conn(), &session.user_id).map_err(map_auth_err)?;
     Ok(Json(list))
 }
 
@@ -114,8 +119,9 @@ pub async fn add_mcp_token(
     let ip = client_ip(&headers);
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         if let Ok(db) = st.core.db().lock() {
-            let _ = record_audit(
+            let _ = record_audit_for_user(
                 db.conn(),
+                Some(&session.user_id),
                 "拦截未二次验证的 MCP Token 创建请求",
                 Some(&session.device_id),
                 Some(&ip),
@@ -133,9 +139,11 @@ pub async fn add_mcp_token(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let (info, plain) = create_mcp_token(db.conn(), name).map_err(map_auth_err)?;
-    let _ = record_audit(
+    let (info, plain) =
+        create_mcp_token_for_user(db.conn(), &session.user_id, name).map_err(map_auth_err)?;
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("创建 MCP Token：{name}"),
         Some(&session.device_id),
         Some(&ip),
@@ -156,12 +164,14 @@ pub async fn remove_mcp_token(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let deleted = delete_mcp_token(db.conn(), &id).map_err(map_auth_err)?;
+    let deleted =
+        delete_mcp_token_for_user(db.conn(), &session.user_id, &id).map_err(map_auth_err)?;
     if !deleted {
         return Err(CoreError::NotFound("MCP Token 不存在".into()).into());
     }
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         "吊销 MCP Token",
         Some(&session.device_id),
         Some(&ip),
@@ -170,13 +180,17 @@ pub async fn remove_mcp_token(
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn get_mcp_grants(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn get_mcp_grants(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let list = list_active_note_grants(db.conn()).map_err(map_auth_err)?;
+    let list =
+        list_active_note_grants_for_user(db.conn(), &session.user_id).map_err(map_auth_err)?;
     Ok(Json(list))
 }
 
@@ -192,12 +206,14 @@ pub async fn remove_mcp_grant(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let revoked = revoke_note_grant(db.conn(), &id).map_err(map_auth_err)?;
+    let revoked =
+        revoke_note_grant_for_user(db.conn(), &session.user_id, &id).map_err(map_auth_err)?;
     if !revoked {
         return Err(CoreError::NotFound("授权记录不存在或已撤销".into()).into());
     }
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         "撤销 AI 笔记协作授权",
         Some(&session.device_id),
         Some(&ip),
@@ -213,6 +229,19 @@ pub async fn create_note_grant(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let note = st
+        .core
+        .get_note_for_user(&session.user_id, session.is_owner(), &note_id)?;
+    if note.is_locked {
+        return Err(CoreError::InvalidInput("已上锁的 E2EE 私密笔记禁止签发 AI 协作授权".into()).into());
+    }
+    if !(note.owner_id == session.user_id
+        || note.can_edit
+        || (session.is_owner() && note.visibility != "private"))
+    {
+        return Err(CoreError::Forbidden("无权为该笔记签发 AI 协作链接".into()).into());
+    }
+
     let ttl_ms = if body.iter().any(|b| !b.is_ascii_whitespace()) {
         let req: CreateNoteGrantReq = serde_json::from_slice(&body)
             .map_err(|e| CoreError::InvalidInput(format!("参数格式错误: {e}")))?;
@@ -230,8 +259,9 @@ pub async fn create_note_grant(
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let res = create_note_ai_grant(db.conn(), &note_id, ttl_ms).map_err(map_auth_err)?;
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!("签发笔记 AI 协作链接：{note_id}"),
             Some(&session.device_id),
             Some(&ip),
@@ -261,9 +291,10 @@ pub async fn revoke_all_shared_mcp_grants(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let revoked = revoke_all_shared_grants(db.conn()).map_err(map_auth_err)?;
-    let _ = record_audit(
+    let revoked = revoke_all_shared_grants_for_user(db.conn(), &session.user_id).map_err(map_auth_err)?;
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         "一键撤销全部 AI 协作链接",
         Some(&session.device_id),
         Some(&ip),
@@ -278,6 +309,15 @@ pub async fn revoke_note_grants(
     Path(note_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    let note = st
+        .core
+        .get_note_for_user(&session.user_id, session.is_owner(), &note_id)?;
+    if !(note.owner_id == session.user_id
+        || note.can_edit
+        || (session.is_owner() && note.visibility != "private"))
+    {
+        return Err(CoreError::Forbidden("无权撤销该笔记的 AI 协作授权".into()).into());
+    }
     let ip = client_ip(&headers);
     let db = st
         .core
@@ -285,8 +325,9 @@ pub async fn revoke_note_grants(
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
     let revoked = revoke_all_grants_for_note(db.conn(), &note_id).map_err(map_auth_err)?;
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("撤销笔记全部 AI 协作授权：{note_id}"),
         Some(&session.device_id),
         Some(&ip),
@@ -572,12 +613,19 @@ pub async fn mcp_endpoint(
         );
     };
 
-    let token_id = {
+    let (token_id, mcp_user_id, is_owner) = {
         let Ok(db) = st.core.db().lock() else {
             return rpc_err(StatusCode::INTERNAL_SERVER_ERROR, Value::Null, -32603, "数据库忙");
         };
-        match verify_mcp_token(db.conn(), &token) {
-            Ok(Some(tid)) => tid,
+        match verify_mcp_token_with_user(db.conn(), &token) {
+            Ok(Some((tid, uid))) => {
+                let owner_flag = get_user_by_id(db.conn(), &uid)
+                    .ok()
+                    .flatten()
+                    .map(|u| u.role == "owner")
+                    .unwrap_or_else(|| uid == OWNER_USER_ID);
+                (tid, uid, owner_flag)
+            }
             Ok(None) => {
                 return rpc_err(
                     StatusCode::UNAUTHORIZED,
@@ -655,7 +703,17 @@ pub async fn mcp_endpoint(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let res = dispatch_tool_call(&st, &token_id, base_url.as_deref(), &ip, name, args).await;
+            let res = dispatch_tool_call(
+                &st,
+                &token_id,
+                &mcp_user_id,
+                is_owner,
+                base_url.as_deref(),
+                &ip,
+                name,
+                args,
+            )
+            .await;
             rpc_ok(id, res)
         }
         _ => rpc_err(
@@ -762,6 +820,8 @@ fn note_to_mcp_payload(note: &Note, base_url: Option<&str>) -> Value {
 fn verify_access_and_load_note(
     st: &AppState,
     token_id: &str,
+    user_id: &str,
+    is_owner: bool,
     note_raw: &str,
     explicit_grant: Option<&str>,
 ) -> Result<Note, Value> {
@@ -786,7 +846,7 @@ fn verify_access_and_load_note(
         ));
     }
 
-    let note = match st.core.get_note(&note_id) {
+    let note = match st.core.get_note_for_user(user_id, is_owner, &note_id) {
         Ok(n) => n,
         Err(e) => return Err(tool_err(format!("读取笔记失败: {e}"))),
     };
@@ -796,16 +856,19 @@ fn verify_access_and_load_note(
     Ok(note)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_tool_call(
     st: &AppState,
     token_id: &str,
+    user_id: &str,
+    is_owner: bool,
     base_url: Option<&str>,
     ip: &str,
     name: &str,
     args: Value,
 ) -> Value {
     match name {
-        "list_notebooks" => match st.core.list_notebooks() {
+        "list_notebooks" => match st.core.list_notebooks_for_user(user_id) {
             Ok(list) => tool_ok(json!({ "notebooks": list })),
             Err(e) => tool_err(format!("获取笔记本列表失败: {e}")),
         },
@@ -847,12 +910,17 @@ async fn dispatch_tool_call(
                 title
             };
 
-            let created = match st.core.create_note(CreateNoteInput {
-                title: final_title,
-                body_md: body_with_tag,
-                notebook_id,
-                pinned: false,
-            }) {
+            let created = match st.core.create_note_for_user(
+                user_id,
+                is_owner,
+                CreateNoteInput {
+                    title: final_title,
+                    body_md: body_with_tag,
+                    notebook_id,
+                    pinned: false,
+                    ..Default::default()
+                },
+            ) {
                 Ok(n) => n,
                 Err(e) => return tool_err(format!("创建笔记失败: {e}")),
             };
@@ -860,8 +928,9 @@ async fn dispatch_tool_call(
             {
                 if let Ok(db) = st.core.db().lock() {
                     let _ = record_mcp_created_note(db.conn(), token_id, &created.id);
-                    let _ = record_audit(
+                    let _ = record_audit_for_user(
                         db.conn(),
+                        Some(user_id),
                         &format!("MCP 创建笔记：{}", created.title),
                         None,
                         Some(ip),
@@ -875,7 +944,7 @@ async fn dispatch_tool_call(
         "get_note" => {
             let note_raw = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
             let explicit_grant = args.get("ai_grant").and_then(|v| v.as_str());
-            match verify_access_and_load_note(st, token_id, note_raw, explicit_grant) {
+            match verify_access_and_load_note(st, token_id, user_id, is_owner, note_raw, explicit_grant) {
                 Ok(note) => tool_ok(note_to_mcp_payload(&note, base_url)),
                 Err(err_val) => err_val,
             }
@@ -883,7 +952,7 @@ async fn dispatch_tool_call(
         "update_note" => {
             let note_raw = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
             let explicit_grant = args.get("ai_grant").and_then(|v| v.as_str());
-            let cur = match verify_access_and_load_note(st, token_id, note_raw, explicit_grant) {
+            let cur = match verify_access_and_load_note(st, token_id, user_id, is_owner, note_raw, explicit_grant) {
                 Ok(n) => n,
                 Err(err_val) => return err_val,
             };
@@ -908,7 +977,9 @@ async fn dispatch_tool_call(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(cur.version);
 
-            let updated = match st.core.update_note(
+            let updated = match st.core.update_note_for_user(
+                user_id,
+                is_owner,
                 &cur.id,
                 UpdateNoteInput {
                     notebook_id: new_nb,
@@ -917,6 +988,7 @@ async fn dispatch_tool_call(
                     enc_nonce: None,
                     pinned: None,
                     base_version,
+                    ..Default::default()
                 },
             ) {
                 Ok(n) => n,
@@ -924,8 +996,9 @@ async fn dispatch_tool_call(
             };
 
             if let Ok(db) = st.core.db().lock() {
-                let _ = record_audit(
+                let _ = record_audit_for_user(
                     db.conn(),
+                    Some(user_id),
                     &format!("MCP 更新笔记：{}", updated.title),
                     None,
                     Some(ip),
@@ -946,13 +1019,15 @@ async fn dispatch_tool_call(
                 return tool_err("追加内容失败：content_md 不能为空");
             }
             let heading = args.get("heading").and_then(|v| v.as_str());
-            let cur = match verify_access_and_load_note(st, token_id, note_raw, explicit_grant) {
+            let cur = match verify_access_and_load_note(st, token_id, user_id, is_owner, note_raw, explicit_grant) {
                 Ok(n) => n,
                 Err(err_val) => return err_val,
             };
 
             let next_body = append_markdown_preserving_ai_tag(&cur.body_md, content_md, heading);
-            let updated = match st.core.update_note(
+            let updated = match st.core.update_note_for_user(
+                user_id,
+                is_owner,
                 &cur.id,
                 UpdateNoteInput {
                     notebook_id: None,
@@ -961,6 +1036,7 @@ async fn dispatch_tool_call(
                     enc_nonce: None,
                     pinned: None,
                     base_version: cur.version,
+                    ..Default::default()
                 },
             ) {
                 Ok(n) => n,
@@ -968,8 +1044,9 @@ async fn dispatch_tool_call(
             };
 
             if let Ok(db) = st.core.db().lock() {
-                let _ = record_audit(
+                let _ = record_audit_for_user(
                     db.conn(),
+                    Some(user_id),
                     &format!("MCP 追加笔记：{}", updated.title),
                     None,
                     Some(ip),
@@ -986,6 +1063,7 @@ async fn dispatch_tool_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use motely_auth::mcp::{create_mcp_token, revoke_note_grant};
     use motely_auth::pairing::PairingManager;
     use motely_auth::ratelimit::LoginRateLimiter;
     use motely_auth::session::create_session;
@@ -1071,6 +1149,7 @@ mod tests {
                 body_md: "不可被 AI 未授权读取".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         let private_b = st
@@ -1080,6 +1159,7 @@ mod tests {
                 body_md: "绝对隔离".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         let locked_note = st
@@ -1089,6 +1169,7 @@ mod tests {
                 body_md: "cipher".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         st.core
@@ -1342,6 +1423,8 @@ mod tests {
             token: sess_tok.clone(),
             device_id: "dev-1".into(),
             last_step_up_at: chrono::Utc::now().timestamp_millis() - (STEP_UP_WINDOW_SECS + 60) * 1000,
+            user_id: "owner".into(),
+            role: "owner".into(),
         };
         let resp_blocked = add_mcp_token(
             State(st.clone()),
@@ -1364,6 +1447,8 @@ mod tests {
             token: sess_tok,
             device_id: "dev-1".into(),
             last_step_up_at: chrono::Utc::now().timestamp_millis(),
+            user_id: "owner".into(),
+            role: "owner".into(),
         };
         let resp_ok = add_mcp_token(
             State(st),

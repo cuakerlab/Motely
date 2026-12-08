@@ -8,7 +8,7 @@ use axum::Json;
 use chrono::Utc;
 use serde::Deserialize;
 
-use motely_auth::audit::record_audit;
+use motely_auth::audit::record_audit_for_user;
 use motely_auth::passphrase::{derive_backup_key_32, random_salt_16};
 use motely_auth::session::is_step_up_valid;
 use motely_core::crypto::StorageKey;
@@ -19,7 +19,20 @@ use crate::middleware::AuthedSession;
 use crate::routes::auth::{client_ip, step_up_required, STEP_UP_WINDOW_SECS};
 use crate::routes::{ApiError, AppState};
 
-pub async fn system_doctor(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+fn require_owner(session: &AuthedSession) -> Result<(), ApiError> {
+    if !session.is_owner() {
+        return Err(ApiError(CoreError::Forbidden(
+            "仅家庭管理员可执行系统维护或全量备份操作".into(),
+        )));
+    }
+    Ok(())
+}
+
+pub async fn system_doctor(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_owner(&session)?;
     let core = st.core.clone();
     let report = tokio::task::spawn_blocking(move || core.doctor())
         .await
@@ -27,7 +40,11 @@ pub async fn system_doctor(State(st): State<AppState>) -> Result<impl IntoRespon
     Ok(Json(report))
 }
 
-pub async fn verify_blobs(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn verify_blobs(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_owner(&session)?;
     let core = st.core.clone();
     let report = tokio::task::spawn_blocking(move || core.verify_all_blobs())
         .await
@@ -45,14 +62,17 @@ pub async fn export_zip(
     }
 
     let core = st.core.clone();
-    let (zip_bytes, summary) = tokio::task::spawn_blocking(move || core.export_obsidian_zip_bytes())
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let (zip_bytes, summary) =
+        tokio::task::spawn_blocking(move || core.export_obsidian_zip_bytes_for_user(&uid))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
 
     let ip = client_ip(&headers);
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!(
                 "导出 Obsidian 兼容 ZIP（{} 篇笔记，{} 个附件，跳过 {} 篇私密笔记）",
                 summary.notes_exported, summary.attachments_exported, summary.skipped_locked
@@ -76,7 +96,11 @@ pub async fn export_zip(
     Ok((StatusCode::OK, res_headers, Body::from(zip_bytes)).into_response())
 }
 
-pub async fn list_backups(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list_backups(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_owner(&session)?;
     let core = st.core.clone();
     let items = tokio::task::spawn_blocking(move || core.list_backups())
         .await
@@ -96,6 +120,7 @@ pub async fn create_backup(
     headers: HeaderMap,
     Json(req): Json<CreateBackupRequest>,
 ) -> Result<Response, ApiError> {
+    require_owner(&session)?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -133,8 +158,9 @@ pub async fn create_backup(
 
     let ip = client_ip(&headers);
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!(
                 "创建全量加密备份 {name}（{} 篇笔记，{} 个附件，含附件={}）",
                 manifest.notes_count, manifest.attachments_count, include_attachments
@@ -161,6 +187,7 @@ pub async fn download_backup(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Result<Response, ApiError> {
+    require_owner(&session)?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -174,8 +201,9 @@ pub async fn download_backup(
     let bytes = tokio::fs::read(&path).await.map_err(CoreError::Io)?;
     let ip = client_ip(&headers);
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!("下载加密备份 {name}"),
             Some(&session.device_id),
             Some(&ip),
@@ -204,6 +232,7 @@ pub async fn delete_backup(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Result<Response, ApiError> {
+    require_owner(&session)?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -217,8 +246,9 @@ pub async fn delete_backup(
 
     let ip = client_ip(&headers);
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!("删除服务器备份 {name}"),
             Some(&session.device_id),
             Some(&ip),
@@ -242,6 +272,7 @@ pub async fn restore_server_backup(
     Path(name): Path<String>,
     Json(req): Json<RestoreServerBackupRequest>,
 ) -> Result<Response, ApiError> {
+    require_owner(&session)?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -274,6 +305,7 @@ pub async fn restore_upload_backup(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
+    require_owner(&session)?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -401,8 +433,9 @@ async fn run_restore(
 
     let ip = client_ip(headers);
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&session.user_id),
             &format!(
                 "从{label}恢复数据（{} 篇笔记，{} 个附件，自动留底 {}）",
                 summary.notes_count, summary.attachments_restored, summary.pre_restore_snapshot

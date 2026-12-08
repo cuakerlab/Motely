@@ -24,8 +24,9 @@ use crate::blob::{compute_sha256_hex, validate_sha256, BlobStore, LocalEncrypted
 use crate::crypto::StorageKey;
 use crate::db::Database;
 use crate::model::{
-    AttachmentMeta, CoreError, CoreResult, CreateNoteInput, LockNoteInput, Note, NoteRevision,
-    NoteSummary, Notebook, SearchHit, TagCount, UnlockNoteInput, UpdateNoteInput,
+    validate_visibility, AttachmentMeta, CoreError, CoreResult, CreateNoteInput, LockNoteInput,
+    Note, NoteRevision, NoteSummary, Notebook, SearchHit, TagCount, UnlockNoteInput,
+    UpdateNoteInput, FAMILY_NOTEBOOK_ID, OWNER_USER_ID,
 };
 use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
 
@@ -110,6 +111,123 @@ pub(crate) fn encode_thumbnail_bytes(img: &DynamicImage, target_w: u32) -> Optio
     }
 }
 
+pub(crate) fn user_display_name(conn: &rusqlite::Connection, user_id: &str) -> String {
+    conn.query_row(
+        "SELECT display_name FROM users WHERE id = ?1",
+        params![user_id],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| {
+        if user_id == OWNER_USER_ID {
+            "主人".to_string()
+        } else {
+            user_id.to_string()
+        }
+    })
+}
+
+pub(crate) fn can_view_note(
+    owner_id: &str,
+    visibility: &str,
+    is_locked: bool,
+    user_id: &str,
+) -> bool {
+    owner_id == user_id || (!is_locked && (visibility == "family_read" || visibility == "family_edit"))
+}
+
+pub(crate) fn can_edit_note(
+    owner_id: &str,
+    visibility: &str,
+    is_locked: bool,
+    user_id: &str,
+) -> bool {
+    owner_id == user_id || (!is_locked && visibility == "family_edit")
+}
+
+pub fn can_delete_note_check(
+    owner_id: &str,
+    visibility: &str,
+    user_id: &str,
+    is_owner: bool,
+) -> bool {
+    can_delete_note(owner_id, visibility, user_id, is_owner)
+}
+
+pub(crate) fn can_delete_note(
+    owner_id: &str,
+    visibility: &str,
+    user_id: &str,
+    is_owner: bool,
+) -> bool {
+    owner_id == user_id || (is_owner && visibility != "private")
+}
+
+/// 检查 Markdown 正文是否包含作者的保险库私密引用（`secret://` 或 ```` ```secret:... ``` ````）
+pub fn contains_secret_ref(body_md: &str) -> bool {
+    if body_md.contains("secret://") {
+        return true;
+    }
+    body_md.lines().any(|l| l.trim_start().starts_with("```secret:"))
+}
+
+/// 对非作者（协作者或外部读者）剥离正文中的保险库私密引用，避免暴露 `secret://<id>`
+pub fn sanitize_secret_refs(body_md: &str) -> String {
+    let mut pre_lines: Vec<&str> = Vec::new();
+    let mut in_secret_fence = false;
+    for line in body_md.lines() {
+        let trimmed = line.trim();
+        if !in_secret_fence && trimmed.starts_with("```secret:") {
+            in_secret_fence = true;
+            pre_lines.push("[作者私密引用]");
+            continue;
+        }
+        if in_secret_fence {
+            if trimmed.starts_with("```") {
+                in_secret_fence = false;
+            }
+            continue;
+        }
+        pre_lines.push(line);
+    }
+    let stripped = pre_lines.join("\n");
+
+    let mut out = String::with_capacity(stripped.len());
+    let mut rest = stripped.as_str();
+
+    while let Some(idx) = rest.find("secret://") {
+        if idx >= 2 && rest[..idx].ends_with("](") {
+            let prefix = &rest[..idx - 2];
+            if let Some(open_bracket) = prefix.rfind('[') {
+                if !prefix[open_bracket..].contains('\n') {
+                    let after_scheme = &rest[idx..];
+                    if let Some(close_paren) = after_scheme.find(')') {
+                        if !after_scheme[..close_paren].contains('\n') {
+                            out.push_str(&prefix[..open_bracket]);
+                            out.push_str("[作者私密引用]");
+                            rest = &after_scheme[close_paren + 1..];
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        out.push_str(&rest[..idx]);
+        out.push_str("[作者私密引用]");
+        let after = &rest[idx + "secret://".len()..];
+        let token_len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(after.len());
+        rest = &after[token_len..];
+    }
+
+    out.push_str(rest);
+    if body_md.ends_with('\n') && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 const LEGACY_WEBP_REENCODE_THRESHOLD: usize = 220 * 1024;
 
 /// Motely 核心引擎（封装 SQLCipher 数据库 + 本地落盘加密存储）
@@ -165,18 +283,43 @@ impl MotelyCore {
     }
 
     pub fn list_notebooks(&self) -> CoreResult<Vec<Notebook>> {
+        self.list_notebooks_for_user(OWNER_USER_ID)
+    }
+
+    pub fn list_notebooks_for_user(&self, user_id: &str) -> CoreResult<Vec<Notebook>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let family_enabled: bool = db
+            .conn()
+            .query_row("SELECT enabled FROM family_config WHERE id = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            != 0;
+
         let mut stmt = db.conn().prepare(
-            "SELECT nb.id, nb.name, nb.sort,
-                    (SELECT count(*) FROM notes n WHERE n.notebook_id = nb.id AND n.deleted_at IS NULL)
-             FROM notebooks nb ORDER BY nb.sort ASC",
+            "SELECT nb.id, nb.name, nb.sort, COALESCE(nb.scope, 'personal') AS scope,
+                    CASE
+                      WHEN COALESCE(nb.scope, 'personal') = 'family' THEN (
+                        SELECT count(*) FROM notes n
+                        WHERE n.deleted_at IS NULL AND n.is_locked = 0
+                          AND n.visibility IN ('family_read', 'family_edit')
+                      )
+                      ELSE (
+                        SELECT count(*) FROM notes n
+                        WHERE n.notebook_id = nb.id AND n.deleted_at IS NULL AND n.owner_id = ?1
+                      )
+                    END AS note_count
+             FROM notebooks nb
+             WHERE COALESCE(nb.scope, 'personal') != 'family' OR ?2 = 1
+             ORDER BY nb.sort ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id, i64::from(family_enabled)], |r| {
             Ok(Notebook {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 sort: r.get(2)?,
-                note_count: r.get(3)?,
+                scope: r.get(3)?,
+                note_count: r.get(4)?,
             })
         })?;
         let mut out = Vec::new();
@@ -187,16 +330,22 @@ impl MotelyCore {
     }
 
     pub fn list_tags(&self) -> CoreResult<Vec<TagCount>> {
+        self.list_tags_for_user(OWNER_USER_ID)
+    }
+
+    pub fn list_tags_for_user(&self, user_id: &str) -> CoreResult<Vec<TagCount>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let mut stmt = db.conn().prepare(
             "SELECT nt.tag, count(*) AS cnt
              FROM note_tags nt
              JOIN notes n ON n.id = nt.note_id
-             WHERE n.deleted_at IS NULL AND n.is_locked = 0
+             WHERE n.deleted_at IS NULL
+               AND n.is_locked = 0
+               AND (n.owner_id = ?1 OR n.visibility IN ('family_read', 'family_edit'))
              GROUP BY nt.tag
              ORDER BY cnt DESC, nt.tag ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id], |r| {
             Ok(TagCount {
                 tag: r.get(0)?,
                 count: r.get(1)?,
@@ -215,18 +364,54 @@ impl MotelyCore {
         tag: Option<&str>,
         pinned_only: bool,
     ) -> CoreResult<Vec<NoteSummary>> {
+        self.list_notes_for_user(OWNER_USER_ID, true, notebook_id, tag, pinned_only, None)
+    }
+
+    pub fn list_notes_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        notebook_id: Option<&str>,
+        tag: Option<&str>,
+        pinned_only: bool,
+        scope: Option<&str>,
+    ) -> CoreResult<Vec<NoteSummary>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let mut sql = String::from(
             "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.updated_at,
                     EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 1),
-                    EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0)
-             FROM notes n WHERE n.deleted_at IS NULL",
+                    EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0),
+                    COALESCE(n.owner_id, 'owner'),
+                    COALESCE(uo.display_name, CASE WHEN COALESCE(n.owner_id, 'owner') = 'owner' THEN '主人' ELSE n.owner_id END),
+                    COALESCE(n.visibility, 'private'),
+                    n.last_editor_id,
+                    ue.display_name
+             FROM notes n
+             LEFT JOIN users uo ON uo.id = n.owner_id
+             LEFT JOIN users ue ON ue.id = n.last_editor_id
+             WHERE n.deleted_at IS NULL",
         );
         let mut bind_vals: Vec<String> = Vec::new();
-        if let Some(nb) = notebook_id {
-            sql.push_str(" AND n.notebook_id = ?");
+        if scope == Some("family") || notebook_id == Some(FAMILY_NOTEBOOK_ID) {
+            sql.push_str(" AND n.is_locked = 0 AND n.visibility IN ('family_read', 'family_edit')");
+        } else if scope == Some("mine") {
+            sql.push_str(" AND n.owner_id = ?");
+            bind_vals.push(user_id.to_string());
+            if let Some(nb) = notebook_id {
+                sql.push_str(" AND n.notebook_id = ?");
+                bind_vals.push(nb.to_string());
+            }
+        } else if let Some(nb) = notebook_id {
+            sql.push_str(" AND n.owner_id = ? AND n.notebook_id = ?");
+            bind_vals.push(user_id.to_string());
             bind_vals.push(nb.to_string());
+        } else {
+            sql.push_str(
+                " AND (n.owner_id = ? OR (n.is_locked = 0 AND n.visibility IN ('family_read', 'family_edit')))",
+            );
+            bind_vals.push(user_id.to_string());
         }
+
         if pinned_only {
             sql.push_str(" AND n.pinned = 1");
         }
@@ -249,22 +434,52 @@ impl MotelyCore {
                 r.get::<_, i64>(7)?,
                 r.get::<_, i64>(8)? != 0,
                 r.get::<_, i64>(9)? != 0,
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, Option<String>>(13)?,
+                r.get::<_, Option<String>>(14)?,
             ))
         })?;
 
         let mut summaries = Vec::new();
         for row in rows {
-            let (id, nb_id, title, body_md, is_locked, pinned, version, updated_at, has_image, has_file) = row?;
+            let (
+                id,
+                nb_id,
+                title,
+                body_md,
+                is_locked,
+                pinned,
+                version,
+                updated_at,
+                has_image,
+                has_file,
+                owner_id,
+                owner_name,
+                visibility,
+                last_editor_id,
+                last_editor_name,
+            ) = row?;
+            let is_author = owner_id == user_id;
+            let visible_body = if !is_locked && !is_author {
+                sanitize_secret_refs(&body_md)
+            } else {
+                body_md.clone()
+            };
             let tags = if is_locked {
                 Vec::new()
             } else {
-                extract_tags(&body_md)
+                extract_tags(&visible_body)
             };
             let excerpt = if is_locked {
                 "[已上锁的私密笔记]".to_string()
             } else {
-                make_excerpt(&body_md)
+                make_excerpt(&visible_body)
             };
+            let can_edit = can_edit_note(&owner_id, &visibility, is_locked, user_id)
+                && (is_author || !contains_secret_ref(&body_md));
+            let can_delete = can_delete_note(&owner_id, &visibility, user_id, is_owner);
             summaries.push(NoteSummary {
                 id,
                 notebook_id: nb_id,
@@ -277,18 +492,33 @@ impl MotelyCore {
                 tags,
                 has_image: !is_locked && has_image,
                 has_file: !is_locked && has_file,
+                owner_id,
+                owner_name,
+                visibility,
+                last_editor_id,
+                last_editor_name,
+                can_edit,
+                can_delete,
             });
         }
         Ok(summaries)
     }
 
     pub fn list_trash(&self) -> CoreResult<Vec<NoteSummary>> {
+        self.list_trash_for_user(OWNER_USER_ID)
+    }
+
+    pub fn list_trash_for_user(&self, user_id: &str) -> CoreResult<Vec<NoteSummary>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let owner_name = user_display_name(db.conn(), user_id);
         let mut stmt = db.conn().prepare(
-            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at
-             FROM notes n WHERE n.deleted_at IS NOT NULL ORDER BY n.deleted_at DESC",
+            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at,
+                    COALESCE(n.visibility, 'private'), n.last_editor_id
+             FROM notes n
+             WHERE n.deleted_at IS NOT NULL AND n.owner_id = ?1
+             ORDER BY n.deleted_at DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id], |r| {
             let is_locked = r.get::<_, i64>(4)? != 0;
             let body_md: String = r.get(3)?;
             Ok(NoteSummary {
@@ -307,6 +537,13 @@ impl MotelyCore {
                 tags: if is_locked { Vec::new() } else { extract_tags(&body_md) },
                 has_image: false,
                 has_file: false,
+                owner_id: user_id.to_string(),
+                owner_name: owner_name.clone(),
+                visibility: r.get(8)?,
+                last_editor_id: r.get(9)?,
+                last_editor_name: None,
+                can_edit: true,
+                can_delete: true,
             })
         })?;
         let mut out = Vec::new();
@@ -317,9 +554,23 @@ impl MotelyCore {
     }
 
     pub fn create_note(&self, input: CreateNoteInput) -> CoreResult<Note> {
+        self.create_note_for_user(OWNER_USER_ID, true, input)
+    }
+
+    pub fn create_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        input: CreateNoteInput,
+    ) -> CoreResult<Note> {
         let now = Utc::now().timestamp_millis();
         let id = Uuid::new_v4().to_string();
         let notebook_id = input.notebook_id.unwrap_or_else(|| "inbox".to_string());
+        let visibility = match input.visibility.as_deref() {
+            Some(v) => validate_visibility(v)?.to_string(),
+            None if notebook_id == FAMILY_NOTEBOOK_ID => "family_edit".to_string(),
+            None => "private".to_string(),
+        };
 
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
@@ -340,8 +591,8 @@ impl MotelyCore {
             .unwrap_or(1);
 
         tx.execute(
-            "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?8)",
+            "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?9)",
             params![
                 &id,
                 &notebook_id,
@@ -350,12 +601,15 @@ impl MotelyCore {
                 i64::from(input.pinned),
                 next_seq,
                 now,
-                now
+                now,
+                user_id,
+                &visibility
             ],
         )?;
 
         sync_note_indexes(&tx, &id, &input.title, &input.body_md, false)?;
         let attachments = load_note_attachments(&tx, &id)?;
+        let owner_name = user_display_name(&tx, user_id);
         tx.commit()?;
 
         Ok(Note {
@@ -372,25 +626,60 @@ impl MotelyCore {
             updated_at: now,
             tags: extract_tags(&input.body_md),
             attachments,
+            owner_id: user_id.to_string(),
+            owner_name: owner_name.clone(),
+            visibility: visibility.clone(),
+            last_editor_id: Some(user_id.to_string()),
+            last_editor_name: Some(owner_name),
+            can_edit: true,
+            can_delete: can_delete_note(user_id, &visibility, user_id, is_owner),
         })
     }
 
     pub fn get_note(&self, id: &str) -> CoreResult<Note> {
+        self.get_note_for_user(OWNER_USER_ID, true, id)
+    }
+
+    pub fn get_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+    ) -> CoreResult<Note> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let mut note = db
             .conn()
             .query_row(
-                "SELECT id, notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at
-                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.enc_nonce, n.pinned, n.version, n.sync_seq, n.created_at, n.updated_at,
+                        COALESCE(n.owner_id, 'owner'),
+                        COALESCE(uo.display_name, CASE WHEN COALESCE(n.owner_id, 'owner') = 'owner' THEN '主人' ELSE n.owner_id END),
+                        COALESCE(n.visibility, 'private'),
+                        n.last_editor_id,
+                        ue.display_name
+                 FROM notes n
+                 LEFT JOIN users uo ON uo.id = n.owner_id
+                 LEFT JOIN users ue ON ue.id = n.last_editor_id
+                 WHERE n.id = ?1 AND n.deleted_at IS NULL",
                 params![id],
                 |r| {
                     let is_locked = r.get::<_, i64>(4)? != 0;
-                    let body_md: String = r.get(3)?;
+                    let raw_body: String = r.get(3)?;
+                    let owner_id: String = r.get(11)?;
+                    let visibility: String = r.get(13)?;
+                    let is_author = owner_id == user_id;
+                    let body_md = if !is_locked && !is_author {
+                        sanitize_secret_refs(&raw_body)
+                    } else {
+                        raw_body.clone()
+                    };
                     let tags = if is_locked {
                         Vec::new()
                     } else {
                         extract_tags(&body_md)
                     };
+                    let can_edit = can_edit_note(&owner_id, &visibility, is_locked, user_id)
+                        && (is_author || !contains_secret_ref(&raw_body));
+                    let can_delete = can_delete_note(&owner_id, &visibility, user_id, is_owner);
                     Ok(Note {
                         id: r.get(0)?,
                         notebook_id: r.get(1)?,
@@ -405,6 +694,13 @@ impl MotelyCore {
                         updated_at: r.get(10)?,
                         tags,
                         attachments: Vec::new(),
+                        owner_id,
+                        owner_name: r.get(12)?,
+                        visibility,
+                        last_editor_id: r.get(14)?,
+                        last_editor_name: r.get(15)?,
+                        can_edit,
+                        can_delete,
                     })
                 },
             )
@@ -414,18 +710,34 @@ impl MotelyCore {
                 }
                 other => CoreError::Db(other),
             })?;
+
+        if !can_view_note(&note.owner_id, &note.visibility, note.is_locked, user_id) {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
+
         note.attachments = load_note_attachments(db.conn(), &note.id)?;
         Ok(note)
     }
 
     pub fn update_note(&self, id: &str, input: UpdateNoteInput) -> CoreResult<Note> {
+        self.update_note_for_user(OWNER_USER_ID, true, id, input)
+    }
+
+    pub fn update_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+        input: UpdateNoteInput,
+    ) -> CoreResult<Note> {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
         let cur = tx
             .query_row(
-                "SELECT notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at
+                "SELECT notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at,
+                        COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
@@ -438,6 +750,8 @@ impl MotelyCore {
                         r.get::<_, i64>(5)? != 0,
                         r.get::<_, i64>(6)?,
                         r.get::<_, i64>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, String>(9)?,
                     ))
                 },
             )
@@ -448,14 +762,65 @@ impl MotelyCore {
                 other => CoreError::Db(other),
             })?;
 
-        let (cur_nb, cur_title, cur_body, is_locked, enc_nonce, cur_pinned, cur_ver, created_at) =
-            cur;
+        let (
+            cur_nb,
+            cur_title,
+            cur_body,
+            is_locked,
+            enc_nonce,
+            cur_pinned,
+            cur_ver,
+            created_at,
+            owner_id,
+            cur_visibility,
+        ) = cur;
+
+        if !can_view_note(&owner_id, &cur_visibility, is_locked, user_id) {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
+        if !can_edit_note(&owner_id, &cur_visibility, is_locked, user_id) {
+            return Err(CoreError::Forbidden("该笔记为家庭只读共享，仅作者可编辑".into()));
+        }
+        if owner_id != user_id && contains_secret_ref(&cur_body) {
+            return Err(CoreError::Forbidden(
+                "该笔记包含作者的保险库私密引用，仅作者本人可编辑".into(),
+            ));
+        }
+
+        if let Some(ref req_vis) = input.visibility {
+            let validated = validate_visibility(req_vis)?;
+            if validated != cur_visibility && owner_id != user_id {
+                return Err(CoreError::Forbidden("仅笔记作者可调整共享范围".into()));
+            }
+            if is_locked && validated != "private" {
+                return Err(CoreError::InvalidInput(
+                    "已上锁的 E2EE 私密笔记不能设为家庭共享".into(),
+                ));
+            }
+        }
+
+        if let Some(ref req_nb) = input.notebook_id {
+            if req_nb != &cur_nb && owner_id != user_id {
+                return Err(CoreError::Forbidden("仅笔记作者可移动所属笔记本".into()));
+            }
+        }
 
         if cur_ver != input.base_version {
             return Err(CoreError::VersionConflict { current: cur_ver });
         }
 
         let new_nb = input.notebook_id.unwrap_or(cur_nb);
+        let new_visibility = match input.visibility.as_deref() {
+            Some(v) => validate_visibility(v)?.to_string(),
+            None if !is_locked
+                && new_nb == FAMILY_NOTEBOOK_ID
+                && cur_visibility == "private"
+                && owner_id == user_id =>
+            {
+                "family_edit".to_string()
+            }
+            None => cur_visibility,
+        };
         let new_title = input.title.unwrap_or(cur_title);
         let new_body = input.body_md.unwrap_or_else(|| cur_body.clone());
         let new_nonce = if is_locked {
@@ -463,7 +828,11 @@ impl MotelyCore {
         } else {
             None
         };
-        let new_pinned = input.pinned.unwrap_or(cur_pinned);
+        let new_pinned = if owner_id == user_id {
+            input.pinned.unwrap_or(cur_pinned)
+        } else {
+            cur_pinned
+        };
         let new_ver = cur_ver + 1;
         let next_seq: i64 = tx
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
@@ -474,15 +843,15 @@ impl MotelyCore {
         // 未上锁笔记生成版本历史快照（若正文有变化）
         if !is_locked && new_body != cur_body {
             tx.execute(
-                "INSERT INTO note_revisions (id, note_id, body_md, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![Uuid::new_v4().to_string(), id, &cur_body, now],
+                "INSERT INTO note_revisions (id, note_id, body_md, created_at, editor_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![Uuid::new_v4().to_string(), id, &cur_body, now, user_id],
             )?;
         }
 
         tx.execute(
             "UPDATE notes
-             SET notebook_id = ?1, title = ?2, body_md = ?3, enc_nonce = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8
-             WHERE id = ?9",
+             SET notebook_id = ?1, title = ?2, body_md = ?3, enc_nonce = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8, visibility = ?9, last_editor_id = ?10
+             WHERE id = ?11",
             params![
                 &new_nb,
                 &new_title,
@@ -492,12 +861,16 @@ impl MotelyCore {
                 new_ver,
                 next_seq,
                 now,
+                &new_visibility,
+                user_id,
                 id
             ],
         )?;
 
         sync_note_indexes(&tx, id, &new_title, &new_body, is_locked)?;
         let attachments = load_note_attachments(&tx, id)?;
+        let owner_name = user_display_name(&tx, &owner_id);
+        let editor_name = user_display_name(&tx, user_id);
         tx.commit()?;
 
         let tags = if is_locked {
@@ -519,11 +892,28 @@ impl MotelyCore {
             updated_at: now,
             tags,
             attachments,
+            can_edit: can_edit_note(&owner_id, &new_visibility, is_locked, user_id),
+            can_delete: can_delete_note(&owner_id, &new_visibility, user_id, is_owner),
+            owner_id,
+            owner_name,
+            visibility: new_visibility,
+            last_editor_id: Some(user_id.to_string()),
+            last_editor_name: Some(editor_name),
         })
     }
 
     /// 将普通笔记转为客户端 E2EE 私密笔记：存储密文并立即抹除服务端索引、标签与明文历史
     pub fn lock_note(&self, id: &str, input: LockNoteInput) -> CoreResult<Note> {
+        self.lock_note_for_user(OWNER_USER_ID, true, id, input)
+    }
+
+    pub fn lock_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+        input: LockNoteInput,
+    ) -> CoreResult<Note> {
         let nonce_bytes = hex::decode(input.enc_nonce.trim())
             .map_err(|e| CoreError::InvalidInput(format!("enc_nonce 格式无效: {e}")))?;
         if nonce_bytes.len() != 12 {
@@ -537,18 +927,33 @@ impl MotelyCore {
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let (notebook_id, cur_ver, pinned, created_at) = tx
+        let (notebook_id, cur_ver, pinned, created_at, owner_id, cur_vis) = tx
             .query_row(
-                "SELECT notebook_id, version, pinned, created_at
+                "SELECT notebook_id, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, i64>(3)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                },
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("笔记不存在: {id}")),
                 other => CoreError::Db(other),
             })?;
 
+        if !can_view_note(&owner_id, &cur_vis, false, user_id) {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
+        if owner_id != user_id {
+            return Err(CoreError::Forbidden("仅笔记作者本人可将笔记设为私密加密".into()));
+        }
         if cur_ver != input.base_version {
             return Err(CoreError::VersionConflict { current: cur_ver });
         }
@@ -564,9 +969,18 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET title = ?1, body_md = ?2, is_locked = 1, enc_nonce = ?3, version = ?4, sync_seq = ?5, updated_at = ?6
-             WHERE id = ?7",
-            params![&placeholder, &input.ciphertext, &input.enc_nonce, new_ver, next_seq, now, id],
+             SET title = ?1, body_md = ?2, is_locked = 1, enc_nonce = ?3, version = ?4, sync_seq = ?5, updated_at = ?6, visibility = 'private', last_editor_id = ?7
+             WHERE id = ?8",
+            params![
+                &placeholder,
+                &input.ciphertext,
+                &input.enc_nonce,
+                new_ver,
+                next_seq,
+                now,
+                user_id,
+                id
+            ],
         )?;
 
         // 抹除服务端残留明文快照、全文索引、标签与明文附件关联
@@ -574,6 +988,7 @@ impl MotelyCore {
         tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![id])?;
         tx.execute("DELETE FROM note_revisions WHERE note_id = ?1", params![id])?;
         tx.execute("DELETE FROM note_attachments WHERE note_id = ?1", params![id])?;
+        let owner_name = user_display_name(&tx, &owner_id);
         tx.commit()?;
 
         Ok(Note {
@@ -590,18 +1005,35 @@ impl MotelyCore {
             updated_at: now,
             tags: Vec::new(),
             attachments: Vec::new(),
+            owner_id: owner_id.clone(),
+            owner_name: owner_name.clone(),
+            visibility: "private".to_string(),
+            last_editor_id: Some(user_id.to_string()),
+            last_editor_name: Some(owner_name),
+            can_edit: true,
+            can_delete: can_delete_note(&owner_id, "private", user_id, is_owner),
         })
     }
 
     /// 将私密笔记解除上锁恢复为普通笔记，并重建服务端全文索引与标签
     pub fn unlock_note(&self, id: &str, input: UnlockNoteInput) -> CoreResult<Note> {
+        self.unlock_note_for_user(OWNER_USER_ID, true, id, input)
+    }
+
+    pub fn unlock_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+        input: UnlockNoteInput,
+    ) -> CoreResult<Note> {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let (notebook_id, is_locked, cur_ver, pinned, created_at) = tx
+        let (notebook_id, is_locked, cur_ver, pinned, created_at, owner_id, visibility) = tx
             .query_row(
-                "SELECT notebook_id, is_locked, version, pinned, created_at
+                "SELECT notebook_id, is_locked, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
@@ -611,6 +1043,8 @@ impl MotelyCore {
                         r.get::<_, i64>(2)?,
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
                     ))
                 },
             )
@@ -619,6 +1053,9 @@ impl MotelyCore {
                 other => CoreError::Db(other),
             })?;
 
+        if owner_id != user_id {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
         if !is_locked {
             return Err(CoreError::InvalidInput("该笔记未处于上锁状态".into()));
         }
@@ -633,13 +1070,14 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET title = ?1, body_md = ?2, is_locked = 0, enc_nonce = NULL, version = ?3, sync_seq = ?4, updated_at = ?5
-             WHERE id = ?6",
-            params![&input.title, &input.body_md, new_ver, next_seq, now, id],
+             SET title = ?1, body_md = ?2, is_locked = 0, enc_nonce = NULL, version = ?3, sync_seq = ?4, updated_at = ?5, last_editor_id = ?6
+             WHERE id = ?7",
+            params![&input.title, &input.body_md, new_ver, next_seq, now, user_id, id],
         )?;
 
         sync_note_indexes(&tx, id, &input.title, &input.body_md, false)?;
         let attachments = load_note_attachments(&tx, id)?;
+        let owner_name = user_display_name(&tx, &owner_id);
         tx.commit()?;
 
         Ok(Note {
@@ -656,21 +1094,65 @@ impl MotelyCore {
             updated_at: now,
             tags: extract_tags(&input.body_md),
             attachments,
+            owner_id: owner_id.clone(),
+            owner_name: owner_name.clone(),
+            visibility: visibility.clone(),
+            last_editor_id: Some(user_id.to_string()),
+            last_editor_name: Some(owner_name),
+            can_edit: true,
+            can_delete: can_delete_note(&owner_id, &visibility, user_id, is_owner),
         })
     }
 
     pub fn list_revisions(&self, note_id: &str) -> CoreResult<Vec<NoteRevision>> {
+        self.list_revisions_for_user(OWNER_USER_ID, note_id)
+    }
+
+    pub fn list_revisions_for_user(
+        &self,
+        user_id: &str,
+        note_id: &str,
+    ) -> CoreResult<Vec<NoteRevision>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let (owner_id, visibility, is_locked) = db
+            .conn()
+            .query_row(
+                "SELECT COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private'), is_locked
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![note_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("笔记不存在: {note_id}"))
+                }
+                other => CoreError::Db(other),
+            })?;
+        if !can_view_note(&owner_id, &visibility, is_locked, user_id) {
+            return Err(CoreError::NotFound(format!("笔记不存在: {note_id}")));
+        }
+
         let mut stmt = db.conn().prepare(
-            "SELECT id, note_id, body_md, created_at
-             FROM note_revisions WHERE note_id = ?1 ORDER BY created_at DESC LIMIT 50",
+            "SELECT nr.id, nr.note_id, nr.body_md, nr.created_at, nr.editor_id, u.display_name
+             FROM note_revisions nr
+             LEFT JOIN users u ON u.id = nr.editor_id
+             WHERE nr.note_id = ?1
+             ORDER BY nr.created_at DESC LIMIT 50",
         )?;
         let rows = stmt.query_map(params![note_id], |r| {
+            let raw_body: String = r.get(2)?;
+            let body_md = if owner_id != user_id {
+                sanitize_secret_refs(&raw_body)
+            } else {
+                raw_body
+            };
             Ok(NoteRevision {
                 id: r.get(0)?,
                 note_id: r.get(1)?,
-                body_md: r.get(2)?,
+                body_md,
                 created_at: r.get(3)?,
+                editor_id: r.get(4)?,
+                editor_name: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -681,8 +1163,39 @@ impl MotelyCore {
     }
 
     pub fn restore_revision(&self, note_id: &str, rev_id: &str, base_version: i64) -> CoreResult<Note> {
+        self.restore_revision_for_user(OWNER_USER_ID, true, note_id, rev_id, base_version)
+    }
+
+    pub fn restore_revision_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        note_id: &str,
+        rev_id: &str,
+        base_version: i64,
+    ) -> CoreResult<Note> {
         let target_body: String = {
             let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let (owner_id, visibility, is_locked) = db
+                .conn()
+                .query_row(
+                    "SELECT COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private'), is_locked
+                     FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                    params![note_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)),
+                )
+                .map_err(|e| match e {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        CoreError::NotFound(format!("笔记不存在: {note_id}"))
+                    }
+                    other => CoreError::Db(other),
+                })?;
+            if !can_view_note(&owner_id, &visibility, is_locked, user_id) {
+                return Err(CoreError::NotFound(format!("笔记不存在: {note_id}")));
+            }
+            if !can_edit_note(&owner_id, &visibility, is_locked, user_id) {
+                return Err(CoreError::Forbidden("该笔记为家庭只读共享，无权恢复历史版本".into()));
+            }
             db.conn()
                 .query_row(
                     "SELECT body_md FROM note_revisions WHERE id = ?1 AND note_id = ?2",
@@ -696,7 +1209,9 @@ impl MotelyCore {
                     other => CoreError::Db(other),
                 })?
         };
-        self.update_note(
+        self.update_note_for_user(
+            user_id,
+            is_owner,
             note_id,
             UpdateNoteInput {
                 notebook_id: None,
@@ -704,40 +1219,78 @@ impl MotelyCore {
                 body_md: Some(target_body),
                 enc_nonce: None,
                 pinned: None,
+                visibility: None,
                 base_version,
             },
         )
     }
 
     pub fn delete_note(&self, id: &str) -> CoreResult<()> {
+        self.delete_note_for_user(OWNER_USER_ID, true, id)
+    }
+
+    pub fn delete_note_for_user(&self, user_id: &str, is_owner: bool, id: &str) -> CoreResult<()> {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
+        let (owner_id, visibility, is_locked) = tx
+            .query_row(
+                "SELECT COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private'), is_locked
+                 FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound(format!("笔记不存在: {id}")),
+                other => CoreError::Db(other),
+            })?;
+        if !can_view_note(&owner_id, &visibility, is_locked, user_id) {
+            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
+        }
+        if !can_delete_note(&owner_id, &visibility, user_id, is_owner) {
+            return Err(CoreError::Forbidden("仅笔记作者或房主可删除该笔记".into()));
+        }
+
         let next_seq: i64 = tx
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
             .unwrap_or(1);
-        let affected = tx.execute(
+        tx.execute(
             "UPDATE notes SET deleted_at = ?1, updated_at = ?1, sync_seq = ?2 WHERE id = ?3 AND deleted_at IS NULL",
             params![now, next_seq, id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
-        }
         tx.execute("DELETE FROM blocks_fts WHERE note_id = ?1", params![id])?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn restore_note(&self, id: &str) -> CoreResult<Note> {
+        self.restore_note_for_user(OWNER_USER_ID, true, id)
+    }
+
+    pub fn restore_note_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+    ) -> CoreResult<Note> {
         let now = Utc::now().timestamp_millis();
         {
             let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
             let tx = db.conn_mut().transaction()?;
-            let (title, body_md, is_locked) = tx
+            let (title, body_md, is_locked, owner_id, visibility) = tx
                 .query_row(
-                    "SELECT title, body_md, is_locked FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
+                    "SELECT title, body_md, is_locked, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
+                     FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
                     params![id],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)? != 0,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    },
                 )
                 .map_err(|e| match e {
                     rusqlite::Error::QueryReturnedNoRows => {
@@ -745,6 +1298,9 @@ impl MotelyCore {
                     }
                     other => CoreError::Db(other),
                 })?;
+            if !can_delete_note(&owner_id, &visibility, user_id, is_owner) {
+                return Err(CoreError::NotFound(format!("回收站中未找到该笔记: {id}")));
+            }
 
             let next_seq: i64 = tx
                 .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
@@ -756,31 +1312,62 @@ impl MotelyCore {
             sync_note_indexes(&tx, id, &title, &body_md, is_locked)?;
             tx.commit()?;
         }
-        self.get_note(id)
+        self.get_note_for_user(user_id, is_owner, id)
     }
 
     pub fn purge_note(&self, id: &str) -> CoreResult<()> {
+        self.purge_note_for_user(OWNER_USER_ID, true, id)
+    }
+
+    pub fn purge_note_for_user(&self, user_id: &str, is_owner: bool, id: &str) -> CoreResult<()> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let affected = db.conn().execute(
+        let (owner_id, visibility) = db
+            .conn()
+            .query_row(
+                "SELECT COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
+                 FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
+                params![id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("回收站中未找到该笔记: {id}"))
+                }
+                other => CoreError::Db(other),
+            })?;
+        if !can_delete_note(&owner_id, &visibility, user_id, is_owner) {
+            return Err(CoreError::NotFound(format!("回收站中未找到该笔记: {id}")));
+        }
+
+        db.conn().execute(
             "DELETE FROM notes WHERE id = ?1 AND deleted_at IS NOT NULL",
             params![id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound(format!("回收站中未找到该笔记: {id}")));
-        }
         Ok(())
     }
 
     /// 全文检索：支持 `#标签` / `in:笔记本` / `has:image` / `has:file` / `is:pinned` 与 CJK 1~N 字精确短语匹配
     pub fn search(&self, raw_query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
+        self.search_for_user(OWNER_USER_ID, raw_query, limit)
+    }
+
+    pub fn search_for_user(
+        &self,
+        user_id: &str,
+        raw_query: &str,
+        limit: usize,
+    ) -> CoreResult<Vec<SearchHit>> {
         let parsed = parse_search_query(raw_query);
         let fts_q = build_fts_query(&parsed.text);
         if fts_q.is_empty() && !parsed.has_filters() {
             return Ok(Vec::new());
         }
 
-        let mut filter_sql = String::new();
-        let mut filter_params: Vec<rusqlite::types::Value> = Vec::new();
+        let mut filter_sql = String::from(
+            " AND (n.owner_id = ? OR n.visibility IN ('family_read', 'family_edit'))",
+        );
+        let mut filter_params: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Text(user_id.to_string())];
         for tag in &parsed.tags {
             filter_sql.push_str(" AND EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = n.id AND nt.tag = ?)");
             filter_params.push(rusqlite::types::Value::Text(tag.clone()));
@@ -803,7 +1390,7 @@ impl MotelyCore {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         if fts_q.is_empty() {
             let sql = format!(
-                "SELECT n.id, n.notebook_id, n.title, n.body_md
+                "SELECT n.id, n.notebook_id, n.title, n.body_md, COALESCE(n.owner_id, 'owner')
                  FROM notes n
                  WHERE n.deleted_at IS NULL AND n.is_locked = 0 {filter_sql}
                  ORDER BY n.pinned DESC, n.updated_at DESC
@@ -812,14 +1399,20 @@ impl MotelyCore {
             filter_params.push(rusqlite::types::Value::Integer(limit as i64));
             let mut stmt = db.conn().prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(filter_params.iter()), |r| {
-                let body_md: String = r.get(3)?;
+                let raw_body: String = r.get(3)?;
+                let note_owner: String = r.get(4)?;
+                let safe_body = if note_owner != user_id {
+                    sanitize_secret_refs(&raw_body)
+                } else {
+                    raw_body
+                };
                 Ok(SearchHit {
                     note_id: r.get(0)?,
                     notebook_id: r.get(1)?,
                     title: r.get(2)?,
                     heading: String::new(),
                     line_no: 1,
-                    snippet: make_excerpt(&body_md),
+                    snippet: make_excerpt(&safe_body),
                     score: 1.0,
                 })
             })?;
@@ -833,7 +1426,8 @@ impl MotelyCore {
         let sql = format!(
             "SELECT f.note_id, n.notebook_id, n.title, f.heading, f.line_no,
                     snippet(blocks_fts, 4, '[[', ']]', '…', 16),
-                    bm25(blocks_fts, 10.0, 4.0, 1.0) AS rank
+                    bm25(blocks_fts, 10.0, 4.0, 1.0) AS rank,
+                    COALESCE(n.owner_id, 'owner')
              FROM blocks_fts f
              JOIN notes n ON n.id = f.note_id
              WHERE blocks_fts MATCH ? AND n.deleted_at IS NULL AND n.is_locked = 0 {filter_sql}
@@ -848,13 +1442,19 @@ impl MotelyCore {
         let mut stmt = db.conn().prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(params_vec.iter()), |r| {
             let raw_snip: String = r.get(5)?;
+            let note_owner: String = r.get(7)?;
+            let safe_snip = if note_owner != user_id {
+                sanitize_secret_refs(&compact_cjk_spaces(&raw_snip))
+            } else {
+                compact_cjk_spaces(&raw_snip)
+            };
             Ok(SearchHit {
                 note_id: r.get(0)?,
                 notebook_id: r.get(1)?,
                 title: r.get(2)?,
                 heading: r.get(3)?,
                 line_no: r.get(4)?,
-                snippet: compact_cjk_spaces(&raw_snip),
+                snippet: safe_snip,
                 score: -r.get::<_, f64>(6)?,
             })
         })?;
@@ -912,6 +1512,10 @@ impl MotelyCore {
                 now
             ],
         )?;
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachment_owners (sha256, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![&sha256, OWNER_USER_ID, now],
+        )?;
 
         self.get_attachment_meta_inner(db.conn(), &sha256)
     }
@@ -960,8 +1564,54 @@ impl MotelyCore {
                 now
             ],
         )?;
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachment_owners (sha256, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![&sha256, OWNER_USER_ID, now],
+        )?;
 
         self.get_attachment_meta_inner(db.conn(), &sha256)
+    }
+
+    pub fn register_attachment_owner(&self, sha256: &str, user_id: &str) -> CoreResult<()> {
+        validate_sha256(sha256)?;
+        let now = Utc::now().timestamp_millis();
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachment_owners (sha256, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![sha256, user_id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn can_user_access_attachment(&self, user_id: &str, sha256: &str) -> CoreResult<bool> {
+        validate_sha256(sha256)?;
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let owns: i64 = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM attachment_owners WHERE sha256 = ?1 AND user_id = ?2",
+                params![sha256, user_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if owns > 0 {
+            return Ok(true);
+        }
+        let shared: i64 = db
+            .conn()
+            .query_row(
+                "SELECT count(*)
+                 FROM note_attachments na
+                 JOIN notes n ON n.id = na.note_id
+                 WHERE na.sha256 = ?1
+                   AND n.deleted_at IS NULL
+                   AND n.is_locked = 0
+                   AND n.visibility IN ('family_read', 'family_edit')",
+                params![sha256],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(shared > 0)
     }
 
     pub fn get_attachment_meta(&self, sha256: &str) -> CoreResult<AttachmentMeta> {
@@ -1350,6 +2000,7 @@ mod tests {
                 title: "机密验证".into(),
                 body_md: "内容".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         }
@@ -1385,6 +2036,7 @@ mod tests {
             title: "京都冬季旅行".into(),
             body_md: "#旅行\n\n第一段闲聊。\n\n## 安全事项\n记得把密码锁进保险库。\n\nRust FTS5 测试。".into(),
             pinned: false,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1413,6 +2065,7 @@ mod tests {
                 title: "初稿".into(),
                 body_md: "#rust\n\n正文内容".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(n.version, 1);
@@ -1428,6 +2081,7 @@ mod tests {
                     enc_nonce: None,
                     pinned: Some(true),
                     base_version: 1,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -1444,6 +2098,7 @@ mod tests {
                     enc_nonce: None,
                     pinned: None,
                     base_version: 1,
+                    ..Default::default()
                 },
             )
             .unwrap_err();
@@ -1499,6 +2154,7 @@ mod tests {
                 title: "项目规划".into(),
                 body_md: format!("#架构\n\n第一版正文\n\n![图](attachment://{})\n", png.sha256),
                 pinned: true,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(n.attachments.len(), 1);
@@ -1513,6 +2169,7 @@ mod tests {
                     enc_nonce: None,
                     pinned: None,
                     base_version: 1,
+                    ..Default::default()
                 },
             )
             .unwrap();

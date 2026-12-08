@@ -18,6 +18,8 @@ interface Props {
   note: NoteSummary;
   active: boolean;
   opening: boolean;
+  familyEnabled?: boolean;
+  currentUserId?: string;
   /** 是否允许左滑露出删除按钮（仅移动端启用） */
   enableSwipeDelete?: boolean;
   /** 是否处于滑开状态（由列表统一管理，保证同时只有一条滑开） */
@@ -36,6 +38,8 @@ export function NoteListItem({
   note,
   active,
   opening,
+  familyEnabled = false,
+  currentUserId,
   enableSwipeDelete = false,
   swiped,
   fmtTime,
@@ -44,15 +48,16 @@ export function NoteListItem({
   onRequestDelete,
   onContextMenu,
 }: Props) {
-  const [offset, setOffset] = useState(enableSwipeDelete && swiped ? -ACTION_WIDTH : 0);
+  const canSwipeDelete = enableSwipeDelete && note.can_delete !== false;
+  const [offset, setOffset] = useState(canSwipeDelete && swiped ? -ACTION_WIDTH : 0);
   const [dragging, setDragging] = useState(false);
   const offsetRef = useRef(offset);
   const dragRef = useRef<{ x: number; y: number; axis: 'x' | 'y' | null } | null>(null);
-  const swipedRef = useRef(enableSwipeDelete && swiped);
+  const swipedRef = useRef(canSwipeDelete && swiped);
   // 记录最近一次横向手势的时间，用于忽略紧随其后的 click
   const lastGestureRef = useRef(0);
 
-  swipedRef.current = enableSwipeDelete && swiped;
+  swipedRef.current = canSwipeDelete && swiped;
 
   const applyOffset = (v: number) => {
     offsetRef.current = v;
@@ -61,24 +66,24 @@ export function NoteListItem({
 
   // 上层统一管理滑开状态（或从移动端切换回桌面端时收起），这里同步视觉位移
   useEffect(() => {
-    if (!enableSwipeDelete) {
+    if (!canSwipeDelete) {
       dragRef.current = null;
       setDragging(false);
       applyOffset(0);
       return;
     }
     applyOffset(swiped ? -ACTION_WIDTH : 0);
-  }, [enableSwipeDelete, swiped]);
+  }, [canSwipeDelete, swiped]);
 
   const handleTouchStart = (e: ReactTouchEvent) => {
-    if (!enableSwipeDelete) return;
+    if (!canSwipeDelete) return;
     const t = e.touches[0];
     if (!t) return;
     dragRef.current = { x: t.clientX, y: t.clientY, axis: null };
   };
 
   const handleTouchMove = (e: ReactTouchEvent) => {
-    if (!enableSwipeDelete) return;
+    if (!canSwipeDelete) return;
     const drag = dragRef.current;
     const t = e.touches[0];
     if (!drag || !t) return;
@@ -97,7 +102,7 @@ export function NoteListItem({
   };
 
   const handleTouchEnd = () => {
-    if (!enableSwipeDelete) return;
+    if (!canSwipeDelete) return;
     const drag = dragRef.current;
     dragRef.current = null;
     setDragging(false);
@@ -109,7 +114,7 @@ export function NoteListItem({
   };
 
   const handleClick = () => {
-    if (!enableSwipeDelete) {
+    if (!canSwipeDelete) {
       onOpen(note.id);
       return;
     }
@@ -130,11 +135,15 @@ export function NoteListItem({
     onRequestDelete(note);
   };
 
-  const swipeRevealed = enableSwipeDelete && (offset < -1 || swiped);
+  const swipeRevealed = canSwipeDelete && (offset < -1 || swiped);
+  const showFamilyBadge = familyEnabled && note.visibility && note.visibility !== 'private';
+  const fromOtherMember = Boolean(
+    showFamilyBadge && note.owner_id && currentUserId && note.owner_id !== currentUserId,
+  );
 
   return (
     <div className={`nl-swipe${swipeRevealed ? ' swipe-revealed' : ''}`}>
-      {enableSwipeDelete && (
+      {canSwipeDelete && (
         <button
           type="button"
           className="nl-swipe-action"
@@ -147,12 +156,12 @@ export function NoteListItem({
       )}
       <div
         className={`nl-item${active ? ' on' : ''}${opening ? ' loading' : ''}${dragging ? ' dragging' : ''}`}
-        style={{ '--swipe-x': enableSwipeDelete ? `${offset}px` : '0px' } as CSSProperties}
+        style={{ '--swipe-x': canSwipeDelete ? `${offset}px` : '0px' } as CSSProperties}
         onClick={handleClick}
-        onTouchStart={enableSwipeDelete ? handleTouchStart : undefined}
-        onTouchMove={enableSwipeDelete ? handleTouchMove : undefined}
-        onTouchEnd={enableSwipeDelete ? handleTouchEnd : undefined}
-        onTouchCancel={enableSwipeDelete ? handleTouchEnd : undefined}
+        onTouchStart={canSwipeDelete ? handleTouchStart : undefined}
+        onTouchMove={canSwipeDelete ? handleTouchMove : undefined}
+        onTouchEnd={canSwipeDelete ? handleTouchEnd : undefined}
+        onTouchCancel={canSwipeDelete ? handleTouchEnd : undefined}
         onContextMenu={(e) => onContextMenu(e, note)}
       >
         <h4>
@@ -164,6 +173,14 @@ export function NoteListItem({
         <p>{note.excerpt || '空白笔记'}</p>
         <div className="nl-meta">
           <span>{fmtTime(note.updated_at)}</span>
+          {showFamilyBadge && (
+            <span className={`fam-pill ${note.visibility === 'family_edit' ? 'edit' : 'read'}`}>
+              {note.visibility === 'family_edit' ? '家庭协作' : '家庭只读'}
+            </span>
+          )}
+          {fromOtherMember && note.owner_name && (
+            <span className="fam-owner-tag">来自 {note.owner_name}</span>
+          )}
           {note.is_locked && <span>E2EE</span>}
           {note.tags[0] && <span>#{note.tags[0]}</span>}
           {note.has_image && <span>IMG</span>}

@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 
-use motely_auth::audit::record_audit;
+use motely_auth::audit::record_audit_for_user;
 use motely_core::model::CoreError;
 use motely_core::sync::SyncPushRequest;
 
@@ -26,11 +26,14 @@ pub struct SyncPullQuery {
 /// 增量拉取笔记与保险库自指定游标之后的变更（含墓碑）
 pub async fn sync_pull(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Query(q): Query<SyncPullQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
     let res = tokio::task::spawn_blocking(move || {
-        core.sync_pull(q.note_since, q.vault_since, q.limit)
+        core.sync_pull_for_user(&uid, is_owner, q.note_since, q.vault_since, q.limit)
     })
     .await
     .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
@@ -45,7 +48,9 @@ pub async fn sync_push(
     Json(req): Json<SyncPushRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let res = tokio::task::spawn_blocking(move || core.sync_push(req))
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let res = tokio::task::spawn_blocking(move || core.sync_push_for_user(&uid, is_owner, req))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
 
@@ -57,8 +62,9 @@ pub async fn sync_push(
             res.conflicts.len()
         );
         if let Ok(db) = st.core.db().lock() {
-            let _ = record_audit(
+            let _ = record_audit_for_user(
                 db.conn(),
+                Some(&session.user_id),
                 &msg,
                 Some(&session.device_id),
                 Some(&ip),

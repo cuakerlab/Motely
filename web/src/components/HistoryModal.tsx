@@ -5,11 +5,12 @@ import { api, NoteRevision } from '../api/client';
 interface Props {
   open: boolean;
   noteId: string | null;
+  canRestore?: boolean;
   onClose: () => void;
   onRestore: (revId: string) => Promise<void>;
 }
 
-export function HistoryModal({ open, noteId, onClose, onRestore }: Props) {
+export function HistoryModal({ open, noteId, canRestore = true, onClose, onRestore }: Props) {
   const [revs, setRevs] = useState<NoteRevision[]>([]);
   const [selected, setSelected] = useState<NoteRevision | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,19 +64,22 @@ export function HistoryModal({ open, noteId, onClose, onRestore }: Props) {
                 >
                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
                     {new Date(r.created_at).toLocaleString()}
+                    {r.editor_name ? ` · ${r.editor_name}` : ''}
                   </span>
                   <span style={{ flex: 1, fontSize: 12.5, color: 'var(--faint)' }}>
                     {r.body_md.length} 字符
                   </span>
-                  <button
-                    className="btn-ghost"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void onRestore(r.id);
-                    }}
-                  >
-                    恢复此版本
-                  </button>
+                  {canRestore && (
+                    <button
+                      className="btn-ghost"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void onRestore(r.id);
+                      }}
+                    >
+                      恢复此版本
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

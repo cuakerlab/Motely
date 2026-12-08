@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod drop;
+pub mod family;
 pub mod mcp;
 pub mod ops;
 pub mod share;
@@ -8,12 +9,14 @@ pub mod updates;
 pub mod vault;
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{Extension, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
+
+use crate::middleware::AuthedSession;
 
 use motely_auth::pairing::PairingManager;
 use motely_auth::ratelimit::LoginRateLimiter;
@@ -53,6 +56,10 @@ impl IntoResponse for ApiError {
                 json!({ "error": self.0.to_string(), "current_version": current }),
             ),
             CoreError::NotFound(_) => (StatusCode::NOT_FOUND, json!({ "error": self.0.to_string() })),
+            CoreError::Forbidden(_) => (
+                StatusCode::FORBIDDEN,
+                json!({ "error": self.0.to_string(), "code": "FORBIDDEN" }),
+            ),
             CoreError::InvalidInput(_) => {
                 (StatusCode::BAD_REQUEST, json!({ "error": self.0.to_string() }))
             }
@@ -69,9 +76,13 @@ pub async fn health() -> impl IntoResponse {
     Json(json!({ "ok": true, "service": "motely", "version": env!("CARGO_PKG_VERSION") }))
 }
 
-pub async fn list_notebooks(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list_notebooks(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let list = tokio::task::spawn_blocking(move || core.list_notebooks())
+    let uid = session.user_id.clone();
+    let list = tokio::task::spawn_blocking(move || core.list_notebooks_for_user(&uid))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
@@ -82,12 +93,17 @@ pub async fn list_notebooks(State(st): State<AppState>) -> Result<impl IntoRespo
 /// 客户端与服务端之间隔着跨洋链路，每个 HTTP 请求都要付一次 TLS 握手
 /// 加上 frp 隧道建连的开销。首屏原本要并发打三个查询，合成一次之后
 /// 能明显缩短「正在同步你的笔记」骨架屏停留的时间。
-pub async fn bootstrap(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn bootstrap(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
     let (notes, notebooks, tags) = tokio::task::spawn_blocking(move || {
-        let notes = core.list_notes(None, None, false)?;
-        let notebooks = core.list_notebooks()?;
-        let tags = core.list_tags()?;
+        let notes = core.list_notes_for_user(&uid, is_owner, None, None, false, None)?;
+        let notebooks = core.list_notebooks_for_user(&uid)?;
+        let tags = core.list_tags_for_user(&uid)?;
         Ok::<_, CoreError>((notes, notebooks, tags))
     })
     .await
@@ -105,15 +121,26 @@ pub struct ListNotesQuery {
     pub tag: Option<String>,
     #[serde(default)]
     pub pinned: bool,
+    pub scope: Option<String>,
 }
 
 pub async fn list_notes(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Query(q): Query<ListNotesQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
     let list = tokio::task::spawn_blocking(move || {
-        core.list_notes(q.notebook.as_deref(), q.tag.as_deref(), q.pinned)
+        core.list_notes_for_user(
+            &uid,
+            is_owner,
+            q.notebook.as_deref(),
+            q.tag.as_deref(),
+            q.pinned,
+            q.scope.as_deref(),
+        )
     })
     .await
     .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
@@ -122,10 +149,13 @@ pub async fn list_notes(
 
 pub async fn create_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Json(input): Json<CreateNoteInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let note = tokio::task::spawn_blocking(move || core.create_note(input))
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let note = tokio::task::spawn_blocking(move || core.create_note_for_user(&uid, is_owner, input))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok((StatusCode::CREATED, Json(note)))
@@ -133,10 +163,13 @@ pub async fn create_note(
 
 pub async fn get_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let note = tokio::task::spawn_blocking(move || core.get_note(&id))
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let note = tokio::task::spawn_blocking(move || core.get_note_for_user(&uid, is_owner, &id))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(note))
@@ -144,38 +177,53 @@ pub async fn get_note(
 
 pub async fn update_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
     Json(input): Json<UpdateNoteInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let note = tokio::task::spawn_blocking(move || core.update_note(&id, input))
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let note =
+        tokio::task::spawn_blocking(move || core.update_note_for_user(&uid, is_owner, &id, input))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(note))
 }
 
 pub async fn delete_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    tokio::task::spawn_blocking(move || core.delete_note(&id))
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    tokio::task::spawn_blocking(move || core.delete_note_for_user(&uid, is_owner, &id))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn list_tags(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list_tags(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let list = tokio::task::spawn_blocking(move || core.list_tags())
+    let uid = session.user_id.clone();
+    let list = tokio::task::spawn_blocking(move || core.list_tags_for_user(&uid))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
 }
 
-pub async fn list_trash(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list_trash(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let list = tokio::task::spawn_blocking(move || core.list_trash())
+    let uid = session.user_id.clone();
+    let list = tokio::task::spawn_blocking(move || core.list_trash_for_user(&uid))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
@@ -183,21 +231,28 @@ pub async fn list_trash(State(st): State<AppState>) -> Result<impl IntoResponse,
 
 pub async fn restore_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let note = tokio::task::spawn_blocking(move || core.restore_note(&id))
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let note =
+        tokio::task::spawn_blocking(move || core.restore_note_for_user(&uid, is_owner, &id))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(note))
 }
 
 pub async fn purge_note(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    tokio::task::spawn_blocking(move || core.purge_note(&id))
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    tokio::task::spawn_blocking(move || core.purge_note_for_user(&uid, is_owner, &id))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(StatusCode::NO_CONTENT)
@@ -205,10 +260,12 @@ pub async fn purge_note(
 
 pub async fn list_revisions(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let list = tokio::task::spawn_blocking(move || core.list_revisions(&id))
+    let uid = session.user_id.clone();
+    let list = tokio::task::spawn_blocking(move || core.list_revisions_for_user(&uid, &id))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
@@ -216,13 +273,18 @@ pub async fn list_revisions(
 
 pub async fn restore_revision(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path((id, rev_id)): Path<(String, String)>,
     Json(input): Json<RestoreRevisionInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let note = tokio::task::spawn_blocking(move || core.restore_revision(&id, &rev_id, input.base_version))
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let note = tokio::task::spawn_blocking(move || {
+        core.restore_revision_for_user(&uid, is_owner, &id, &rev_id, input.base_version)
+    })
+    .await
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(note))
 }
 
@@ -234,12 +296,14 @@ pub struct SearchQuery {
 
 pub async fn search_notes(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Query(query): Query<SearchQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let q = query.q.unwrap_or_default();
     let limit = query.limit.unwrap_or(50).min(100);
     let core = st.core.clone();
-    let hits = tokio::task::spawn_blocking(move || core.search(&q, limit))
+    let uid = session.user_id.clone();
+    let hits = tokio::task::spawn_blocking(move || core.search_for_user(&uid, &q, limit))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(hits))
@@ -247,6 +311,7 @@ pub async fn search_notes(
 
 pub async fn upload_attachment(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
@@ -314,8 +379,10 @@ pub async fn upload_attachment(
         .or(file_name)
         .unwrap_or_else(|| "upload.bin".to_string());
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let res = tokio::task::spawn_blocking(move || {
-        core.save_attachment_from_reader(
+        core.save_attachment_from_reader_for_user(
+            &uid,
             &name,
             std::io::Cursor::new(bytes),
             exp_size,
@@ -343,10 +410,20 @@ pub struct AttachmentQuery {
 
 pub async fn get_attachment(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     req_headers: HeaderMap,
     Path(sha256): Path<String>,
     Query(query): Query<AttachmentQuery>,
 ) -> Result<Response, ApiError> {
+    let core_chk = st.core.clone();
+    let uid = session.user_id.clone();
+    let sha_chk = sha256.clone();
+    let allowed = tokio::task::spawn_blocking(move || core_chk.can_user_access_attachment(&uid, &sha_chk))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    if !allowed {
+        return Err(CoreError::NotFound(format!("附件不存在: {sha256}")).into());
+    }
     serve_attachment_response(
         &st,
         &req_headers,

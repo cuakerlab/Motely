@@ -14,7 +14,9 @@ use crate::crypto::{
     decrypt_stream, encrypt_reader_with_sha256, encrypt_stream, verify_encrypted_file_sha256,
     DecryptingReader,
 };
-use crate::model::{AttachmentMeta, CoreError, CoreResult};
+use crate::model::{
+    validate_drop_visibility, AttachmentMeta, CoreError, CoreResult, OWNER_USER_ID,
+};
 use crate::{
     detect_mime, encode_thumbnail_bytes, sanitize_filename, MotelyCore, MAX_IMAGE_DIM,
     MAX_IMAGE_PIXELS, SAFE_INLINE_IMAGE_MIMES,
@@ -39,14 +41,30 @@ pub struct DropFile {
     pub download_count: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(default = "default_owner_id")]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default = "default_drop_visibility")]
+    pub visibility: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+fn default_owner_id() -> String {
+    OWNER_USER_ID.to_string()
+}
+
+fn default_drop_visibility() -> String {
+    "private".to_string()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateDropInput {
     pub note: Option<String>,
     pub pinned: Option<bool>,
     pub ttl_secs: Option<i64>,
     pub orig_name: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,6 +170,14 @@ pub fn matches_drop_kind(mime: &str, is_image: bool, kind: &str) -> bool {
     }
 }
 
+const DROP_SELECT_SQL: &str = "SELECT d.id, d.orig_name, d.mime, d.is_image, d.size, d.sha256, d.note, d.source_device,
+    d.pinned, d.expires_at, d.download_count, d.created_at, d.updated_at,
+    COALESCE(d.owner_id, 'owner') AS owner_id,
+    COALESCE(u.display_name, u.username, CASE WHEN COALESCE(d.owner_id, 'owner') = 'owner' THEN '管理员' ELSE '成员' END) AS owner_name,
+    COALESCE(d.visibility, 'private') AS visibility
+FROM drop_files d
+LEFT JOIN users u ON u.id = COALESCE(d.owner_id, 'owner')";
+
 fn drop_file_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DropFile> {
     Ok(DropFile {
         id: r.get(0)?,
@@ -167,7 +193,18 @@ fn drop_file_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DropFile> {
         download_count: r.get(10)?,
         created_at: r.get(11)?,
         updated_at: r.get(12)?,
+        owner_id: r.get(13)?,
+        owner_name: r.get(14)?,
+        visibility: r.get(15)?,
     })
+}
+
+fn can_view_drop(user_id: &str, drop: &DropFile) -> bool {
+    drop.owner_id == user_id || drop.visibility == "family"
+}
+
+fn can_modify_drop(user_id: &str, is_owner: bool, drop: &DropFile) -> bool {
+    drop.owner_id == user_id || (is_owner && drop.visibility == "family")
 }
 
 fn generate_drop_thumb_if_safe(
@@ -247,6 +284,35 @@ impl MotelyCore {
         pinned: bool,
         ttl_secs: Option<i64>,
     ) -> CoreResult<DropFile> {
+        self.save_drop_file_from_reader_for_user(
+            OWNER_USER_ID,
+            orig_name,
+            reader,
+            expected_size,
+            expected_sha256,
+            note,
+            source_device,
+            pinned,
+            ttl_secs,
+            "private",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_drop_file_from_reader_for_user(
+        &self,
+        owner_id: &str,
+        orig_name: &str,
+        reader: impl Read,
+        expected_size: Option<u64>,
+        expected_sha256: Option<&str>,
+        note: &str,
+        source_device: &str,
+        pinned: bool,
+        ttl_secs: Option<i64>,
+        visibility: &str,
+    ) -> CoreResult<DropFile> {
+        let vis = validate_drop_visibility(visibility)?;
         if let Some(exp_sha) = expected_sha256 {
             validate_sha256(exp_sha)?;
         }
@@ -324,8 +390,8 @@ impl MotelyCore {
 
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         db.conn().execute(
-            "INSERT INTO drop_files (id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?11)",
+            "INSERT INTO drop_files (id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at, owner_id, visibility)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?11, ?12, ?13)",
             params![
                 &id,
                 &clean_name,
@@ -338,6 +404,8 @@ impl MotelyCore {
                 i64::from(pinned),
                 expires_at,
                 now,
+                owner_id,
+                vis,
             ],
         )?;
 
@@ -348,6 +416,32 @@ impl MotelyCore {
     #[allow(clippy::too_many_arguments)]
     pub fn save_attachment_from_reader(
         &self,
+        orig_name: &str,
+        reader: impl Read,
+        expected_size: Option<u64>,
+        expected_sha256: Option<&str>,
+        is_e2ee: bool,
+        enc_nonce: Option<&str>,
+        declared_mime: Option<&str>,
+        declared_is_image: bool,
+    ) -> CoreResult<AttachmentMeta> {
+        self.save_attachment_from_reader_for_user(
+            OWNER_USER_ID,
+            orig_name,
+            reader,
+            expected_size,
+            expected_sha256,
+            is_e2ee,
+            enc_nonce,
+            declared_mime,
+            declared_is_image,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_attachment_from_reader_for_user(
+        &self,
+        user_id: &str,
         orig_name: &str,
         reader: impl Read,
         expected_size: Option<u64>,
@@ -478,6 +572,11 @@ impl MotelyCore {
             ],
         )?;
 
+        db.conn().execute(
+            "INSERT OR IGNORE INTO attachment_owners (sha256, user_id, created_at) VALUES (?1, ?2, ?3)",
+            params![&actual_sha, user_id, now],
+        )?;
+
         self.get_attachment_meta_inner(db.conn(), &actual_sha)
     }
 
@@ -493,7 +592,37 @@ impl MotelyCore {
         ttl_secs: Option<i64>,
         max_bytes: u64,
     ) -> CoreResult<(DropFile, bool)> {
+        self.copy_attachment_to_drop_for_user(
+            OWNER_USER_ID,
+            sha256,
+            orig_name_override,
+            note,
+            source_device,
+            pinned,
+            ttl_secs,
+            "private",
+            max_bytes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_attachment_to_drop_for_user(
+        &self,
+        user_id: &str,
+        sha256: &str,
+        orig_name_override: Option<&str>,
+        note: &str,
+        source_device: &str,
+        pinned: bool,
+        ttl_secs: Option<i64>,
+        visibility: &str,
+        max_bytes: u64,
+    ) -> CoreResult<(DropFile, bool)> {
+        let vis = validate_drop_visibility(visibility)?;
         validate_sha256(sha256)?;
+        if !self.can_user_access_attachment(user_id, sha256)? {
+            return Err(CoreError::NotFound(format!("附件不存在: {sha256}")));
+        }
         let att = self.get_attachment_meta(sha256)?;
         if att.e2ee {
             return Err(CoreError::InvalidInput(
@@ -513,21 +642,25 @@ impl MotelyCore {
             .map(sanitize_filename)
             .unwrap_or_else(|| sanitize_filename(&att.orig_name));
 
-        // 检查中转站是否已存在同 SHA-256 且同名、仍在有效期内的文件，避免重复转存
+        // 检查中转站是否已存在同 SHA-256、同名、同归属与可见性、仍在有效期内的文件，避免重复转存
         {
             let now = Utc::now().timestamp_millis();
             let db = self
                 .db
                 .lock()
                 .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let sql = format!(
+                "{DROP_SELECT_SQL}
+                 WHERE d.sha256 = ?1
+                   AND d.orig_name = ?2
+                   AND (d.pinned = 1 OR d.expires_at IS NULL OR d.expires_at > ?3)
+                   AND COALESCE(d.owner_id, 'owner') = ?4
+                   AND COALESCE(d.visibility, 'private') = ?5
+                 ORDER BY d.created_at DESC LIMIT 1"
+            );
             let existing = db.conn().query_row(
-                "SELECT id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at
-                 FROM drop_files
-                 WHERE sha256 = ?1
-                   AND orig_name = ?2
-                   AND (pinned = 1 OR expires_at IS NULL OR expires_at > ?3)
-                 ORDER BY created_at DESC LIMIT 1",
-                params![sha256, &final_name, now],
+                &sql,
+                params![sha256, &final_name, now, user_id, vis],
                 drop_file_from_row,
             );
             if let Ok(item) = existing {
@@ -542,7 +675,8 @@ impl MotelyCore {
         let dec_reader =
             DecryptingReader::new(&self.storage_key(), BufReader::new(File::open(&src_path)?))?;
 
-        let created = self.save_drop_file_from_reader(
+        let created = self.save_drop_file_from_reader_for_user(
+            user_id,
             &final_name,
             dec_reader,
             Some(att.size as u64),
@@ -551,6 +685,7 @@ impl MotelyCore {
             source_device,
             pinned,
             ttl_secs,
+            vis,
         )?;
         Ok((created, false))
     }
@@ -561,7 +696,16 @@ impl MotelyCore {
         drop_id: &str,
         max_bytes: u64,
     ) -> CoreResult<(AttachmentMeta, bool)> {
-        let drop = self.get_drop_file(drop_id)?;
+        self.copy_drop_to_attachment_for_user(OWNER_USER_ID, drop_id, max_bytes)
+    }
+
+    pub fn copy_drop_to_attachment_for_user(
+        &self,
+        user_id: &str,
+        drop_id: &str,
+        max_bytes: u64,
+    ) -> CoreResult<(AttachmentMeta, bool)> {
+        let drop = self.get_drop_file_for_user(user_id, drop_id)?;
         let now = Utc::now().timestamp_millis();
         if !drop.pinned && drop.expires_at.is_some_and(|exp| exp <= now) {
             return Err(CoreError::NotFound("中转文件已过期".into()));
@@ -577,6 +721,7 @@ impl MotelyCore {
             if !existing.e2ee {
                 if let Ok(p) = self.blobs.attachment_path(&drop.sha256) {
                     if p.is_file() {
+                        self.register_attachment_owner(&existing.sha256, user_id)?;
                         return Ok((existing, true));
                     }
                 }
@@ -590,7 +735,8 @@ impl MotelyCore {
         let dec_reader =
             DecryptingReader::new(&self.storage_key(), BufReader::new(File::open(&src_path)?))?;
 
-        let att = self.save_attachment_from_reader(
+        let att = self.save_attachment_from_reader_for_user(
+            user_id,
             &drop.orig_name,
             dec_reader,
             Some(drop.size as u64),
@@ -608,24 +754,28 @@ impl MotelyCore {
         conn: &rusqlite::Connection,
         id: &str,
     ) -> CoreResult<DropFile> {
-        conn.query_row(
-            "SELECT id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at
-             FROM drop_files WHERE id = ?1",
-            params![id],
-            drop_file_from_row,
-        )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => {
-                CoreError::NotFound(format!("中转文件不存在: {id}"))
-            }
-            other => CoreError::Db(other),
-        })
+        let sql = format!("{DROP_SELECT_SQL} WHERE d.id = ?1");
+        conn.query_row(&sql, params![id], drop_file_from_row)
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("中转文件不存在: {id}"))
+                }
+                other => CoreError::Db(other),
+            })
     }
 
     pub fn get_drop_file(&self, id: &str) -> CoreResult<DropFile> {
         validate_drop_id(id)?;
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         self.get_drop_file_inner(db.conn(), id)
+    }
+
+    pub fn get_drop_file_for_user(&self, user_id: &str, id: &str) -> CoreResult<DropFile> {
+        let item = self.get_drop_file(id)?;
+        if !can_view_drop(user_id, &item) {
+            return Err(CoreError::NotFound(format!("中转文件不存在: {id}")));
+        }
+        Ok(item)
     }
 
     pub fn get_drop_thumb(&self, id: &str) -> CoreResult<Vec<u8>> {
@@ -638,18 +788,34 @@ impl MotelyCore {
     }
 
     pub fn list_drop_files(&self, q: Option<&str>, kind: Option<&str>) -> CoreResult<Vec<DropFile>> {
+        self.list_drop_files_for_user(OWNER_USER_ID, q, kind, None)
+    }
+
+    pub fn list_drop_files_for_user(
+        &self,
+        user_id: &str,
+        q: Option<&str>,
+        kind: Option<&str>,
+        scope: Option<&str>,
+    ) -> CoreResult<Vec<DropFile>> {
         let now = Utc::now().timestamp_millis();
+        let scope_clause = match scope.map(str::trim) {
+            Some("mine") => "COALESCE(d.owner_id, 'owner') = ?2",
+            Some("family") => "COALESCE(d.visibility, 'private') = 'family'",
+            _ => "(COALESCE(d.owner_id, 'owner') = ?2 OR COALESCE(d.visibility, 'private') = 'family')",
+        };
+        let sql = format!(
+            "{DROP_SELECT_SQL}
+             WHERE (d.pinned = 1 OR d.expires_at IS NULL OR d.expires_at > ?1)
+               AND {scope_clause}
+             ORDER BY d.pinned DESC, d.created_at DESC"
+        );
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let mut stmt = db.conn().prepare(
-            "SELECT id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at
-             FROM drop_files
-             WHERE (pinned = 1 OR expires_at IS NULL OR expires_at > ?1)
-             ORDER BY pinned DESC, created_at DESC",
-        )?;
+        let mut stmt = db.conn().prepare(&sql)?;
         let needle = q.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
         let kind_filter = kind.map(|s| s.trim()).filter(|s| !s.is_empty());
 
-        let rows = stmt.query_map(params![now], drop_file_from_row)?;
+        let rows = stmt.query_map(params![now, user_id], drop_file_from_row)?;
         let mut out = Vec::new();
         for row in rows {
             let item = row?;
@@ -657,7 +823,8 @@ impl MotelyCore {
                 let name_hit = item.orig_name.to_ascii_lowercase().contains(n);
                 let note_hit = item.note.to_ascii_lowercase().contains(n);
                 let dev_hit = item.source_device.to_ascii_lowercase().contains(n);
-                if !name_hit && !note_hit && !dev_hit {
+                let owner_hit = item.owner_name.to_ascii_lowercase().contains(n);
+                if !name_hit && !note_hit && !dev_hit && !owner_hit {
                     continue;
                 }
             }
@@ -672,11 +839,37 @@ impl MotelyCore {
     }
 
     pub fn update_drop_file(&self, id: &str, input: UpdateDropInput) -> CoreResult<DropFile> {
+        self.update_drop_file_for_user(OWNER_USER_ID, true, id, input)
+    }
+
+    pub fn update_drop_file_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+        input: UpdateDropInput,
+    ) -> CoreResult<DropFile> {
         validate_drop_id(id)?;
         let now = Utc::now().timestamp_millis();
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let existing = self.get_drop_file_inner(db.conn(), id)?;
+        if !can_view_drop(user_id, &existing) {
+            return Err(CoreError::NotFound(format!("中转文件不存在: {id}")));
+        }
+        if !can_modify_drop(user_id, is_owner, &existing) {
+            return Err(CoreError::Forbidden("无权修改其他成员的家庭中转文件".into()));
+        }
 
+        let next_vis = match input.visibility.as_deref() {
+            Some(v) => {
+                let validated = validate_drop_visibility(v)?.to_string();
+                if existing.owner_id != user_id && validated == "private" {
+                    return Err(CoreError::Forbidden("仅文件上传者本人可设为私密".into()));
+                }
+                validated
+            }
+            None => existing.visibility,
+        };
         let next_name = input
             .orig_name
             .map(|n| sanitize_filename(&n))
@@ -699,13 +892,14 @@ impl MotelyCore {
 
         db.conn().execute(
             "UPDATE drop_files
-             SET orig_name = ?1, note = ?2, pinned = ?3, expires_at = ?4, updated_at = ?5
-             WHERE id = ?6",
+             SET orig_name = ?1, note = ?2, pinned = ?3, expires_at = ?4, visibility = ?5, updated_at = ?6
+             WHERE id = ?7",
             params![
                 &next_name,
                 &next_note,
                 i64::from(next_pinned),
                 next_expires,
+                &next_vis,
                 now,
                 id
             ],
@@ -714,9 +908,29 @@ impl MotelyCore {
     }
 
     pub fn delete_drop_file(&self, id: &str) -> CoreResult<bool> {
+        self.delete_drop_file_for_user(OWNER_USER_ID, true, id)
+    }
+
+    pub fn delete_drop_file_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        id: &str,
+    ) -> CoreResult<bool> {
         validate_drop_id(id)?;
         let affected = {
             let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let existing = match self.get_drop_file_inner(db.conn(), id) {
+                Ok(d) => d,
+                Err(CoreError::NotFound(_)) => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if !can_view_drop(user_id, &existing) {
+                return Ok(false);
+            }
+            if !can_modify_drop(user_id, is_owner, &existing) {
+                return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可删除此中转文件".into()));
+            }
             db.conn().execute("DELETE FROM drop_files WHERE id = ?1", params![id])?
         };
         if let Ok(p) = self.drop_file_path(id) {
@@ -739,18 +953,25 @@ impl MotelyCore {
     }
 
     pub fn drop_stats(&self) -> CoreResult<DropStats> {
+        self.drop_stats_for_user(OWNER_USER_ID)
+    }
+
+    pub fn drop_stats_for_user(&self, user_id: &str) -> CoreResult<DropStats> {
         let now = Utc::now().timestamp_millis();
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let (total_count, total_bytes, pinned_count): (i64, i64, i64) = db.conn().query_row(
             "SELECT count(*), COALESCE(sum(size), 0), COALESCE(sum(CASE WHEN pinned = 1 THEN 1 ELSE 0 END), 0)
              FROM drop_files
-             WHERE (pinned = 1 OR expires_at IS NULL OR expires_at > ?1)",
-            params![now],
+             WHERE (pinned = 1 OR expires_at IS NULL OR expires_at > ?1)
+               AND (COALESCE(owner_id, 'owner') = ?2 OR COALESCE(visibility, 'private') = 'family')",
+            params![now, user_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let expired_pending_count: i64 = db.conn().query_row(
-            "SELECT count(*) FROM drop_files WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?1",
-            params![now],
+            "SELECT count(*) FROM drop_files
+             WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?1
+               AND (COALESCE(owner_id, 'owner') = ?2 OR COALESCE(visibility, 'private') = 'family')",
+            params![now, user_id],
             |r| r.get(0),
         )?;
         Ok(DropStats {

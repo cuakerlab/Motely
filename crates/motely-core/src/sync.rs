@@ -5,9 +5,15 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::model::{AttachmentMeta, CoreError, CoreResult, VaultItemRecord};
+use crate::model::{
+    validate_visibility, AttachmentMeta, CoreError, CoreResult, VaultItemRecord, FAMILY_NOTEBOOK_ID,
+    OWNER_USER_ID,
+};
 use crate::search::extract_tags;
-use crate::{load_note_attachments, sync_note_indexes, MotelyCore};
+use crate::{
+    can_delete_note, can_edit_note, can_view_note, contains_secret_ref, load_note_attachments,
+    sanitize_secret_refs, sync_note_indexes, user_display_name, MotelyCore,
+};
 
 const DEFAULT_SYNC_LIMIT: usize = 200;
 const MAX_SYNC_LIMIT: usize = 500;
@@ -31,6 +37,32 @@ pub struct SyncNoteDelta {
     pub deleted_at: Option<i64>,
     pub tags: Vec<String>,
     pub attachments: Vec<AttachmentMeta>,
+    #[serde(default = "default_owner_id")]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default = "default_visibility")]
+    pub visibility: String,
+    #[serde(default)]
+    pub last_editor_id: Option<String>,
+    #[serde(default)]
+    pub last_editor_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub can_edit: bool,
+    #[serde(default = "default_true")]
+    pub can_delete: bool,
+}
+
+fn default_owner_id() -> String {
+    OWNER_USER_ID.to_string()
+}
+
+fn default_visibility() -> String {
+    "private".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 增量拉取响应体
@@ -57,6 +89,8 @@ pub enum SyncNoteOp {
         title: String,
         body_md: String,
         pinned: Option<bool>,
+        #[serde(default)]
+        visibility: Option<String>,
     },
     Update {
         client_op_id: Option<String>,
@@ -66,6 +100,8 @@ pub enum SyncNoteOp {
         title: Option<String>,
         body_md: Option<String>,
         pinned: Option<bool>,
+        #[serde(default)]
+        visibility: Option<String>,
     },
     Delete {
         client_op_id: Option<String>,
@@ -197,9 +233,20 @@ fn build_conflict(
 }
 
 impl MotelyCore {
-    /// 按游标增量拉取笔记与保险库变更（包含删除墓碑）
+    /// 按游标增量拉取笔记与保险库变更（包含删除墓碑，默认 owner）
     pub fn sync_pull(
         &self,
+        note_since: i64,
+        vault_since: i64,
+        limit: Option<usize>,
+    ) -> CoreResult<SyncPullResponse> {
+        self.sync_pull_for_user(OWNER_USER_ID, true, note_since, vault_since, limit)
+    }
+
+    pub fn sync_pull_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
         note_since: i64,
         vault_since: i64,
         limit: Option<usize>,
@@ -216,13 +263,18 @@ impl MotelyCore {
         let latest_vault_seq = max_seq(conn, SyncTable::VaultItems);
 
         let mut note_stmt = conn.prepare(
-            "SELECT id, notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at, deleted_at
+            "SELECT id, notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at, deleted_at,
+                    COALESCE(owner_id, 'owner') AS owner_id,
+                    COALESCE(visibility, 'private') AS visibility,
+                    last_editor_id
              FROM notes
              WHERE sync_seq > ?1
+               AND (COALESCE(owner_id, 'owner') = ?2
+                    OR (is_locked = 0 AND COALESCE(visibility, 'private') IN ('family_read', 'family_edit')))
              ORDER BY sync_seq ASC
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
-        let note_rows = note_stmt.query_map(params![note_since, query_limit], |r| {
+        let note_rows = note_stmt.query_map(params![note_since, user_id, query_limit], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -236,6 +288,9 @@ impl MotelyCore {
                 r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)?,
                 r.get::<_, Option<i64>>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, String>(13)?,
+                r.get::<_, Option<String>>(14)?,
             ))
         })?;
 
@@ -254,7 +309,7 @@ impl MotelyCore {
             id,
             notebook_id,
             title,
-            body_md,
+            raw_body,
             is_locked,
             enc_nonce,
             pinned,
@@ -263,15 +318,31 @@ impl MotelyCore {
             created_at,
             updated_at,
             deleted_at,
+            owner_id,
+            visibility,
+            last_editor_id,
         ) in raw_notes
         {
             note_cursor = sync_seq;
+            let is_author = owner_id == user_id;
+            let body_md = if !is_locked && !is_author {
+                sanitize_secret_refs(&raw_body)
+            } else {
+                raw_body.clone()
+            };
             // 上锁私密笔记与已删除墓碑不回传明文标签和衍生索引
             let (tags, attachments) = if is_locked || deleted_at.is_some() {
                 (Vec::new(), Vec::new())
             } else {
                 (extract_tags(&body_md), load_note_attachments(conn, &id)?)
             };
+            let owner_name = user_display_name(conn, &owner_id);
+            let last_editor_name = last_editor_id
+                .as_deref()
+                .map(|eid| user_display_name(conn, eid));
+            let can_edit = can_edit_note(&owner_id, &visibility, is_locked, user_id)
+                && (is_author || !contains_secret_ref(&raw_body));
+            let can_delete = can_delete_note(&owner_id, &visibility, user_id, is_owner);
             notes.push(SyncNoteDelta {
                 id,
                 notebook_id,
@@ -287,6 +358,13 @@ impl MotelyCore {
                 deleted_at,
                 tags,
                 attachments,
+                owner_id,
+                owner_name,
+                visibility,
+                last_editor_id,
+                last_editor_name,
+                can_edit,
+                can_delete,
             });
         }
 
@@ -294,10 +372,11 @@ impl MotelyCore {
             "SELECT id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at
              FROM vault_items
              WHERE sync_seq > ?1
+               AND COALESCE(user_id, 'owner') = ?2
              ORDER BY sync_seq ASC
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
-        let vault_rows = vault_stmt.query_map(params![vault_since, query_limit], |r| {
+        let vault_rows = vault_stmt.query_map(params![vault_since, user_id, query_limit], |r| {
             let ct: Vec<u8> = r.get(1)?;
             let nonce: Vec<u8> = r.get(2)?;
             Ok(VaultItemRecord {
@@ -333,8 +412,17 @@ impl MotelyCore {
         })
     }
 
-    /// 批量推送本地离线队列与多端变更，单条版本冲突记入 `conflicts` 且不覆盖服务端数据
+    /// 批量推送本地离线队列与多端变更（默认 owner）
     pub fn sync_push(&self, req: SyncPushRequest) -> CoreResult<SyncPushResponse> {
+        self.sync_push_for_user(OWNER_USER_ID, true, req)
+    }
+
+    pub fn sync_push_for_user(
+        &self,
+        user_id: &str,
+        is_owner: bool,
+        req: SyncPushRequest,
+    ) -> CoreResult<SyncPushResponse> {
         let now = Utc::now().timestamp_millis();
         let mut db = self
             .db
@@ -345,10 +433,10 @@ impl MotelyCore {
         let mut conflicts = Vec::new();
 
         for op in req.notes {
-            apply_note_op(&tx, now, op, &mut applied, &mut conflicts)?;
+            apply_note_op(&tx, now, user_id, is_owner, op, &mut applied, &mut conflicts)?;
         }
         for op in req.vault_items {
-            apply_vault_op(&tx, now, op, &mut applied, &mut conflicts)?;
+            apply_vault_op(&tx, now, user_id, op, &mut applied, &mut conflicts)?;
         }
 
         let latest_note_seq = max_seq(&tx, SyncTable::Notes);
@@ -368,6 +456,8 @@ impl MotelyCore {
 fn apply_note_op(
     tx: &rusqlite::Transaction<'_>,
     now: i64,
+    user_id: &str,
+    is_owner: bool,
     op: SyncNoteOp,
     applied: &mut Vec<SyncAppliedItem>,
     conflicts: &mut Vec<SyncConflict>,
@@ -380,6 +470,7 @@ fn apply_note_op(
             title,
             body_md,
             pinned,
+            visibility,
         } => {
             let target_id = id
                 .map(|s| s.trim().to_string())
@@ -405,6 +496,24 @@ fn apply_note_op(
             }
 
             let resolved_nb = resolve_notebook_id(tx, notebook_id.as_deref());
+            let vis = match visibility.as_deref() {
+                Some(v) => match validate_visibility(v) {
+                    Ok(valid) => valid.to_string(),
+                    Err(_) => {
+                        conflicts.push(build_conflict(
+                            "note",
+                            target_id,
+                            client_op_id,
+                            "invalid_visibility",
+                            None,
+                            None,
+                        ));
+                        return Ok(());
+                    }
+                },
+                None if resolved_nb == FAMILY_NOTEBOOK_ID => "family_edit".to_string(),
+                None => "private".to_string(),
+            };
             let clean_title = if title.trim().is_empty() {
                 "未命名笔记".to_string()
             } else {
@@ -412,8 +521,8 @@ fn apply_note_op(
             };
             let seq = next_seq(tx, SyncTable::Notes);
             tx.execute(
-                "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?7)",
+                "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?7, ?8, ?9, ?8)",
                 params![
                     &target_id,
                     &resolved_nb,
@@ -421,7 +530,9 @@ fn apply_note_op(
                     &body_md,
                     i64::from(pinned.unwrap_or(false)),
                     seq,
-                    now
+                    now,
+                    user_id,
+                    &vis
                 ],
             )?;
             sync_note_indexes(tx, &target_id, &clean_title, &body_md, false)?;
@@ -442,10 +553,12 @@ fn apply_note_op(
             title,
             body_md,
             pinned,
+            visibility,
         } => {
             let row = tx
                 .query_row(
-                    "SELECT notebook_id, title, body_md, is_locked, pinned, version, updated_at, deleted_at
+                    "SELECT notebook_id, title, body_md, is_locked, pinned, version, updated_at, deleted_at,
+                            COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                      FROM notes WHERE id = ?1",
                     params![&id],
                     |r| {
@@ -458,11 +571,24 @@ fn apply_note_op(
                             r.get::<_, i64>(5)?,
                             r.get::<_, i64>(6)?,
                             r.get::<_, Option<i64>>(7)?,
+                            r.get::<_, String>(8)?,
+                            r.get::<_, String>(9)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((cur_nb, cur_title, cur_body, is_locked, cur_pinned, cur_ver, cur_upd, deleted_at)) = row
+            let Some((
+                cur_nb,
+                cur_title,
+                cur_body,
+                is_locked,
+                cur_pinned,
+                cur_ver,
+                cur_upd,
+                deleted_at,
+                owner_id,
+                cur_vis,
+            )) = row
             else {
                 conflicts.push(build_conflict(
                     "note",
@@ -474,6 +600,17 @@ fn apply_note_op(
                 ));
                 return Ok(());
             };
+            if !can_view_note(&owner_id, &cur_vis, is_locked, user_id) {
+                conflicts.push(build_conflict(
+                    "note",
+                    id,
+                    client_op_id,
+                    "not_found",
+                    None,
+                    None,
+                ));
+                return Ok(());
+            }
             if deleted_at.is_some() {
                 conflicts.push(build_conflict(
                     "note",
@@ -496,6 +633,73 @@ fn apply_note_op(
                 ));
                 return Ok(());
             }
+            if !can_edit_note(&owner_id, &cur_vis, is_locked, user_id)
+                || (owner_id != user_id && contains_secret_ref(&cur_body))
+            {
+                conflicts.push(build_conflict(
+                    "note",
+                    id,
+                    client_op_id,
+                    "forbidden",
+                    Some(cur_ver),
+                    Some(cur_upd),
+                ));
+                return Ok(());
+            }
+            if let Some(ref req_vis) = visibility {
+                match validate_visibility(req_vis) {
+                    Ok(v) => {
+                        if v != cur_vis && owner_id != user_id {
+                            conflicts.push(build_conflict(
+                                "note",
+                                id,
+                                client_op_id,
+                                "forbidden",
+                                Some(cur_ver),
+                                Some(cur_upd),
+                            ));
+                            return Ok(());
+                        }
+                    }
+                    Err(_) => {
+                        conflicts.push(build_conflict(
+                            "note",
+                            id,
+                            client_op_id,
+                            "invalid_visibility",
+                            Some(cur_ver),
+                            Some(cur_upd),
+                        ));
+                        return Ok(());
+                    }
+                }
+            }
+            if let Some(ref req_nb) = notebook_id {
+                if req_nb != &cur_nb && owner_id != user_id {
+                    conflicts.push(build_conflict(
+                        "note",
+                        id,
+                        client_op_id,
+                        "forbidden",
+                        Some(cur_ver),
+                        Some(cur_upd),
+                    ));
+                    return Ok(());
+                }
+            }
+            if let Some(req_pin) = pinned {
+                if req_pin != cur_pinned && owner_id != user_id {
+                    conflicts.push(build_conflict(
+                        "note",
+                        id,
+                        client_op_id,
+                        "forbidden",
+                        Some(cur_ver),
+                        Some(cur_upd),
+                    ));
+                    return Ok(());
+                }
+            }
             if cur_ver != base_version {
                 conflicts.push(build_conflict(
                     "note",
@@ -512,23 +716,34 @@ fn apply_note_op(
                 .as_deref()
                 .map(|req_nb| resolve_notebook_id(tx, Some(req_nb)))
                 .unwrap_or(cur_nb);
+            let new_vis = match visibility.as_deref() {
+                Some(v) => validate_visibility(v)?.to_string(),
+                None if new_nb == FAMILY_NOTEBOOK_ID && cur_vis == "private" && owner_id == user_id => {
+                    "family_edit".to_string()
+                }
+                None => cur_vis,
+            };
             let new_title = title.unwrap_or(cur_title);
             let new_body = body_md.unwrap_or_else(|| cur_body.clone());
-            let new_pinned = pinned.unwrap_or(cur_pinned);
+            let new_pinned = if owner_id == user_id {
+                pinned.unwrap_or(cur_pinned)
+            } else {
+                cur_pinned
+            };
             let new_ver = cur_ver + 1;
             let seq = next_seq(tx, SyncTable::Notes);
 
             if new_body != cur_body {
                 tx.execute(
-                    "INSERT INTO note_revisions (id, note_id, body_md, created_at) VALUES (?1, ?2, ?3, ?4)",
-                    params![Uuid::new_v4().to_string(), &id, &cur_body, now],
+                    "INSERT INTO note_revisions (id, note_id, body_md, created_at, editor_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![Uuid::new_v4().to_string(), &id, &cur_body, now, user_id],
                 )?;
             }
 
             tx.execute(
                 "UPDATE notes
-                 SET notebook_id = ?1, title = ?2, body_md = ?3, pinned = ?4, version = ?5, sync_seq = ?6, updated_at = ?7
-                 WHERE id = ?8",
+                 SET notebook_id = ?1, title = ?2, body_md = ?3, pinned = ?4, version = ?5, sync_seq = ?6, updated_at = ?7, visibility = ?8, last_editor_id = ?9
+                 WHERE id = ?10",
                 params![
                     &new_nb,
                     &new_title,
@@ -537,6 +752,8 @@ fn apply_note_op(
                     new_ver,
                     seq,
                     now,
+                    &new_vis,
+                    user_id,
                     &id
                 ],
             )?;
@@ -557,15 +774,40 @@ fn apply_note_op(
         } => {
             let row = tx
                 .query_row(
-                    "SELECT version, updated_at, deleted_at FROM notes WHERE id = ?1",
+                    "SELECT version, updated_at, deleted_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private'), is_locked
+                     FROM notes WHERE id = ?1",
                     params![&id],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)? != 0,
+                        ))
+                    },
                 )
                 .optional()?;
-            let Some((cur_ver, cur_upd, deleted_at)) = row else {
+            let Some((cur_ver, cur_upd, deleted_at, owner_id, cur_vis, is_locked)) = row else {
                 conflicts.push(build_conflict("note", id, client_op_id, "not_found", None, None));
                 return Ok(());
             };
+            if !can_view_note(&owner_id, &cur_vis, is_locked, user_id) {
+                conflicts.push(build_conflict("note", id, client_op_id, "not_found", None, None));
+                return Ok(());
+            }
+            if !can_delete_note(&owner_id, &cur_vis, user_id, is_owner) {
+                conflicts.push(build_conflict(
+                    "note",
+                    id,
+                    client_op_id,
+                    "forbidden",
+                    Some(cur_ver),
+                    Some(cur_upd),
+                ));
+                return Ok(());
+            }
             if let Some(expected) = base_version {
                 if expected != cur_ver {
                     conflicts.push(build_conflict(
@@ -599,7 +841,8 @@ fn apply_note_op(
         SyncNoteOp::Restore { client_op_id, id } => {
             let row = tx
                 .query_row(
-                    "SELECT title, body_md, is_locked, version, deleted_at FROM notes WHERE id = ?1",
+                    "SELECT title, body_md, is_locked, version, deleted_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private'), updated_at
+                     FROM notes WHERE id = ?1",
                     params![&id],
                     |r| {
                         Ok((
@@ -608,14 +851,33 @@ fn apply_note_op(
                             r.get::<_, i64>(2)? != 0,
                             r.get::<_, i64>(3)?,
                             r.get::<_, Option<i64>>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, i64>(7)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((title, body_md, is_locked, cur_ver, deleted_at)) = row else {
+            let Some((title, body_md, is_locked, cur_ver, deleted_at, owner_id, cur_vis, cur_upd)) = row
+            else {
                 conflicts.push(build_conflict("note", id, client_op_id, "not_found", None, None));
                 return Ok(());
             };
+            if !can_delete_note(&owner_id, &cur_vis, user_id, is_owner) {
+                conflicts.push(build_conflict(
+                    "note",
+                    id,
+                    client_op_id,
+                    if owner_id == user_id || cur_vis != "private" {
+                        "forbidden"
+                    } else {
+                        "not_found"
+                    },
+                    Some(cur_ver),
+                    Some(cur_upd),
+                ));
+                return Ok(());
+            }
             if deleted_at.is_some() {
                 let seq = next_seq(tx, SyncTable::Notes);
                 tx.execute(
@@ -640,6 +902,7 @@ fn apply_note_op(
 fn apply_vault_op(
     tx: &rusqlite::Transaction<'_>,
     now: i64,
+    user_id: &str,
     op: SyncVaultOp,
     applied: &mut Vec<SyncAppliedItem>,
     conflicts: &mut Vec<SyncConflict>,
@@ -697,9 +960,9 @@ fn apply_vault_op(
             }
             let seq = next_seq(tx, SyncTable::VaultItems);
             tx.execute(
-                "INSERT INTO vault_items (id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?5, NULL)",
-                params![&target_id, &ct, &nonce, seq, now],
+                "INSERT INTO vault_items (id, user_id, ciphertext, nonce, version, sync_seq, updated_at, deleted_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, NULL)",
+                params![&target_id, user_id, &ct, &nonce, seq, now],
             )?;
             applied.push(SyncAppliedItem {
                 entity: "vault".into(),
@@ -730,7 +993,8 @@ fn apply_vault_op(
             };
             let row = tx
                 .query_row(
-                    "SELECT ciphertext, nonce, version, updated_at, deleted_at FROM vault_items WHERE id = ?1",
+                    "SELECT ciphertext, nonce, version, updated_at, deleted_at, COALESCE(user_id, 'owner')
+                     FROM vault_items WHERE id = ?1",
                     params![&id],
                     |r| {
                         Ok((
@@ -739,14 +1003,19 @@ fn apply_vault_op(
                             r.get::<_, i64>(2)?,
                             r.get::<_, i64>(3)?,
                             r.get::<_, Option<i64>>(4)?,
+                            r.get::<_, String>(5)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((old_ct, old_nonce, cur_ver, cur_upd, deleted_at)) = row else {
+            let Some((old_ct, old_nonce, cur_ver, cur_upd, deleted_at, item_owner)) = row else {
                 conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
                 return Ok(());
             };
+            if item_owner != user_id {
+                conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
+                return Ok(());
+            }
             if deleted_at.is_some() {
                 conflicts.push(build_conflict(
                     "vault",
@@ -805,15 +1074,27 @@ fn apply_vault_op(
         } => {
             let row = tx
                 .query_row(
-                    "SELECT version, updated_at, deleted_at FROM vault_items WHERE id = ?1",
+                    "SELECT version, updated_at, deleted_at, COALESCE(user_id, 'owner')
+                     FROM vault_items WHERE id = ?1",
                     params![&id],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, Option<i64>>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    },
                 )
                 .optional()?;
-            let Some((cur_ver, cur_upd, deleted_at)) = row else {
+            let Some((cur_ver, cur_upd, deleted_at, item_owner)) = row else {
                 conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
                 return Ok(());
             };
+            if item_owner != user_id {
+                conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
+                return Ok(());
+            }
             if let Some(expected) = base_version {
                 if expected != cur_ver {
                     conflicts.push(build_conflict(
@@ -846,15 +1127,26 @@ fn apply_vault_op(
         SyncVaultOp::Restore { client_op_id, id } => {
             let row = tx
                 .query_row(
-                    "SELECT version, deleted_at FROM vault_items WHERE id = ?1",
+                    "SELECT version, deleted_at, COALESCE(user_id, 'owner')
+                     FROM vault_items WHERE id = ?1",
                     params![&id],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, Option<i64>>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
                 )
                 .optional()?;
-            let Some((cur_ver, deleted_at)) = row else {
+            let Some((cur_ver, deleted_at, item_owner)) = row else {
                 conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
                 return Ok(());
             };
+            if item_owner != user_id {
+                conflicts.push(build_conflict("vault", id, client_op_id, "not_found", None, None));
+                return Ok(());
+            }
             if deleted_at.is_some() {
                 let seq = next_seq(tx, SyncTable::VaultItems);
                 tx.execute(
@@ -898,6 +1190,7 @@ mod tests {
                 title: "第一条".into(),
                 body_md: "内容 #alpha".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         let first_pull = core.sync_pull(0, 0, Some(50)).unwrap();
@@ -915,6 +1208,7 @@ mod tests {
                     enc_nonce: None,
                     pinned: None,
                     base_version: n1.version,
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -945,6 +1239,7 @@ mod tests {
                 title: "初始标题".into(),
                 body_md: "初始内容".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         core.update_note(
@@ -956,6 +1251,7 @@ mod tests {
                 enc_nonce: None,
                 pinned: None,
                 base_version: seed.version,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -971,6 +1267,7 @@ mod tests {
                         title: Some("旧设备尝试覆盖".into()),
                         body_md: None,
                         pinned: None,
+                        visibility: None,
                     },
                     SyncNoteOp::Create {
                         client_op_id: Some("op-new".into()),
@@ -979,6 +1276,7 @@ mod tests {
                         title: "设备B新增".into(),
                         body_md: "正文 #sync".into(),
                         pinned: Some(true),
+                        visibility: None,
                     },
                 ],
                 vault_items: vec![],

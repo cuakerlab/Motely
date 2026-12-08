@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { api, type DropFile, type DropShareInfo, type DropStats } from '../api/client';
@@ -42,6 +43,9 @@ import type { LightboxPayload } from './ImageLightbox';
 export interface DropViewProps {
   refreshSignal?: number;
   baseUrl?: string;
+  familyEnabled?: boolean;
+  currentUserId?: string;
+  isOwner?: boolean;
   onCountChange?: (count: number) => void;
   onOpenLightbox: (item: LightboxPayload) => void;
   onSendToNote: (item: DropFile) => void;
@@ -113,6 +117,9 @@ interface TransferItem {
 export function DropView({
   refreshSignal = 0,
   baseUrl,
+  familyEnabled = false,
+  currentUserId,
+  isOwner = true,
   onCountChange,
   onOpenLightbox,
   onSendToNote,
@@ -125,6 +132,8 @@ export function DropView({
   const [loading, setLoading] = useState<boolean>(true);
   const [query, setQuery] = useState<string>('');
   const [kind, setKind] = useState<KindFilter>('all');
+  const [scope, setScope] = useState<'all' | 'mine' | 'family'>('all');
+  const [uploadVisibility, setUploadVisibility] = useState<'private' | 'family'>('private');
   const [dragOver, setDragOver] = useState<boolean>(false);
   const [transfers, setTransfers] = useState<Record<string, TransferItem>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -172,7 +181,11 @@ export function DropView({
     async (silent = false) => {
       if (!silent) setLoading(true);
       try {
-        const res = await api.listDrop({ q: query, kind });
+        const res = await api.listDrop({
+          q: query,
+          kind,
+          scope: familyEnabled ? scope : 'all',
+        });
         setItems(res.items);
         setStats(res.stats);
         setMaxBytes(res.max_bytes);
@@ -183,7 +196,7 @@ export function DropView({
         if (!silent) setLoading(false);
       }
     },
-    [kind, onCountChange, onToast, query],
+    [familyEnabled, kind, onCountChange, onToast, query, scope],
   );
 
   useEffect(() => {
@@ -225,6 +238,7 @@ export function DropView({
         const f = validFiles[i];
         try {
           await api.uploadDrop(f, {
+            visibility: familyEnabled ? uploadVisibility : 'private',
             batchIndex: i + 1,
             batchTotal: validFiles.length,
             onProgress: handleEngineProgress,
@@ -239,7 +253,7 @@ export function DropView({
         await loadList(true);
       }
     },
-    [handleEngineProgress, loadList, maxBytes, onToast],
+    [familyEnabled, handleEngineProgress, loadList, maxBytes, onToast, uploadVisibility],
   );
 
   // 桌面端原生文件拖放监听（携带真实本地路径，避免 WebView 复制大文件）
@@ -361,6 +375,17 @@ export function DropView({
       await loadList(true);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '更新保留状态失败');
+    }
+  };
+
+  const handleToggleVisibility = async (item: DropFile) => {
+    const nextVis = item.visibility === 'family' ? 'private' : 'family';
+    try {
+      await api.updateDrop(item.id, { visibility: nextVis });
+      onToast(nextVis === 'family' ? '已共享给家庭成员可见' : '已设为仅自己可见');
+      await loadList(true);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '更新可见范围失败');
     }
   };
 
@@ -501,9 +526,29 @@ export function DropView({
             <span>{formatBytes(stats.total_bytes)}</span>
             {stats.pinned_count > 0 && <span>· {stats.pinned_count} 永久</span>}
           </div>
-          <button type="button" className="btn-ghost" onClick={handlePurgeExpired} title="立即清理已过期文件">
-            <Trash2 size={14} /> 清理过期
-          </button>
+          {familyEnabled && (
+            <div className="seg" title="选择新上传文件的可见范围">
+              <button
+                type="button"
+                className={uploadVisibility === 'private' ? 'on' : ''}
+                onClick={() => setUploadVisibility('private')}
+              >
+                存为私密
+              </button>
+              <button
+                type="button"
+                className={uploadVisibility === 'family' ? 'on' : ''}
+                onClick={() => setUploadVisibility('family')}
+              >
+                共享给家庭
+              </button>
+            </div>
+          )}
+          {isOwner && (
+            <button type="button" className="btn-ghost" onClick={handlePurgeExpired} title="立即清理已过期文件">
+              <Trash2 size={14} /> 清理过期
+            </button>
+          )}
           <button type="button" className="btn-ghost" onClick={() => void loadList()} title="刷新列表">
             <RefreshCw size={14} />
           </button>
@@ -566,6 +611,26 @@ export function DropView({
           )}
         </div>
         <div className="drop-tabs">
+          {familyEnabled && (
+            <div className="seg" style={{ marginRight: 6 }}>
+              {(
+                [
+                  ['all', '全部'],
+                  ['mine', '仅自己'],
+                  ['family', '家庭共享'],
+                ] as const
+              ).map(([s, lbl]) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={scope === s ? 'on' : ''}
+                  onClick={() => setScope(s)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          )}
           {KIND_TABS.map((t) => (
             <button
               key={t.id}
@@ -598,6 +663,8 @@ export function DropView({
               ? resolveAssetUrl(`/api/drop/${encodeURIComponent(item.id)}/download?inline=1`)
               : null;
             const isBusy = busyId === item.id;
+            const isItemAuthor = !currentUserId || !item.owner_id || item.owner_id === currentUserId;
+            const canModify = isItemAuthor || (isOwner && item.visibility === 'family');
             return (
               <article key={item.id} className="drop-card">
                 <div
@@ -629,6 +696,24 @@ export function DropView({
                     <span className="drop-name" title={item.orig_name}>
                       {item.orig_name}
                     </span>
+                    {familyEnabled && (
+                      isItemAuthor ? (
+                        <button
+                          type="button"
+                          className={`fam-pill ${item.visibility === 'family' ? 'edit' : 'private'}`}
+                          onClick={() => void handleToggleVisibility(item)}
+                          title="点击切换私密 / 家庭共享"
+                        >
+                          <Users size={11} />
+                          {item.visibility === 'family' ? '家庭共享' : '仅自己'}
+                        </button>
+                      ) : item.visibility === 'family' ? (
+                        <span className="fam-pill edit">
+                          <Users size={11} />
+                          家庭共享 · 来自 {item.owner_name || '成员'}
+                        </span>
+                      ) : null
+                    )}
                     <span className={`drop-badge${item.pinned ? ' is-pin' : ''}`}>
                       {formatExpiry(item.expires_at, item.pinned)}
                     </span>
@@ -674,7 +759,7 @@ export function DropView({
                         取消
                       </button>
                     </div>
-                  ) : (
+                  ) : canModify ? (
                     <div
                       className="drop-note"
                       onClick={() => {
@@ -685,7 +770,11 @@ export function DropView({
                     >
                       {item.note ? item.note : <span style={{ color: 'var(--faint)' }}>+ 添加备注…</span>}
                     </div>
-                  )}
+                  ) : item.note ? (
+                    <div className="drop-note" style={{ cursor: 'default' }}>
+                      {item.note}
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="drop-actions">
@@ -721,30 +810,34 @@ export function DropView({
                     <FilePlus2 size={13} />
                     发到笔记
                   </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => void handleTogglePin(item)}
-                    title={item.pinned ? '改为 7 天后过期' : '设为永久保留'}
-                  >
-                    {item.pinned ? <PinOff size={15} /> : <Pin size={15} />}
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => void openShareModal(item)}
-                    title="生成临时外链 / 阅后即焚链接"
-                  >
-                    <Share2 size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => void handleDelete(item)}
-                    title="从服务器删除"
-                  >
-                    <Trash2 size={15} />
-                  </button>
+                  {canModify && (
+                    <>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => void handleTogglePin(item)}
+                        title={item.pinned ? '改为 7 天后过期' : '设为永久保留'}
+                      >
+                        {item.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => void openShareModal(item)}
+                        title="生成临时外链 / 阅后即焚链接"
+                      >
+                        <Share2 size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => void handleDelete(item)}
+                        title="从服务器删除"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </>
+                  )}
                 </div>
               </article>
             );

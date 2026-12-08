@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod capture;
+pub mod family;
 pub mod mcp;
 pub mod pairing;
 pub mod passphrase;
@@ -39,6 +40,8 @@ pub fn reset_auth(conn: &Connection) -> Result<(), AuthError> {
          DELETE FROM devices;
          DELETE FROM credentials;
          DELETE FROM recovery_codes;
+         DELETE FROM family_invites;
+         DELETE FROM users WHERE id = 'owner';
          DELETE FROM auth_config;",
     )?;
     Ok(())

@@ -18,6 +18,14 @@ pub struct AuthedSession {
     pub token: String,
     pub device_id: String,
     pub last_step_up_at: i64,
+    pub user_id: String,
+    pub role: String,
+}
+
+impl AuthedSession {
+    pub fn is_owner(&self) -> bool {
+        self.role == "owner"
+    }
 }
 
 /// 从 Cookie 头提取 motely_session 值
@@ -104,6 +112,8 @@ pub async fn require_auth(
         token,
         device_id: info.device_id,
         last_step_up_at: info.last_step_up_at,
+        user_id: info.user_id,
+        role: info.role,
     });
     next.run(req).await
 }

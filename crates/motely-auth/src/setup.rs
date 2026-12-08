@@ -6,6 +6,7 @@ use rand::Rng;
 use rusqlite::{params, Connection};
 use uuid::Uuid;
 
+use crate::family::OWNER_USER_ID;
 use crate::passphrase::{hash_passphrase, verify_passphrase};
 use crate::AuthError;
 
@@ -94,7 +95,15 @@ pub fn generate_and_store_recovery_codes(
     conn: &Connection,
     count: usize,
 ) -> Result<Vec<String>, AuthError> {
-    conn.execute("DELETE FROM recovery_codes", [])?;
+    generate_and_store_recovery_codes_for_user(conn, OWNER_USER_ID, count)
+}
+
+pub fn generate_and_store_recovery_codes_for_user(
+    conn: &Connection,
+    user_id: &str,
+    count: usize,
+) -> Result<Vec<String>, AuthError> {
+    conn.execute("DELETE FROM recovery_codes WHERE user_id = ?1", params![user_id])?;
     let mut rng = rand::thread_rng();
     let mut plain_codes = Vec::with_capacity(count);
 
@@ -108,8 +117,8 @@ pub fn generate_and_store_recovery_codes(
         let norm = normalize_code(&code);
         let hash = hash_passphrase(&norm)?;
         conn.execute(
-            "INSERT INTO recovery_codes (id, code_hash, used_at) VALUES (?1, ?2, NULL)",
-            params![Uuid::new_v4().to_string(), hash],
+            "INSERT INTO recovery_codes (id, code_hash, used_at, user_id) VALUES (?1, ?2, NULL, ?3)",
+            params![Uuid::new_v4().to_string(), hash, user_id],
         )?;
         plain_codes.push(code);
     }
@@ -118,12 +127,24 @@ pub fn generate_and_store_recovery_codes(
 
 /// 核销一个一次性恢复码（成功则写入 used_at，禁止二次使用）
 pub fn redeem_recovery_code(conn: &Connection, candidate: &str) -> Result<bool, AuthError> {
+    redeem_recovery_code_for_user(conn, OWNER_USER_ID, candidate)
+}
+
+pub fn redeem_recovery_code_for_user(
+    conn: &Connection,
+    user_id: &str,
+    candidate: &str,
+) -> Result<bool, AuthError> {
     let norm = normalize_code(candidate);
     if norm.len() != 8 {
         return Ok(false);
     }
-    let mut stmt = conn.prepare("SELECT id, code_hash FROM recovery_codes WHERE used_at IS NULL")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, code_hash FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+    )?;
+    let rows = stmt.query_map(params![user_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut matched_id: Option<String> = None;
     for row in rows {
         let (id, hash) = row?;
@@ -144,11 +165,22 @@ pub fn redeem_recovery_code(conn: &Connection, candidate: &str) -> Result<bool, 
 }
 
 pub fn remaining_recovery_codes(conn: &Connection) -> Result<(i64, i64), AuthError> {
+    remaining_recovery_codes_for_user(conn, OWNER_USER_ID)
+}
+
+pub fn remaining_recovery_codes_for_user(
+    conn: &Connection,
+    user_id: &str,
+) -> Result<(i64, i64), AuthError> {
     let remaining: i64 = conn.query_row(
-        "SELECT count(*) FROM recovery_codes WHERE used_at IS NULL",
-        [],
+        "SELECT count(*) FROM recovery_codes WHERE user_id = ?1 AND used_at IS NULL",
+        params![user_id],
         |r| r.get(0),
     )?;
-    let total: i64 = conn.query_row("SELECT count(*) FROM recovery_codes", [], |r| r.get(0))?;
+    let total: i64 = conn.query_row(
+        "SELECT count(*) FROM recovery_codes WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
     Ok((remaining, total))
 }

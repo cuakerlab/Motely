@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path as AxumPath, Query, State};
+use axum::extract::{Extension, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -23,8 +23,9 @@ use uuid::Uuid;
 use motely_core::blob::{compute_sha256_hex, validate_sha256};
 use motely_core::crypto::{decrypt_range_to_writer, encrypted_plaintext_len, STREAM_CHUNK_SIZE};
 use motely_core::drop::{DropFile, UpdateDropInput};
-use motely_core::model::CoreError;
+use motely_core::model::{validate_drop_visibility, CoreError, OWNER_USER_ID};
 
+use crate::middleware::AuthedSession;
 use crate::routes::auth::infer_device_name;
 use crate::routes::mcp::resolve_base_url;
 use crate::routes::{ApiError, AppState};
@@ -344,6 +345,14 @@ fn safe_attachment_disposition(orig_name: &str, inline: bool) -> String {
 // 分片可续传上传会话（同时服务 drop 与 attachment）
 // ============================================================
 
+fn default_owner_id() -> String {
+    OWNER_USER_ID.to_string()
+}
+
+fn default_drop_vis() -> String {
+    "private".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct UploadSessionMeta {
     upload_id: String,
@@ -362,6 +371,10 @@ struct UploadSessionMeta {
     orig_mime: Option<String>,
     orig_is_image: bool,
     created_at: i64,
+    #[serde(default = "default_owner_id")]
+    owner_id: String,
+    #[serde(default = "default_drop_vis")]
+    visibility: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -379,6 +392,8 @@ pub struct InitUploadReq {
     pub enc_nonce: Option<String>,
     pub orig_mime: Option<String>,
     pub orig_is_image: Option<bool>,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 fn chunk_file_path(session_dir: &Path, index: u32) -> PathBuf {
@@ -397,20 +412,24 @@ fn collect_uploaded_chunks(session_dir: &Path, total_chunks: u32) -> Vec<u32> {
 
 fn find_reusable_upload_session(
     tmp_root: &Path,
+    owner_id: &str,
     target: &str,
     sha256: &str,
     total_size: u64,
     orig_name: &str,
+    visibility: &str,
 ) -> Option<UploadSessionMeta> {
     let entries = fs::read_dir(tmp_root).ok()?;
     for entry in entries.flatten() {
         let meta_path = entry.path().join("meta.json");
         if let Ok(raw) = fs::read_to_string(&meta_path) {
             if let Ok(meta) = serde_json::from_str::<UploadSessionMeta>(&raw) {
-                if meta.target == target
+                if meta.owner_id == owner_id
+                    && meta.target == target
                     && meta.sha256 == sha256
                     && meta.total_size == total_size
                     && meta.orig_name == orig_name
+                    && meta.visibility == visibility
                 {
                     return Some(meta);
                 }
@@ -422,6 +441,7 @@ fn find_reusable_upload_session(
 
 pub async fn init_chunked_upload(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     Json(req): Json<InitUploadReq>,
 ) -> Result<Response, ApiError> {
@@ -429,6 +449,11 @@ pub async fn init_chunked_upload(
     if target != "drop" && target != "attachment" {
         return Err(CoreError::InvalidInput("target 必须为 drop 或 attachment".into()).into());
     }
+    let vis = if target == "drop" {
+        validate_drop_visibility(req.visibility.as_deref().unwrap_or("private"))?.to_string()
+    } else {
+        "private".to_string()
+    };
     if req.total_size == 0 {
         return Err(CoreError::InvalidInput("不能上传空文件".into()).into());
     }
@@ -460,11 +485,13 @@ pub async fn init_chunked_upload(
         .map(str::to_string)
         .unwrap_or_else(|| infer_device_name(&headers, None));
 
-    // 对附件：若服务器已存在同 SHA-256 的加密附件且磁盘文件真实存在，直接秒传返回
+    // 对附件：若服务器已存在同 SHA-256 的加密附件且磁盘文件真实存在，绑定当前用户所有权后直接秒传返回
     if target == "attachment" {
         if let Ok(existing) = st.core.get_attachment_meta(&sha) {
             if let Ok(p) = st.core.blobs().attachment_path(&sha) {
                 if p.is_file() {
+                    st.core
+                        .register_attachment_owner(&existing.sha256, &session.user_id)?;
                     return Ok((
                         StatusCode::OK,
                         Json(json!({
@@ -485,10 +512,16 @@ pub async fn init_chunked_upload(
     let tmp_root = st.core.uploads_tmp_dir();
     fs::create_dir_all(&tmp_root).map_err(CoreError::Io)?;
 
-    // 检查是否存在可续传会话
-    if let Some(reused) =
-        find_reusable_upload_session(&tmp_root, &target, &sha, req.total_size, &req.orig_name)
-    {
+    // 检查是否存在当前用户的可续传会话
+    if let Some(reused) = find_reusable_upload_session(
+        &tmp_root,
+        &session.user_id,
+        &target,
+        &sha,
+        req.total_size,
+        &req.orig_name,
+        &vis,
+    ) {
         let sdir = tmp_root.join(&reused.upload_id);
         let uploaded = collect_uploaded_chunks(&sdir, reused.total_chunks);
         return Ok((
@@ -526,6 +559,8 @@ pub async fn init_chunked_upload(
         orig_mime: req.orig_mime,
         orig_is_image: req.orig_is_image.unwrap_or(false),
         created_at: Utc::now().timestamp_millis(),
+        owner_id: session.user_id,
+        visibility: vis,
     };
     let meta_json = serde_json::to_vec(&meta)
         .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))?;
@@ -547,6 +582,7 @@ pub async fn init_chunked_upload(
 
 pub async fn upload_chunk(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath((upload_id, index)): AxumPath<(String, u32)>,
     headers: HeaderMap,
     body: Bytes,
@@ -557,6 +593,9 @@ pub async fn upload_chunk(
         .map_err(|_| CoreError::NotFound("分片上传会话不存在或已过期".into()))?;
     let meta: UploadSessionMeta = serde_json::from_str(&meta_raw)
         .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))?;
+    if meta.owner_id != session.user_id {
+        return Err(CoreError::NotFound("分片上传会话不存在或已过期".into()).into());
+    }
 
     if index >= meta.total_chunks {
         return Err(CoreError::InvalidInput("分片索引超出范围".into()).into());
@@ -659,6 +698,7 @@ impl Read for MultiChunkReader {
 
 pub async fn complete_chunked_upload(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(upload_id): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     validate_upload_id(&upload_id)?;
@@ -667,6 +707,9 @@ pub async fn complete_chunked_upload(
         .map_err(|_| CoreError::NotFound("分片上传会话不存在或已过期".into()))?;
     let meta: UploadSessionMeta = serde_json::from_str(&meta_raw)
         .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))?;
+    if meta.owner_id != session.user_id {
+        return Err(CoreError::NotFound("分片上传会话不存在或已过期".into()).into());
+    }
 
     let mut chunk_paths = Vec::with_capacity(meta.total_chunks as usize);
     let mut missing = Vec::new();
@@ -692,10 +735,12 @@ pub async fn complete_chunked_upload(
     let core = st.core.clone();
     let sdir_clean = sdir.clone();
     let meta_clone = meta.clone();
+    let uid = session.user_id.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, CoreError> {
         let reader = BufReader::new(MultiChunkReader::new(chunk_paths));
         if meta_clone.target == "drop" {
-            let item = core.save_drop_file_from_reader(
+            let item = core.save_drop_file_from_reader_for_user(
+                &uid,
                 &meta_clone.orig_name,
                 reader,
                 Some(meta_clone.total_size),
@@ -704,6 +749,7 @@ pub async fn complete_chunked_upload(
                 &meta_clone.source_device,
                 meta_clone.pinned,
                 meta_clone.ttl_secs,
+                &meta_clone.visibility,
             )?;
             let _ = fs::remove_dir_all(&sdir_clean);
             Ok(json!({
@@ -711,7 +757,8 @@ pub async fn complete_chunked_upload(
                 "drop_file": item,
             }))
         } else {
-            let att = core.save_attachment_from_reader(
+            let att = core.save_attachment_from_reader_for_user(
+                &uid,
                 &meta_clone.orig_name,
                 reader,
                 Some(meta_clone.total_size),
@@ -740,11 +787,19 @@ pub async fn complete_chunked_upload(
 
 pub async fn cancel_chunked_upload(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(upload_id): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     validate_upload_id(&upload_id)?;
     let sdir = st.core.uploads_tmp_dir().join(&upload_id);
     if sdir.exists() {
+        if let Ok(meta_raw) = fs::read_to_string(sdir.join("meta.json")) {
+            if let Ok(meta) = serde_json::from_str::<UploadSessionMeta>(&meta_raw) {
+                if meta.owner_id != session.user_id {
+                    return Err(CoreError::NotFound("分片上传会话不存在".into()).into());
+                }
+            }
+        }
         let _ = fs::remove_dir_all(&sdir);
     }
     Ok(Json(json!({ "ok": true })))
@@ -758,16 +813,24 @@ pub async fn cancel_chunked_upload(
 pub struct ListDropQuery {
     pub q: Option<String>,
     pub kind: Option<String>,
+    pub scope: Option<String>,
 }
 
 pub async fn list_drop(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Query(query): Query<ListDropQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let (items, stats) = tokio::task::spawn_blocking(move || {
-        let items = core.list_drop_files(query.q.as_deref(), query.kind.as_deref())?;
-        let stats = core.drop_stats()?;
+        let items = core.list_drop_files_for_user(
+            &uid,
+            query.q.as_deref(),
+            query.kind.as_deref(),
+            query.scope.as_deref(),
+        )?;
+        let stats = core.drop_stats_for_user(&uid)?;
         Ok::<_, CoreError>((items, stats))
     })
     .await
@@ -782,6 +845,7 @@ pub async fn list_drop(
 
 pub async fn upload_drop_direct(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
@@ -794,6 +858,7 @@ pub async fn upload_drop_direct(
     let mut expected_sha: Option<String> = None;
     let mut expected_size: Option<u64> = None;
     let mut orig_name_field: Option<String> = None;
+    let mut visibility = String::from("private");
 
     while let Some(field) = multipart
         .next_field()
@@ -810,6 +875,12 @@ pub async fn upload_drop_direct(
             Some("ttl_secs") => {
                 if let Ok(v) = field.text().await.unwrap_or_default().trim().parse::<i64>() {
                     ttl_secs = Some(v);
+                }
+            }
+            Some("visibility") => {
+                let v = field.text().await.unwrap_or_default();
+                if !v.trim().is_empty() {
+                    visibility = v;
                 }
             }
             Some("expected_sha256") => expected_sha = Some(field.text().await.unwrap_or_default()),
@@ -831,6 +902,7 @@ pub async fn upload_drop_direct(
         }
     }
 
+    let vis = validate_drop_visibility(&visibility)?.to_string();
     let bytes = file_bytes.ok_or_else(|| CoreError::InvalidInput("缺少 file 字段".into()))?;
     if bytes.len() as u64 > drop_max_bytes() {
         return Err(CoreError::InvalidInput("文件体积超出中转站上限".into()).into());
@@ -850,8 +922,10 @@ pub async fn upload_drop_direct(
         .unwrap_or_else(|| infer_device_name(&headers, None));
 
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let res = tokio::task::spawn_blocking(move || {
-        core.save_drop_file_from_reader(
+        core.save_drop_file_from_reader_for_user(
+            &uid,
             &name,
             io::Cursor::new(bytes),
             exp_size,
@@ -860,6 +934,7 @@ pub async fn upload_drop_direct(
             &dev,
             pinned,
             ttl_secs,
+            &vis,
         )
     })
     .await
@@ -880,13 +955,15 @@ pub struct DropDownloadQuery {
 
 pub async fn download_drop(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<DropDownloadQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let core = st.core.clone();
     let id_clone = id.clone();
-    let meta = tokio::task::spawn_blocking(move || core.get_drop_file(&id_clone))
+    let uid = session.user_id.clone();
+    let meta = tokio::task::spawn_blocking(move || core.get_drop_file_for_user(&uid, &id_clone))
         .await
         .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
 
@@ -934,31 +1011,46 @@ pub async fn download_drop(
 
 pub async fn update_drop(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<UpdateDropInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let updated = tokio::task::spawn_blocking(move || core.update_drop_file(&id, input))
-        .await
-        .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let updated = tokio::task::spawn_blocking(move || {
+        core.update_drop_file_for_user(&uid, is_owner, &id, input)
+    })
+    .await
+    .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
     Ok(Json(updated))
 }
 
 pub async fn delete_drop(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let deleted = tokio::task::spawn_blocking(move || core.delete_drop_file(&id))
-        .await
-        .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
+    let deleted =
+        tokio::task::spawn_blocking(move || core.delete_drop_file_for_user(&uid, is_owner, &id))
+            .await
+            .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
     if !deleted {
         return Err(CoreError::NotFound("中转文件不存在".into()).into());
     }
     Ok(Json(json!({ "ok": true })))
 }
 
-pub async fn purge_expired_drop(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn purge_expired_drop(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !session.is_owner() {
+        return Err(CoreError::Forbidden("仅家庭管理员可执行过期文件清理".into()).into());
+    }
     let core = st.core.clone();
     let purged = tokio::task::spawn_blocking(move || core.purge_expired_drop_files())
         .await
@@ -974,16 +1066,20 @@ pub struct CopyAttachmentToDropReq {
     pub source_device: Option<String>,
     pub pinned: Option<bool>,
     pub ttl_secs: Option<i64>,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 /// 零重传直转：将笔记中的普通附件存入文件中转站
 pub async fn copy_attachment_to_drop(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
     Json(req): Json<CopyAttachmentToDropReq>,
 ) -> Result<Response, ApiError> {
     let sha = req.sha256.trim().to_ascii_lowercase();
     validate_sha256(&sha)?;
+    let vis = validate_drop_visibility(req.visibility.as_deref().unwrap_or("private"))?.to_string();
 
     let device_name = req
         .source_device
@@ -994,19 +1090,22 @@ pub async fn copy_attachment_to_drop(
         .unwrap_or_else(|| infer_device_name(&headers, None));
 
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let orig_name = req.orig_name;
     let note = req.note.unwrap_or_default();
     let pinned = req.pinned.unwrap_or(false);
     let ttl_secs = req.ttl_secs;
 
     let (item, already_exists) = tokio::task::spawn_blocking(move || {
-        core.copy_attachment_to_drop(
+        core.copy_attachment_to_drop_for_user(
+            &uid,
             &sha,
             orig_name.as_deref(),
             &note,
             &device_name,
             pinned,
             ttl_secs,
+            &vis,
             drop_max_bytes(),
         )
     })
@@ -1031,11 +1130,13 @@ pub async fn copy_attachment_to_drop(
 /// 零重传直转：将中转站文件转存为笔记附件（供快捷发送到笔记使用）
 pub async fn copy_drop_to_attachment(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Response, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let (att, reused) = tokio::task::spawn_blocking(move || {
-        core.copy_drop_to_attachment(&id, attachment_max_bytes())
+        core.copy_drop_to_attachment_for_user(&uid, &id, attachment_max_bytes())
     })
     .await
     .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
@@ -1091,11 +1192,13 @@ fn build_drop_share_url(base_url: Option<&str>, token: &str) -> String {
 
 pub async fn get_drop_share(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(file_id): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
     let info = tokio::task::spawn_blocking(move || -> Result<_, CoreError> {
-        let _ = core.get_drop_file(&file_id)?;
+        let _ = core.get_drop_file_for_user(&uid, &file_id)?;
         let now = Utc::now().timestamp_millis();
         let db = core.db().lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let row = db.conn().query_row(
@@ -1132,14 +1235,20 @@ pub async fn get_drop_share(
 
 pub async fn create_drop_share(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(file_id): AxumPath<String>,
     headers: HeaderMap,
     Json(req): Json<UpsertDropShareReq>,
 ) -> Result<impl IntoResponse, ApiError> {
     let base_url = resolve_base_url(&st, &headers);
     let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
     let info = tokio::task::spawn_blocking(move || -> Result<DropShareInfo, CoreError> {
-        let _ = core.get_drop_file(&file_id)?;
+        let drop = core.get_drop_file_for_user(&uid, &file_id)?;
+        if !(drop.owner_id == uid || (is_owner && drop.visibility == "family")) {
+            return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可签发该中转文件提取链接".into()));
+        }
         let now = Utc::now().timestamp_millis();
         let ttl_hours = req.ttl_hours.unwrap_or(24).clamp(1, 24 * 365);
         let expires_at = Some(now + ttl_hours * 3600 * 1000);
@@ -1155,9 +1264,9 @@ pub async fn create_drop_share(
             params![now, &file_id],
         )?;
         db.conn().execute(
-            "INSERT INTO drop_shares (id, file_id, token_hash, max_downloads, download_count, expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![&id, &file_id, &token_hash, max_downloads, expires_at, now],
+            "INSERT INTO drop_shares (id, file_id, token_hash, max_downloads, download_count, expires_at, created_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
+            params![&id, &file_id, &token_hash, max_downloads, expires_at, now, &uid],
         )?;
 
         Ok(DropShareInfo {
@@ -1178,10 +1287,17 @@ pub async fn create_drop_share(
 
 pub async fn revoke_drop_share(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     AxumPath(file_id): AxumPath<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let is_owner = session.is_owner();
     tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+        let drop = core.get_drop_file_for_user(&uid, &file_id)?;
+        if !(drop.owner_id == uid || (is_owner && drop.visibility == "family")) {
+            return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可撤销该中转文件提取链接".into()));
+        }
         let now = Utc::now().timestamp_millis();
         let db = core.db().lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         db.conn().execute(
@@ -1209,9 +1325,13 @@ fn load_valid_drop_share(
     conn.query_row(
         "SELECT s.id, s.max_downloads, s.download_count, s.expires_at,
                 f.id, f.orig_name, f.mime, f.is_image, f.size, f.sha256, f.note, f.source_device,
-                f.pinned, f.expires_at, f.download_count, f.created_at, f.updated_at
+                f.pinned, f.expires_at, f.download_count, f.created_at, f.updated_at,
+                COALESCE(f.owner_id, 'owner'),
+                COALESCE(u.display_name, u.username, CASE WHEN COALESCE(f.owner_id, 'owner') = 'owner' THEN '管理员' ELSE '成员' END),
+                COALESCE(f.visibility, 'private')
          FROM drop_shares s
          JOIN drop_files f ON f.id = s.file_id
+         LEFT JOIN users u ON u.id = COALESCE(f.owner_id, 'owner')
          WHERE s.token_hash = ?1
            AND s.revoked_at IS NULL
            AND (s.expires_at IS NULL OR s.expires_at > ?2)
@@ -1233,6 +1353,9 @@ fn load_valid_drop_share(
                 download_count: r.get(14)?,
                 created_at: r.get(15)?,
                 updated_at: r.get(16)?,
+                owner_id: r.get(17)?,
+                owner_name: r.get(18)?,
+                visibility: r.get(19)?,
             };
             Ok((
                 r.get::<_, String>(0)?,

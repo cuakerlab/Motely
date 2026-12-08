@@ -28,6 +28,7 @@ interface Props {
   isActive: boolean;
   mode: 'preview' | 'edit';
   online: boolean;
+  currentUserId?: string;
   notebooks: Notebook[];
   onClose: () => void;
   onOpenEdit: () => void;
@@ -55,6 +56,7 @@ export function NoteContextMenu({
   isActive,
   mode,
   online,
+  currentUserId,
   notebooks,
   onClose,
   onOpenEdit,
@@ -113,6 +115,10 @@ export function NoteContextMenu({
     };
   }, [onClose]);
 
+  const isOwnerNote = !currentUserId || !note.owner_id || note.owner_id === currentUserId;
+  const canEdit = note.can_edit !== false;
+  const canDelete = note.can_delete !== false;
+
   const run = (fn: () => void) => {
     onClose();
     fn();
@@ -140,12 +146,13 @@ export function NoteContextMenu({
         <button
           type="button"
           className="ctx-item"
-          disabled={!online}
+          disabled={!online || !canEdit}
           onClick={() => run(onOpenEdit)}
+          title={!canEdit ? '只读共享笔记，仅作者可编辑' : undefined}
         >
           <Edit3 size={14} />
-          <span>{isActive ? '进入编辑' : '打开并编辑'}</span>
-          {isActive && <span className="ctx-kbd">⌘/</span>}
+          <span>{isActive ? '进入编辑' : canEdit ? '打开并编辑' : '查看（只读）'}</span>
+          {isActive && canEdit && <span className="ctx-kbd">⌘/</span>}
         </button>
       )}
 
@@ -165,7 +172,7 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item"
-        disabled={!online}
+        disabled={!online || !isOwnerNote}
         onClick={() => run(onTogglePin)}
       >
         <Pin size={14} />
@@ -174,20 +181,20 @@ export function NoteContextMenu({
 
       <div
         className="ctx-sub"
-        onMouseEnter={() => setSubOpen(true)}
+        onMouseEnter={() => { if (isOwnerNote) setSubOpen(true); }}
         onMouseLeave={() => setSubOpen(false)}
       >
         <button
           type="button"
           className="ctx-item"
-          disabled={!online}
+          disabled={!online || !isOwnerNote}
           onClick={() => setSubOpen((v) => !v)}
         >
           <Book size={14} />
           <span>移动到笔记本</span>
           <ChevronRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
         </button>
-        {subOpen && online && (
+        {subOpen && online && isOwnerNote && (
           <div className={`ctx-sub-list${pos.openLeft ? ' left' : ''}`}>
             {notebooks.map((nb) => {
               const current = nb.id === note.notebook_id;
@@ -222,8 +229,9 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item"
-        disabled={!online}
+        disabled={!online || !isOwnerNote}
         onClick={() => run(onToggleLock)}
+        title={!isOwnerNote ? '仅作者本人可上锁为私密笔记' : undefined}
       >
         {note.is_locked ? <Unlock size={14} /> : <Lock size={14} />}
         <span>{note.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}</span>
@@ -267,7 +275,7 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item"
-        disabled={!online || note.is_locked}
+        disabled={!online || note.is_locked || (!isOwnerNote && !canEdit)}
         onClick={() => run(onCopyAiCollaboratePrompt)}
         title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '生成专属链接与 AI 协作提示词'}
       >
@@ -278,7 +286,7 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item"
-        disabled={!online || note.is_locked}
+        disabled={!online || note.is_locked || (!isOwnerNote && !canEdit)}
         onClick={() => run(onCopyAiCollaborateLink)}
         title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '仅复制含单篇授权码的协作链接'}
       >
@@ -289,7 +297,7 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item"
-        disabled={!online || note.is_locked}
+        disabled={!online || note.is_locked || (!isOwnerNote && !canEdit)}
         onClick={() => run(onRevokeAiGrants)}
       >
         <ShieldOff size={14} />
@@ -301,8 +309,9 @@ export function NoteContextMenu({
       <button
         type="button"
         className="ctx-item danger"
-        disabled={!online}
+        disabled={!online || !canDelete}
         onClick={() => run(onDelete)}
+        title={!canDelete ? '仅笔记作者或家庭管理员可删除' : undefined}
       >
         <Trash2 size={14} />
         <span>移入回收站</span>

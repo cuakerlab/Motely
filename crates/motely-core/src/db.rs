@@ -1,9 +1,31 @@
 use std::path::Path;
 
+use chrono::Utc;
 use rusqlite::{params, Connection};
 
 use crate::crypto::StorageKey;
 use crate::model::{CoreError, CoreResult};
+
+fn ensure_column(conn: &Connection, table: &str, col: &str, col_def: &str) -> CoreResult<()> {
+    let mut exists = false;
+    {
+        let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for c in cols.flatten() {
+            if c == col {
+                exists = true;
+                break;
+            }
+        }
+    }
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {col} {col_def}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 pub struct Database {
     conn: Connection,
@@ -326,41 +348,117 @@ impl Database {
                 version INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                avatar_color TEXT NOT NULL DEFAULT '#f43d3f',
+                role TEXT NOT NULL DEFAULT 'member',
+                passphrase_hash TEXT NOT NULL,
+                totp_secret_enc TEXT,
+                totp_enabled INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS family_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 0,
+                family_name TEXT NOT NULL DEFAULT '家庭空间',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS family_invites (
+                id TEXT PRIMARY KEY,
+                code_hash TEXT NOT NULL UNIQUE,
+                display_hint TEXT NOT NULL DEFAULT '',
+                created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL,
+                used_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+                used_at INTEGER,
+                revoked_at INTEGER,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_family_invites_hash ON family_invites(code_hash);
+
+            CREATE TABLE IF NOT EXISTS attachment_owners (
+                sha256 TEXT NOT NULL REFERENCES attachments(sha256) ON DELETE CASCADE,
+                user_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (sha256, user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_attachment_owners_user ON attachment_owners(user_id, sha256);
             ",
+        )?;
+
+        // 幂等补齐家庭版所需扩展字段（兼容所有存量个人版 SQLCipher 数据库）
+        ensure_column(&self.conn, "mcp_note_grants", "expires_at", "INTEGER")?;
+        ensure_column(&self.conn, "notebooks", "scope", "TEXT NOT NULL DEFAULT 'personal'")?;
+        ensure_column(&self.conn, "notes", "owner_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "notes", "visibility", "TEXT NOT NULL DEFAULT 'private'")?;
+        ensure_column(&self.conn, "notes", "last_editor_id", "TEXT")?;
+        ensure_column(&self.conn, "note_revisions", "editor_id", "TEXT")?;
+        ensure_column(&self.conn, "devices", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "recovery_codes", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "capture_tokens", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "mcp_tokens", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "drop_files", "owner_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "drop_files", "visibility", "TEXT NOT NULL DEFAULT 'private'")?;
+        ensure_column(&self.conn, "vault_wrapped_keys", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "vault_items", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "audit_log", "user_id", "TEXT")?;
+        ensure_column(&self.conn, "note_shares", "created_by", "TEXT NOT NULL DEFAULT 'owner'")?;
+        ensure_column(&self.conn, "drop_shares", "created_by", "TEXT NOT NULL DEFAULT 'owner'")?;
+
+        self.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_notes_owner_vis ON notes(owner_id, visibility, deleted_at, updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_vault_items_user ON vault_items(user_id, deleted_at, updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_drop_files_owner_vis ON drop_files(owner_id, visibility, created_at DESC);",
         )?;
 
         // 默认笔记本（幂等写入）
         let defaults = [
-            ("inbox", "收件箱", 0i64),
-            ("work", "工作", 1),
-            ("life", "生活", 2),
-            ("read", "阅读", 3),
+            ("inbox", "收件箱", 0i64, "personal"),
+            ("work", "工作", 1, "personal"),
+            ("life", "生活", 2, "personal"),
+            ("read", "阅读", 3, "personal"),
+            ("family", "家庭共享", 90, "family"),
         ];
-        for (id, name, sort) in defaults {
+        for (id, name, sort, scope) in defaults {
             self.conn.execute(
-                "INSERT OR IGNORE INTO notebooks (id, name, sort) VALUES (?1, ?2, ?3)",
-                params![id, name, sort],
+                "INSERT OR IGNORE INTO notebooks (id, name, sort, scope) VALUES (?1, ?2, ?3, ?4)",
+                params![id, name, sort, scope],
             )?;
         }
+        self.conn.execute(
+            "UPDATE notebooks SET scope = 'family' WHERE id = 'family'",
+            [],
+        )?;
 
-        // 幂等补齐已有数据库的 mcp_note_grants.expires_at 列
-        let mut has_expires_at = false;
-        {
-            let mut stmt = self.conn.prepare("PRAGMA table_info(mcp_note_grants)")?;
-            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
-            for c in cols.flatten() {
-                if c == "expires_at" {
-                    has_expires_at = true;
-                    break;
-                }
-            }
-        }
-        if !has_expires_at {
-            self.conn.execute(
-                "ALTER TABLE mcp_note_grants ADD COLUMN expires_at INTEGER",
-                [],
-            )?;
-        }
+        // 初始化家庭配置（默认关闭，保持个人版体验 100% 一致）
+        let now = Utc::now().timestamp_millis();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO family_config (id, enabled, family_name, updated_at) VALUES (1, 0, '家庭空间', ?1)",
+            params![now],
+        )?;
+
+        // 存量个人版 auth_config 自动平滑迁入 users(id='owner')
+        self.conn.execute(
+            "INSERT OR IGNORE INTO users (id, username, display_name, avatar_color, role, passphrase_hash, totp_secret_enc, totp_enabled, status, created_at, updated_at)
+             SELECT 'owner', 'owner', '主人', '#f43d3f', 'owner', passphrase_hash, totp_secret_enc, totp_enabled, 'active', updated_at, updated_at
+             FROM auth_config WHERE id = 1",
+            [],
+        )?;
+
+        // 存量附件自动归属到 owner，确保平滑升级后可正常读取
+        self.conn.execute(
+            "INSERT OR IGNORE INTO attachment_owners (sha256, user_id, created_at)
+             SELECT sha256, 'owner', created_at FROM attachments",
+            [],
+        )?;
+
         Ok(())
     }
 }

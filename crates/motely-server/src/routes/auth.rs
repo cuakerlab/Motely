@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::extract::{Extension, Path, State};
@@ -9,19 +10,25 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
 
-use motely_auth::audit::{list_audit, record_audit};
+use motely_auth::audit::{list_audit_for_user, record_audit_for_user};
 use motely_auth::capture::{
-    create_capture_token, delete_capture_token, list_capture_tokens, verify_capture_token,
+    create_capture_token_for_user, delete_capture_token_for_user, list_capture_tokens_for_user,
+    verify_capture_token_with_user,
+};
+use motely_auth::family::{
+    count_active_users, ensure_owner_user, find_user_for_login, get_family_config,
+    get_user_by_id, update_user_passphrase, update_user_totp, PublicUserInfo, OWNER_USER_ID,
 };
 use motely_auth::is_initialized;
 use motely_auth::pairing::PairPollResult;
 use motely_auth::passphrase::{generate_passphrase, hash_passphrase, verify_passphrase};
 use motely_auth::session::{
-    create_session, delete_session, is_step_up_valid, list_devices, refresh_step_up,
-    revoke_device, verify_session,
+    create_session_for_user, delete_session, is_step_up_valid, list_devices_for_user,
+    refresh_step_up, revoke_device_for_user, verify_session,
 };
 use motely_auth::setup::{
-    generate_and_store_recovery_codes, redeem_recovery_code, remaining_recovery_codes,
+    generate_and_store_recovery_codes_for_user, redeem_recovery_code_for_user,
+    remaining_recovery_codes_for_user,
 };
 use motely_auth::totp::{
     decrypt_totp_secret, encrypt_totp_secret, generate_secret_base32, otpauth_uri, verify_code,
@@ -32,7 +39,7 @@ use crate::middleware::{build_session_cookie, extract_session_token, AuthedSessi
 use crate::routes::{ApiError, AppState};
 
 pub(crate) const STEP_UP_WINDOW_SECS: i64 = 300;
-const SESSION_TTL_DAYS: i64 = 30;
+pub(crate) const SESSION_TTL_DAYS: i64 = 30;
 
 pub(crate) fn client_ip(headers: &HeaderMap) -> String {
     headers
@@ -44,7 +51,7 @@ pub(crate) fn client_ip(headers: &HeaderMap) -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
-fn is_native_client(headers: &HeaderMap) -> bool {
+pub(crate) fn is_native_client(headers: &HeaderMap) -> bool {
     headers
         .get("x-motely-client")
         .and_then(|v| v.to_str().ok())
@@ -52,7 +59,7 @@ fn is_native_client(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-fn infer_device_kind(headers: &HeaderMap, default_kind: &str) -> &'static str {
+pub(crate) fn infer_device_kind(headers: &HeaderMap, default_kind: &str) -> &'static str {
     if !is_native_client(headers) {
         return match default_kind {
             "recovery" => "recovery",
@@ -129,7 +136,7 @@ pub(crate) fn step_up_required() -> Response {
         .into_response()
 }
 
-fn with_cookie(status: StatusCode, cookie: String, body: serde_json::Value) -> Response {
+pub(crate) fn with_cookie(status: StatusCode, cookie: String, body: serde_json::Value) -> Response {
     let mut headers = HeaderMap::new();
     if let Ok(v) = HeaderValue::from_str(&cookie) {
         headers.insert(header::SET_COOKIE, v);
@@ -186,7 +193,23 @@ pub async fn auth_status(
 
     let initialized = is_initialized(db.conn())
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let totp_enabled: bool = if initialized {
+    let family_cfg = get_family_config(db.conn())
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let active_users = count_active_users(db.conn()).unwrap_or(0);
+
+    let session_info = match token {
+        Some(t) => verify_session(db.conn(), &t).ok().flatten(),
+        None => None,
+    };
+    let device_id = session_info.as_ref().map(|s| s.device_id.clone());
+    let current_user = session_info
+        .as_ref()
+        .and_then(|s| get_user_by_id(db.conn(), &s.user_id).ok().flatten())
+        .map(|u| PublicUserInfo::from(&u));
+
+    let totp_enabled: bool = if let Some(ref u) = current_user {
+        u.totp_enabled
+    } else if initialized {
         db.conn()
             .query_row("SELECT totp_enabled FROM auth_config WHERE id = 1", [], |r| {
                 r.get::<_, i64>(0)
@@ -197,14 +220,6 @@ pub async fn auth_status(
         false
     };
 
-    let device_id = match token {
-        Some(t) => verify_session(db.conn(), &t)
-            .ok()
-            .flatten()
-            .map(|s| s.device_id),
-        None => None,
-    };
-
     let public_domain = resolve_public_domain(st.public_domain.as_deref(), &headers);
 
     Ok(Json(json!({
@@ -213,6 +228,10 @@ pub async fn auth_status(
         "totp_enabled": totp_enabled,
         "device_id": device_id,
         "public_domain": public_domain,
+        "family_enabled": family_cfg.enabled,
+        "family_name": family_cfg.family_name,
+        "has_multiple_users": active_users > 1,
+        "user": current_user,
     })))
 }
 
@@ -295,11 +314,21 @@ pub async fn setup_finish(
              VALUES (1, ?1, NULL, 0, ?2)",
             params![&hash, now],
         )?;
-        let codes = generate_and_store_recovery_codes(&tx, 10)
+        ensure_owner_user(&tx, &hash, None, false)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
-        let (tok, dev_id) = create_session(&tx, &dev_name, dev_kind, SESSION_TTL_DAYS)
+        let codes = generate_and_store_recovery_codes_for_user(&tx, OWNER_USER_ID, 10)
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
-        let _ = record_audit(&tx, "完成实例初始化并创建会话", Some(&dev_id), Some(&ip), true);
+        let (tok, dev_id) =
+            create_session_for_user(&tx, OWNER_USER_ID, &dev_name, dev_kind, SESSION_TTL_DAYS)
+                .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit_for_user(
+            &tx,
+            Some(OWNER_USER_ID),
+            "完成实例初始化并创建会话",
+            Some(&dev_id),
+            Some(&ip),
+            true,
+        );
         tx.commit()?;
         (tok, dev_id, codes)
     };
@@ -318,6 +347,8 @@ pub async fn setup_finish(
 
 #[derive(Deserialize)]
 pub struct LoginPassphraseReq {
+    #[serde(default)]
+    pub username: Option<String>,
     pub passphrase: String,
     pub totp_code: Option<String>,
     pub device_name: Option<String>,
@@ -341,36 +372,76 @@ pub async fn login_passphrase(
     let dev_kind = infer_device_kind(&headers, "web");
     let native = is_native_client(&headers);
 
-    let (stored_hash, totp_enabled, totp_enc): (String, bool, Option<String>) = {
+    let user = {
         let db = st
             .core
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        db.conn()
-            .query_row(
-                "SELECT passphrase_hash, totp_enabled, totp_secret_enc FROM auth_config WHERE id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?)),
-            )
-            .map_err(|_| CoreError::InvalidInput("实例尚未初始化".into()))?
+        if !is_initialized(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))? {
+            return Err(CoreError::InvalidInput("实例尚未初始化".into()).into());
+        }
+        match find_user_for_login(db.conn(), req.username.as_deref()) {
+            Ok(u) => u,
+            Err(motely_auth::AuthError::InvalidInput(msg)) if msg.contains("停用") => {
+                return Ok((StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response());
+            }
+            Err(motely_auth::AuthError::InvalidInput(msg)) => {
+                return Err(CoreError::InvalidInput(msg).into());
+            }
+            Err(e) => return Err(CoreError::Crypto(e.to_string()).into()),
+        }
     };
 
-    let ok_pass = verify_passphrase(req.passphrase.trim(), &stored_hash)
-        .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    if !ok_pass {
+    let Some(user) = user else {
         st.rate_limiter.record_failure(&ip);
         if let Ok(db) = st.core.db().lock() {
-            let _ = record_audit(db.conn(), "登录被拒：访问口令错误", None, Some(&ip), false);
+            let _ = record_audit_for_user(
+                db.conn(),
+                None,
+                "登录被拒：成员账号不存在或已停用",
+                None,
+                Some(&ip),
+                false,
+            );
         }
         return Ok((
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "访问口令错误" })),
+            Json(json!({ "error": "账号或访问口令错误" })),
+        )
+            .into_response());
+    };
+
+    if user.status != "active" {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "该账号已被家庭管理员停用" })),
         )
             .into_response());
     }
 
-    if totp_enabled {
+    let ok_pass = verify_passphrase(req.passphrase.trim(), &user.passphrase_hash)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if !ok_pass {
+        st.rate_limiter.record_failure(&ip);
+        if let Ok(db) = st.core.db().lock() {
+            let _ = record_audit_for_user(
+                db.conn(),
+                Some(&user.id),
+                "登录被拒：访问口令错误",
+                None,
+                Some(&ip),
+                false,
+            );
+        }
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "账号或访问口令错误" })),
+        )
+            .into_response());
+    }
+
+    if user.totp_enabled {
         let Some(code) = req.totp_code.as_deref().filter(|s| !s.trim().is_empty()) else {
             return Ok((
                 StatusCode::UNAUTHORIZED,
@@ -378,7 +449,8 @@ pub async fn login_passphrase(
             )
                 .into_response());
         };
-        let secret_enc = totp_enc
+        let secret_enc = user
+            .totp_secret_enc
             .as_deref()
             .ok_or_else(|| CoreError::Crypto("缺少 TOTP 密钥".into()))?;
         let secret = decrypt_totp_secret(&st.core.storage_key(), secret_enc)
@@ -387,7 +459,14 @@ pub async fn login_passphrase(
         if !verify_code(&secret, code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
             st.rate_limiter.record_failure(&ip);
             if let Ok(db) = st.core.db().lock() {
-                let _ = record_audit(db.conn(), "登录被拒：TOTP 动态码错误", None, Some(&ip), false);
+                let _ = record_audit_for_user(
+                    db.conn(),
+                    Some(&user.id),
+                    "登录被拒：TOTP 动态码错误",
+                    None,
+                    Some(&ip),
+                    false,
+                );
             }
             return Ok((
                 StatusCode::UNAUTHORIZED,
@@ -404,11 +483,13 @@ pub async fn login_passphrase(
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let (tok, dev_id) = create_session(db.conn(), &dev_name, dev_kind, SESSION_TTL_DAYS)
-            .map_err(|e| CoreError::Crypto(e.to_string()))?;
-        let _ = record_audit(
+        let (tok, dev_id) =
+            create_session_for_user(db.conn(), &user.id, &dev_name, dev_kind, SESSION_TTL_DAYS)
+                .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit_for_user(
             db.conn(),
-            if totp_enabled {
+            Some(&user.id),
+            if user.totp_enabled {
                 "访问口令 + TOTP 登录"
             } else {
                 "访问口令登录"
@@ -421,7 +502,8 @@ pub async fn login_passphrase(
     };
 
     let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
-    let mut body = json!({ "ok": true, "device_id": device_id });
+    let public_user = PublicUserInfo::from(&user);
+    let mut body = json!({ "ok": true, "device_id": device_id, "user": public_user });
     if native {
         body["session_token"] = json!(token);
     }
@@ -430,6 +512,8 @@ pub async fn login_passphrase(
 
 #[derive(Deserialize)]
 pub struct LoginRecoveryReq {
+    #[serde(default)]
+    pub username: Option<String>,
     pub code: String,
     pub device_name: Option<String>,
 }
@@ -454,11 +538,37 @@ pub async fn login_recovery(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let redeemed = redeem_recovery_code(db.conn(), &req.code)
+    let user = match find_user_for_login(db.conn(), req.username.as_deref()) {
+        Ok(u) => u,
+        Err(motely_auth::AuthError::InvalidInput(msg)) if msg.contains("停用") => {
+            return Ok((StatusCode::UNAUTHORIZED, Json(json!({ "error": msg }))).into_response());
+        }
+        Err(motely_auth::AuthError::InvalidInput(msg)) => {
+            return Err(CoreError::InvalidInput(msg).into());
+        }
+        Err(e) => return Err(CoreError::Crypto(e.to_string()).into()),
+    };
+    let Some(user) = user else {
+        st.rate_limiter.record_failure(&ip);
+        let _ = record_audit_for_user(db.conn(), None, "登录被拒：成员账号不存在或已停用", None, Some(&ip), false);
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "恢复码无效或已使用" })),
+        )
+            .into_response());
+    };
+    let redeemed = redeem_recovery_code_for_user(db.conn(), &user.id, &req.code)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     if !redeemed {
         st.rate_limiter.record_failure(&ip);
-        let _ = record_audit(db.conn(), "登录被拒：无效恢复码", None, Some(&ip), false);
+        let _ = record_audit_for_user(
+            db.conn(),
+            Some(&user.id),
+            "登录被拒：无效恢复码",
+            None,
+            Some(&ip),
+            false,
+        );
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "恢复码无效或已使用" })),
@@ -468,12 +578,21 @@ pub async fn login_recovery(
 
     st.rate_limiter.record_success(&ip);
     let native = is_native_client(&headers);
-    let (token, device_id) = create_session(db.conn(), &dev_name, "recovery", SESSION_TTL_DAYS)
-        .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let _ = record_audit(db.conn(), "使用一次性恢复码登录", Some(&device_id), Some(&ip), true);
+    let (token, device_id) =
+        create_session_for_user(db.conn(), &user.id, &dev_name, "recovery", SESSION_TTL_DAYS)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&user.id),
+        "使用一次性恢复码登录",
+        Some(&device_id),
+        Some(&ip),
+        true,
+    );
 
     let cookie = build_session_cookie(&token, &headers, SESSION_TTL_DAYS * 86_400);
-    let mut body = json!({ "ok": true, "device_id": device_id });
+    let public_user = PublicUserInfo::from(&user);
+    let mut body = json!({ "ok": true, "device_id": device_id, "user": public_user });
     if native {
         body["session_token"] = json!(token);
     }
@@ -492,7 +611,14 @@ pub async fn logout(
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
     let _ = delete_session(db.conn(), &session.token);
-    let _ = record_audit(db.conn(), "退出登录", Some(&session.device_id), Some(&ip), true);
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "退出登录",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     let clear_cookie = build_session_cookie("", &headers, 0);
     Ok(with_cookie(StatusCode::OK, clear_cookie, json!({ "ok": true })))
 }
@@ -514,13 +640,27 @@ pub async fn step_up(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let stored_hash: String = db
-        .conn()
-        .query_row("SELECT passphrase_hash FROM auth_config WHERE id = 1", [], |r| r.get(0))?;
+    let stored_hash: String = if let Some(u) = get_user_by_id(db.conn(), &session.user_id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?
+    {
+        u.passphrase_hash
+    } else if session.is_owner() {
+        db.conn()
+            .query_row("SELECT passphrase_hash FROM auth_config WHERE id = 1", [], |r| r.get(0))?
+    } else {
+        return Err(CoreError::NotFound("当前用户不存在".into()).into());
+    };
     if !verify_passphrase(req.passphrase.trim(), &stored_hash)
         .map_err(|e| CoreError::Crypto(e.to_string()))?
     {
-        let _ = record_audit(db.conn(), "二次验证失败", Some(&session.device_id), Some(&ip), false);
+        let _ = record_audit_for_user(
+            db.conn(),
+            Some(&session.user_id),
+            "二次验证失败",
+            Some(&session.device_id),
+            Some(&ip),
+            false,
+        );
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "访问口令错误" })),
@@ -529,7 +669,14 @@ pub async fn step_up(
     }
     refresh_step_up(db.conn(), &session.token)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let _ = record_audit(db.conn(), "通过敏感操作二次验证", Some(&session.device_id), Some(&ip), true);
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "通过敏感操作二次验证",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -559,24 +706,54 @@ pub async fn change_passphrase(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+    update_user_passphrase(db.conn(), &session.user_id, &hash)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if session.user_id == OWNER_USER_ID {
+        db.conn().execute(
+            "UPDATE auth_config SET passphrase_hash = ?1, updated_at = ?2 WHERE id = 1",
+            params![hash, now],
+        )?;
+    }
     db.conn().execute(
-        "UPDATE auth_config SET passphrase_hash = ?1, updated_at = ?2 WHERE id = 1",
-        params![hash, now],
+        "DELETE FROM sessions WHERE user_id = ?1 AND device_id != ?2",
+        params![&session.user_id, &session.device_id],
     )?;
-    let _ = record_audit(db.conn(), "修改实例访问口令", Some(&session.device_id), Some(&ip), true);
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "修改访问口令",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
 pub async fn totp_setup(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let secret = generate_secret_base32();
-    let account = resolve_public_domain(st.public_domain.as_deref(), &headers)
+    let domain = resolve_public_domain(st.public_domain.as_deref(), &headers)
         .map(|h| strip_port(&h).to_string())
         .unwrap_or_else(|| "Motely".into());
+    let account = {
+        let db = st
+            .core
+            .db()
+            .lock()
+            .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        match get_user_by_id(db.conn(), &session.user_id).ok().flatten() {
+            Some(u) => format!("{}@{domain}", u.username),
+            None => domain,
+        }
+    };
     let uri = otpauth_uri(&secret, "Motely", &account);
-    *st.pending_totp.lock().unwrap() = Some(secret.clone());
+    st.pending_totp
+        .lock()
+        .unwrap()
+        .insert(session.user_id.clone(), secret.clone());
     Ok(Json(json!({ "secret": secret, "otpauth_uri": uri })))
 }
 
@@ -595,7 +772,8 @@ pub async fn totp_confirm(
         .pending_totp
         .lock()
         .unwrap()
-        .clone()
+        .get(&session.user_id)
+        .cloned()
         .ok_or_else(|| CoreError::InvalidInput("请先生成 TOTP 密钥".into()))?;
     let now_sec = Utc::now().timestamp() as u64;
     if !verify_code(&secret, &req.code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
@@ -614,12 +792,23 @@ pub async fn totp_confirm(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    db.conn().execute(
-        "UPDATE auth_config SET totp_secret_enc = ?1, totp_enabled = 1, updated_at = ?2 WHERE id = 1",
-        params![enc, now],
-    )?;
-    *st.pending_totp.lock().unwrap() = None;
-    let _ = record_audit(db.conn(), "启用 TOTP 两步验证", Some(&session.device_id), Some(&ip), true);
+    update_user_totp(db.conn(), &session.user_id, Some(&enc), true)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if session.user_id == OWNER_USER_ID {
+        db.conn().execute(
+            "UPDATE auth_config SET totp_secret_enc = ?1, totp_enabled = 1, updated_at = ?2 WHERE id = 1",
+            params![enc, now],
+        )?;
+    }
+    st.pending_totp.lock().unwrap().remove(&session.user_id);
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "启用 TOTP 两步验证",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -638,11 +827,22 @@ pub async fn totp_disable(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    db.conn().execute(
-        "UPDATE auth_config SET totp_secret_enc = NULL, totp_enabled = 0, updated_at = ?1 WHERE id = 1",
-        params![now],
-    )?;
-    let _ = record_audit(db.conn(), "关闭 TOTP 两步验证", Some(&session.device_id), Some(&ip), true);
+    update_user_totp(db.conn(), &session.user_id, None, false)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    if session.user_id == OWNER_USER_ID {
+        db.conn().execute(
+            "UPDATE auth_config SET totp_secret_enc = NULL, totp_enabled = 0, updated_at = ?1 WHERE id = 1",
+            params![now],
+        )?;
+    }
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "关闭 TOTP 两步验证",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -719,11 +919,17 @@ pub async fn pair_approve(
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        let (tok, new_dev_id) =
-            create_session(db.conn(), &lookup.device_name, "paired", SESSION_TTL_DAYS)
-                .map_err(|e| CoreError::Crypto(e.to_string()))?;
-        let _ = record_audit(
+        let (tok, new_dev_id) = create_session_for_user(
             db.conn(),
+            &session.user_id,
+            &lookup.device_name,
+            "paired",
+            SESSION_TTL_DAYS,
+        )
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let _ = record_audit_for_user(
+            db.conn(),
+            Some(&session.user_id),
             &format!("批准新设备配对：{} ({new_dev_id})", lookup.device_name),
             Some(&session.device_id),
             Some(&ip),
@@ -748,7 +954,8 @@ pub async fn get_devices(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let list = list_devices(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let list = list_devices_for_user(db.conn(), &session.user_id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
     Ok(Json(json!({
         "current_device_id": session.device_id,
         "devices": list,
@@ -773,9 +980,11 @@ pub async fn remove_device(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    revoke_device(db.conn(), &device_id).map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let _ = record_audit(
+    revoke_device_for_user(db.conn(), &session.user_id, session.is_owner(), &device_id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("吊销设备：{device_id}"),
         Some(&session.device_id),
         Some(&ip),
@@ -784,14 +993,17 @@ pub async fn remove_device(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-pub async fn recovery_status(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn recovery_status(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let (remaining, total) =
-        remaining_recovery_codes(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let (remaining, total) = remaining_recovery_codes_for_user(db.conn(), &session.user_id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
     Ok(Json(json!({ "remaining": remaining, "total": total })))
 }
 
@@ -810,20 +1022,31 @@ pub async fn recovery_regenerate(
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
     let tx = db.conn_mut().transaction()?;
-    let codes = generate_and_store_recovery_codes(&tx, 10)
+    let codes = generate_and_store_recovery_codes_for_user(&tx, &session.user_id, 10)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let _ = record_audit(&tx, "重新生成恢复码", Some(&session.device_id), Some(&ip), true);
+    let _ = record_audit_for_user(
+        &tx,
+        Some(&session.user_id),
+        "重新生成恢复码",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     tx.commit()?;
     Ok(Json(json!({ "recovery_codes": codes })).into_response())
 }
 
-pub async fn get_capture_tokens(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn get_capture_tokens(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let list = list_capture_tokens(db.conn()).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let list = list_capture_tokens_for_user(db.conn(), &session.user_id)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
     Ok(Json(list))
 }
 
@@ -841,8 +1064,9 @@ pub async fn add_capture_token(
     let ip = client_ip(&headers);
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         if let Ok(db) = st.core.db().lock() {
-            let _ = record_audit(
+            let _ = record_audit_for_user(
                 db.conn(),
+                Some(&session.user_id),
                 "拦截未二次验证的速记 Token 创建请求",
                 Some(&session.device_id),
                 Some(&ip),
@@ -860,10 +1084,11 @@ pub async fn add_capture_token(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let (info, plain) = create_capture_token(db.conn(), name)
+    let (info, plain) = create_capture_token_for_user(db.conn(), &session.user_id, name)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("创建速记 Token：{name}"),
         Some(&session.device_id),
         Some(&ip),
@@ -884,12 +1109,19 @@ pub async fn remove_capture_token(
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let deleted = delete_capture_token(db.conn(), &id)
+    let deleted = delete_capture_token_for_user(db.conn(), &session.user_id, &id)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     if !deleted {
         return Err(CoreError::NotFound("Token 不存在".into()).into());
     }
-    let _ = record_audit(db.conn(), "删除速记 Token", Some(&session.device_id), Some(&ip), true);
+    let _ = record_audit_for_user(
+        db.conn(),
+        Some(&session.user_id),
+        "删除速记 Token",
+        Some(&session.device_id),
+        Some(&ip),
+        true,
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -913,16 +1145,18 @@ pub async fn append_capture(
         .unwrap_or_default();
 
     let ip = client_ip(&headers);
-    let tok_id = {
+    let tok_info = {
         let db = st
             .core
             .db()
             .lock()
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-        verify_capture_token(db.conn(), &bearer).ok().flatten()
+        verify_capture_token_with_user(db.conn(), &bearer)
+            .ok()
+            .flatten()
     };
 
-    let Some(token_id) = tok_id else {
+    let Some((token_id, cap_user_id)) = tok_info else {
         return Ok((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "速记 Token 无效" })),
@@ -935,16 +1169,23 @@ pub async fn append_capture(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("速记 {}", Utc::now().format("%m-%d %H:%M")));
 
-    let note = st.core.create_note(CreateNoteInput {
-        notebook_id: Some("inbox".into()),
-        title,
-        body_md: req.body_md,
-        pinned: false,
-    })?;
+    let is_owner = cap_user_id == OWNER_USER_ID;
+    let note = st.core.create_note_for_user(
+        &cap_user_id,
+        is_owner,
+        CreateNoteInput {
+            notebook_id: Some("inbox".into()),
+            title,
+            body_md: req.body_md,
+            pinned: false,
+            ..Default::default()
+        },
+    )?;
 
     if let Ok(db) = st.core.db().lock() {
-        let _ = record_audit(
+        let _ = record_audit_for_user(
             db.conn(),
+            Some(&cap_user_id),
             &format!("通过速记 Token 写入收件箱 ({token_id})"),
             None,
             Some(&ip),
@@ -955,17 +1196,21 @@ pub async fn append_capture(
     Ok((StatusCode::CREATED, Json(json!({ "id": note.id, "notebook_id": "inbox" }))).into_response())
 }
 
-pub async fn get_audit_log(State(st): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn get_audit_log(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-    let list = list_audit(db.conn(), 50).map_err(|e| CoreError::Crypto(e.to_string()))?;
+    let list = list_audit_for_user(db.conn(), &session.user_id, session.is_owner(), 50)
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
     Ok(Json(list))
 }
 
-pub type PendingTotp = Arc<Mutex<Option<String>>>;
+pub type PendingTotp = Arc<Mutex<HashMap<String, String>>>;
 
 #[cfg(test)]
 mod tests {

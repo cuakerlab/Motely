@@ -476,7 +476,7 @@ impl MotelyCore {
     /// 导出为 Obsidian 兼容目录：`<笔记本>/<标题>_<id8>.md` + `attachments/<sha12>_<orig_name>`
     /// 已上锁私密笔记默认跳过，绝不写入明文导出物。
     pub fn export_obsidian_dir(&self, out_dir: &Path) -> CoreResult<ExportSummary> {
-        let (entries, summary) = self.collect_obsidian_entries()?;
+        let (entries, summary) = self.collect_obsidian_entries_for_user(crate::model::OWNER_USER_ID)?;
         fs::create_dir_all(out_dir)?;
         for (rel_path, content) in entries {
             let full = out_dir.join(&rel_path);
@@ -488,13 +488,23 @@ impl MotelyCore {
         Ok(summary)
     }
 
-    /// 生成 Obsidian 兼容标准 ZIP 压缩包字节流
+    /// 生成 Obsidian 兼容标准 ZIP 压缩包字节流（默认 owner）
     pub fn export_obsidian_zip_bytes(&self) -> CoreResult<(Vec<u8>, ExportSummary)> {
-        let (entries, summary) = self.collect_obsidian_entries()?;
+        self.export_obsidian_zip_bytes_for_user(crate::model::OWNER_USER_ID)
+    }
+
+    pub fn export_obsidian_zip_bytes_for_user(
+        &self,
+        user_id: &str,
+    ) -> CoreResult<(Vec<u8>, ExportSummary)> {
+        let (entries, summary) = self.collect_obsidian_entries_for_user(user_id)?;
         Ok((build_store_zip(&entries), summary))
     }
 
-    fn collect_obsidian_entries(&self) -> CoreResult<(Vec<(String, Vec<u8>)>, ExportSummary)> {
+    fn collect_obsidian_entries_for_user(
+        &self,
+        user_id: &str,
+    ) -> CoreResult<(Vec<(String, Vec<u8>)>, ExportSummary)> {
         let db = self
             .db
             .lock()
@@ -513,10 +523,10 @@ impl MotelyCore {
         let mut stmt = db.conn().prepare(
             "SELECT id, notebook_id, title, body_md, is_locked, updated_at
              FROM notes
-             WHERE deleted_at IS NULL
+             WHERE deleted_at IS NULL AND COALESCE(owner_id, 'owner') = ?1
              ORDER BY notebook_id ASC, updated_at DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map(params![user_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -1007,6 +1017,7 @@ mod tests {
             title: "备份测试笔记".into(),
             body_md: "内容保持一致性".into(),
             pinned: false,
+            ..Default::default()
         })
         .unwrap();
 
@@ -1053,6 +1064,7 @@ mod tests {
                 title: "项目架构".into(),
                 body_md: format!("#架构\n\n[设计稿](attachment://{})\n", pdf.sha256),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 
@@ -1062,6 +1074,7 @@ mod tests {
                 title: "不可导出私密".into(),
                 body_md: "顶级机密明文".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         core.lock_note(
@@ -1127,6 +1140,7 @@ mod tests {
                 title: "热恢复前的重要笔记".into(),
                 body_md: format!("内容：[文件](attachment://{})\n", att.sha256),
                 pinned: true,
+                ..Default::default()
             })
             .unwrap();
 
@@ -1203,6 +1217,7 @@ mod tests {
                 title: "跨机迁移笔记".into(),
                 body_md: "migrate ok".into(),
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 

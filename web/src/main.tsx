@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import { App } from './App';
+import { FamilyJoinView } from './components/FamilyJoinView';
 import { SharedDropView } from './components/SharedDropView';
 import { SharedNoteView } from './components/SharedNoteView';
 import { getRuntime, openExternalUrl } from './platform/bridge';
@@ -29,6 +30,7 @@ if (rt === 'tauri' || rt === 'harmony') {
 
 const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);
 const dropShareMatch = window.location.pathname.match(/^\/d\/([A-Za-z0-9_-]+)\/?$/);
+const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9_-]+)\/?$/);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -36,6 +38,8 @@ createRoot(document.getElementById('root')!).render(
       <SharedNoteView token={shareMatch[1]} />
     ) : dropShareMatch ? (
       <SharedDropView token={dropShareMatch[1]} />
+    ) : joinMatch ? (
+      <FamilyJoinView code={joinMatch[1]} />
     ) : (
       <App />
     )}

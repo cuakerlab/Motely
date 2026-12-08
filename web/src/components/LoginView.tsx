@@ -5,11 +5,16 @@ import { BrandLogo } from './BrandLogo';
 
 interface Props {
   totpEnabled: boolean;
+  familyEnabled?: boolean;
+  familyName?: string;
+  hasMultipleUsers?: boolean;
   publicDomain?: string | null;
   serverUrl?: string | null;
   onSwitchServer?: () => void;
   onSuccess: () => void;
 }
+
+const LAST_USERNAME_KEY = 'motely_last_username';
 
 function formatServerHost(serverUrl?: string | null, publicDomain?: string | null): string {
   if (serverUrl) {
@@ -22,9 +27,26 @@ function formatServerHost(serverUrl?: string | null, publicDomain?: string | nul
   return publicDomain || window.location.host;
 }
 
-export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer, onSuccess }: Props) {
+export function LoginView({
+  totpEnabled,
+  familyEnabled = false,
+  familyName,
+  hasMultipleUsers = false,
+  publicDomain,
+  serverUrl,
+  onSwitchServer,
+  onSuccess,
+}: Props) {
+  const showUsernameField = Boolean(familyEnabled || hasMultipleUsers);
   const domain = formatServerHost(serverUrl, publicDomain);
   const [mode, setMode] = useState<'passphrase' | 'pair' | 'recovery'>('passphrase');
+  const [username, setUsername] = useState(() => {
+    try {
+      return window.localStorage.getItem(LAST_USERNAME_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
   const [passphrase, setPassphrase] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [showTotp, setShowTotp] = useState(totpEnabled);
@@ -76,7 +98,15 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
     setErr(null);
     setBusy(true);
     try {
-      await api.loginPassphrase(passphrase, showTotp ? totpCode : undefined);
+      const cleanUser = showUsernameField ? username.trim() || undefined : undefined;
+      await api.loginPassphrase(passphrase, showTotp ? totpCode : undefined, cleanUser);
+      if (cleanUser) {
+        try {
+          window.localStorage.setItem(LAST_USERNAME_KEY, cleanUser);
+        } catch {
+          /* ignore */
+        }
+      }
       onSuccess();
     } catch (e) {
       if (e instanceof TotpRequiredError) {
@@ -92,7 +122,15 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
     setErr(null);
     setBusy(true);
     try {
-      await api.loginRecovery(recCode);
+      const cleanUser = showUsernameField ? username.trim() || undefined : undefined;
+      await api.loginRecovery(recCode, cleanUser);
+      if (cleanUser) {
+        try {
+          window.localStorage.setItem(LAST_USERNAME_KEY, cleanUser);
+        } catch {
+          /* ignore */
+        }
+      }
       onSuccess();
     } catch (e) {
       setErr(e instanceof Error ? e.message : '恢复码无效');
@@ -126,9 +164,29 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
 
         {mode === 'passphrase' && (
           <>
-            <div className="k-label">// PRIVATE BESPOKE VAULT · SINGLE OWNER</div>
-            <h1>进入你的私笺</h1>
-            <p className="auth-sub">专为你一人定制的私有加密笺簿与金库，数据留于内网，验证口令即刻归位。</p>
+            <div className="k-label">
+              {showUsernameField ? '// FAMILY & PRIVATE BESPOKE VAULT' : '// PRIVATE BESPOKE VAULT · SINGLE OWNER'}
+            </div>
+            <h1>{showUsernameField ? `进入 ${familyName || '家庭空间'}` : '进入你的私笺'}</h1>
+            <p className="auth-sub">
+              {showUsernameField
+                ? '每位成员拥有完全独立的私密笔记与金库，并可在「家庭共享」中协作记录。'
+                : '专为你一人定制的私有加密笺簿与金库，数据留于内网，验证口令即刻归位。'}
+            </p>
+            {showUsernameField && (
+              <label className="auth-field">
+                <span className="auth-field-lbl"><span>成员账号名</span></span>
+                <input
+                  className="auth-input"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="管理员填 owner，或输入你的成员账号"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  autoFocus={!username}
+                />
+              </label>
+            )}
             <label className="auth-field">
               <span className="auth-field-lbl"><span>实例访问口令</span></span>
               <input
@@ -137,7 +195,7 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
                 placeholder="输入访问口令"
-                autoFocus
+                autoFocus={!showUsernameField || Boolean(username)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void handlePassphraseLogin(); }}
               />
             </label>
@@ -204,6 +262,19 @@ export function LoginView({ totpEnabled, publicDomain, serverUrl, onSwitchServer
             <div className="k-label">// RECOVERY</div>
             <h1>使用一次性恢复码</h1>
             <p className="auth-sub">每个恢复码只能使用一次。登录后建议修改访问口令并检查已信任设备。</p>
+            {showUsernameField && (
+              <label className="auth-field">
+                <span className="auth-field-lbl"><span>成员账号名</span></span>
+                <input
+                  className="auth-input"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="管理员填 owner，或输入你的成员账号"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                />
+              </label>
+            )}
             <label className="auth-field">
               <span className="auth-field-lbl"><span>恢复码</span><span>XXXX-XXXX</span></span>
               <input

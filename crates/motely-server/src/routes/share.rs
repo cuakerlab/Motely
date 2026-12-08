@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use motely_auth::audit::record_audit;
+use motely_auth::audit::record_audit_for_user;
 use motely_core::model::{AttachmentMeta, CoreError};
 
 use crate::middleware::AuthedSession;
@@ -165,9 +165,13 @@ fn lookup_valid_share_note(
 
 pub async fn get_note_share(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     Path(note_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    let _note = st
+        .core
+        .get_note_for_user(&session.user_id, session.is_owner(), &note_id)?;
     let now = Utc::now().timestamp_millis();
     let base_url = resolve_base_url(&st, &headers);
     let db = st
@@ -223,6 +227,50 @@ pub async fn upsert_note_share(
         UpsertNoteShareReq::default()
     };
 
+    let note = match st
+        .core
+        .get_note_for_user(&session.user_id, session.is_owner(), &note_id)
+    {
+        Ok(n) => n,
+        Err(CoreError::NotFound(_)) => {
+            // 保留原始提示对已上锁/回收站/不存在笔记的细分
+            let db = st
+                .core
+                .db()
+                .lock()
+                .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let meta = db
+                .conn()
+                .query_row(
+                    "SELECT is_locked, deleted_at, COALESCE(owner_id, 'owner') FROM notes WHERE id = ?1",
+                    params![&note_id],
+                    |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?)),
+                )
+                .ok();
+            if let Some((locked, del, owner)) = meta {
+                if owner == session.user_id {
+                    if del.is_some() {
+                        return Err(CoreError::InvalidInput("回收站中的笔记无法公开分享".into()).into());
+                    }
+                    if locked {
+                        return Err(CoreError::InvalidInput("已上锁的 E2EE 私密笔记禁止公开分享".into()).into());
+                    }
+                }
+            }
+            return Err(CoreError::NotFound("目标笔记不存在".into()).into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if note.is_locked {
+        return Err(CoreError::InvalidInput("已上锁的 E2EE 私密笔记禁止公开分享".into()).into());
+    }
+    if !(note.owner_id == session.user_id
+        || note.can_edit
+        || (session.is_owner() && note.visibility != "private"))
+    {
+        return Err(CoreError::Forbidden("无权管理该笔记的公开分享".into()).into());
+    }
+
     let now = Utc::now().timestamp_millis();
     let expires_at = req
         .ttl_days
@@ -231,37 +279,13 @@ pub async fn upsert_note_share(
     let rotate = req.rotate.unwrap_or(false);
     let ip = client_ip(&headers);
     let base_url = resolve_base_url(&st, &headers);
+    let note_title = note.title;
 
     let mut db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
-
-    let (note_title, is_locked, deleted_at) = db
-        .conn()
-        .query_row(
-            "SELECT title, is_locked, deleted_at FROM notes WHERE id = ?1",
-            params![&note_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)? != 0,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
-            },
-        )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound("目标笔记不存在".into()),
-            other => CoreError::Db(other),
-        })?;
-
-    if deleted_at.is_some() {
-        return Err(CoreError::InvalidInput("回收站中的笔记无法公开分享".into()).into());
-    }
-    if is_locked {
-        return Err(CoreError::InvalidInput("已上锁的 E2EE 私密笔记禁止公开分享".into()).into());
-    }
 
     let tx = db.conn_mut().transaction()?;
 
@@ -304,9 +328,9 @@ pub async fn upsert_note_share(
         let id = Uuid::new_v4().to_string();
         let token = generate_share_token();
         tx.execute(
-            "INSERT INTO note_shares (id, note_id, token, created_at, expires_at, revoked_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
-            params![&id, &note_id, &token, now, expires_at],
+            "INSERT INTO note_shares (id, note_id, token, created_at, expires_at, revoked_at, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+            params![&id, &note_id, &token, now, expires_at, &session.user_id],
         )?;
         NoteShareInfo {
             id,
@@ -321,8 +345,9 @@ pub async fn upsert_note_share(
 
     tx.commit()?;
 
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("更新笔记公开分享：{note_id}"),
         Some(&session.device_id),
         Some(&ip),
@@ -338,6 +363,15 @@ pub async fn revoke_note_share(
     Path(note_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    let note = st
+        .core
+        .get_note_for_user(&session.user_id, session.is_owner(), &note_id)?;
+    if !(note.owner_id == session.user_id
+        || note.can_edit
+        || (session.is_owner() && note.visibility != "private"))
+    {
+        return Err(CoreError::Forbidden("无权停止该笔记的公开分享".into()).into());
+    }
     let now = Utc::now().timestamp_millis();
     let ip = client_ip(&headers);
     let db = st
@@ -349,8 +383,9 @@ pub async fn revoke_note_share(
         "UPDATE note_shares SET revoked_at = ?1 WHERE note_id = ?2 AND revoked_at IS NULL",
         params![now, &note_id],
     )?;
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("停止笔记公开分享：{note_id}"),
         Some(&session.device_id),
         Some(&ip),
@@ -361,10 +396,12 @@ pub async fn revoke_note_share(
 
 pub async fn list_active_shares(
     State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let now = Utc::now().timestamp_millis();
     let base_url = resolve_base_url(&st, &headers);
+    let is_owner_flag = i64::from(session.is_owner());
     let db = st
         .core
         .db()
@@ -378,9 +415,12 @@ pub async fn list_active_shares(
            AND (s.expires_at IS NULL OR s.expires_at > ?1)
            AND n.deleted_at IS NULL
            AND n.is_locked = 0
+           AND (COALESCE(n.owner_id, 'owner') = ?2
+                OR COALESCE(s.created_by, 'owner') = ?2
+                OR (?3 = 1 AND COALESCE(n.visibility, 'private') != 'private'))
          ORDER BY s.created_at DESC",
     )?;
-    let rows = stmt.query_map(params![now], |r| {
+    let rows = stmt.query_map(params![now, &session.user_id, is_owner_flag], |r| {
         let tok: String = r.get(3)?;
         Ok(NoteShareInfo {
             id: r.get(0)?,
@@ -407,20 +447,32 @@ pub async fn revoke_share_by_id(
 ) -> Result<impl IntoResponse, ApiError> {
     let now = Utc::now().timestamp_millis();
     let ip = client_ip(&headers);
+    let is_owner_flag = i64::from(session.is_owner());
     let db = st
         .core
         .db()
         .lock()
         .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
     let n = db.conn().execute(
-        "UPDATE note_shares SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
-        params![now, &share_id],
+        "UPDATE note_shares
+         SET revoked_at = ?1
+         WHERE id = ?2
+           AND revoked_at IS NULL
+           AND (COALESCE(created_by, 'owner') = ?3
+                OR note_id IN (
+                    SELECT id FROM notes
+                    WHERE COALESCE(owner_id, 'owner') = ?3
+                       OR (?4 = 1 AND COALESCE(visibility, 'private') != 'private')
+                       OR (is_locked = 0 AND COALESCE(visibility, 'private') = 'family_edit')
+                ))",
+        params![now, &share_id, &session.user_id, is_owner_flag],
     )?;
     if n == 0 {
         return Err(CoreError::NotFound("分享记录不存在或已停止".into()).into());
     }
-    let _ = record_audit(
+    let _ = record_audit_for_user(
         db.conn(),
+        Some(&session.user_id),
         &format!("停止公开分享：{share_id}"),
         Some(&session.device_id),
         Some(&ip),
@@ -548,6 +600,8 @@ mod tests {
             token: tok,
             device_id: "dev-1".into(),
             last_step_up_at: Utc::now().timestamp_millis(),
+            user_id: "owner".into(),
+            role: "owner".into(),
         };
         (dir, st, session)
     }
@@ -613,6 +667,7 @@ mod tests {
                 ),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 
@@ -623,6 +678,7 @@ mod tests {
                 body_md: format!("私密内容\n\n![图B](attachment://{})\n", meta_b.sha256),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 

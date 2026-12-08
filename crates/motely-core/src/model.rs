@@ -1,11 +1,38 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const OWNER_USER_ID: &str = "owner";
+pub const FAMILY_NOTEBOOK_ID: &str = "family";
+
+pub fn validate_visibility(s: &str) -> CoreResult<&'static str> {
+    match s.trim() {
+        "private" => Ok("private"),
+        "family_read" => Ok("family_read"),
+        "family_edit" => Ok("family_edit"),
+        other => Err(CoreError::InvalidInput(format!(
+            "无效的笔记可见性: {other}（支持 private / family_read / family_edit）"
+        ))),
+    }
+}
+
+pub fn validate_drop_visibility(s: &str) -> CoreResult<&'static str> {
+    match s.trim() {
+        "private" => Ok("private"),
+        "family" => Ok("family"),
+        other => Err(CoreError::InvalidInput(format!(
+            "无效的中转站可见性: {other}（支持 private / family）"
+        ))),
+    }
+}
+
 /// motely-core 统一错误类型
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("版本冲突，当前最新版本为 v{current}")]
     VersionConflict { current: i64 },
+
+    #[error("无权限执行此操作: {0}")]
+    Forbidden(String),
 
     #[error("资源不存在: {0}")]
     NotFound(String),
@@ -32,6 +59,8 @@ pub struct Notebook {
     pub name: String,
     pub sort: i64,
     pub note_count: i64,
+    #[serde(default)]
+    pub scope: String,
 }
 
 /// 笔记完整模型
@@ -50,6 +79,20 @@ pub struct Note {
     pub updated_at: i64,
     pub tags: Vec<String>,
     pub attachments: Vec<AttachmentMeta>,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub last_editor_id: Option<String>,
+    #[serde(default)]
+    pub last_editor_name: Option<String>,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_delete: bool,
 }
 
 /// 标签统计
@@ -66,6 +109,10 @@ pub struct NoteRevision {
     pub note_id: String,
     pub body_md: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub editor_id: Option<String>,
+    #[serde(default)]
+    pub editor_name: Option<String>,
 }
 
 /// 恢复历史版本入参
@@ -88,26 +135,44 @@ pub struct NoteSummary {
     pub tags: Vec<String>,
     pub has_image: bool,
     pub has_file: bool,
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(default)]
+    pub last_editor_id: Option<String>,
+    #[serde(default)]
+    pub last_editor_name: Option<String>,
+    #[serde(default)]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub can_delete: bool,
 }
 
 /// 新建笔记入参
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateNoteInput {
     pub notebook_id: Option<String>,
     pub title: String,
     pub body_md: String,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 /// 更新笔记入参（强制乐观锁 base_version）
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateNoteInput {
     pub notebook_id: Option<String>,
     pub title: Option<String>,
     pub body_md: Option<String>,
     pub enc_nonce: Option<String>,
     pub pinned: Option<bool>,
+    #[serde(default)]
+    pub visibility: Option<String>,
     pub base_version: i64,
 }
 

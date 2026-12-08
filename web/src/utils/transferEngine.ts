@@ -201,6 +201,7 @@ export interface ReliableUploadOptions {
   note?: string;
   pinned?: boolean;
   ttlSecs?: number;
+  visibility?: 'private' | 'family';
   e2ee?: boolean;
   encNonce?: string;
   origMime?: string;
@@ -287,6 +288,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
         if (opts.note?.trim()) fields.note = opts.note.trim();
         if (opts.pinned !== undefined) fields.pinned = opts.pinned ? '1' : '0';
         if (opts.ttlSecs !== undefined) fields.ttl_secs = String(opts.ttlSecs);
+        if (opts.visibility) fields.visibility = opts.visibility;
       } else if (opts.e2ee) {
         fields.e2ee = '1';
         if (opts.encNonce) fields.enc_nonce = opts.encNonce;
@@ -358,6 +360,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
       note: opts.note?.trim() || undefined,
       pinned: opts.pinned,
       ttl_secs: opts.ttlSecs,
+      visibility: opts.visibility,
       e2ee: opts.e2ee,
       enc_nonce: opts.encNonce,
       orig_mime: opts.origMime || opts.mimeType || 'application/octet-stream',

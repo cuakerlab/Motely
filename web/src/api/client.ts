@@ -16,6 +16,7 @@ export interface Notebook {
   name: string;
   sort: number;
   note_count: number;
+  scope?: 'personal' | 'family' | string;
 }
 
 export interface TagCount {
@@ -48,6 +49,13 @@ export interface NoteSummary {
   tags: string[];
   has_image: boolean;
   has_file: boolean;
+  owner_id?: string;
+  owner_name?: string;
+  visibility?: 'private' | 'family_read' | 'family_edit' | string;
+  last_editor_id?: string | null;
+  last_editor_name?: string | null;
+  can_edit?: boolean;
+  can_delete?: boolean;
 }
 
 export interface Note {
@@ -63,6 +71,13 @@ export interface Note {
   updated_at: number;
   tags: string[];
   attachments: AttachmentMeta[];
+  owner_id?: string;
+  owner_name?: string;
+  visibility?: 'private' | 'family_read' | 'family_edit' | string;
+  last_editor_id?: string | null;
+  last_editor_name?: string | null;
+  can_edit?: boolean;
+  can_delete?: boolean;
 }
 
 export interface VaultWrappedKey {
@@ -140,6 +155,9 @@ export interface DropFile {
   download_count: number;
   created_at: number;
   expires_at: number | null;
+  owner_id?: string;
+  owner_name?: string;
+  visibility?: 'private' | 'family' | string;
 }
 
 export interface DropStats {
@@ -249,6 +267,8 @@ export interface NoteRevision {
   note_id: string;
   body_md: string;
   created_at: number;
+  editor_id?: string | null;
+  editor_name?: string | null;
 }
 
 export interface SearchHit {
@@ -261,12 +281,58 @@ export interface SearchHit {
   score: number;
 }
 
+export interface PublicUserInfo {
+  id: string;
+  username: string;
+  display_name: string;
+  avatar_color: string;
+  role: 'owner' | 'member' | string;
+  totp_enabled: boolean;
+  status: 'active' | 'disabled' | string;
+  created_at: number;
+}
+
+export interface FamilyConfig {
+  enabled: boolean;
+  family_name: string;
+  updated_at: number;
+}
+
+export interface FamilyInviteRecord {
+  id: string;
+  display_hint: string;
+  created_by: string;
+  expires_at: number;
+  used_by: string | null;
+  used_at: number | null;
+  created_at: number;
+}
+
+export interface FamilyOverview {
+  config: FamilyConfig;
+  me: PublicUserInfo | null;
+  members: PublicUserInfo[];
+  invites: FamilyInviteRecord[];
+}
+
+export interface PublicInviteInfo {
+  valid: boolean;
+  family_name?: string;
+  display_hint?: string;
+  expires_at?: number;
+  error?: string;
+}
+
 export interface AuthStatus {
   initialized: boolean;
   authenticated: boolean;
   totp_enabled: boolean;
   device_id: string | null;
   public_domain: string | null;
+  family_enabled?: boolean;
+  family_name?: string;
+  has_multiple_users?: boolean;
+  user?: PublicUserInfo | null;
 }
 
 export interface DeviceInfo {
@@ -742,23 +808,23 @@ export const api = {
       },
       false,
     ),
-  loginPassphrase: (passphrase: string, totp_code?: string) =>
-    req<{ ok: boolean; device_id: string }>(
+  loginPassphrase: (passphrase: string, totp_code?: string, username?: string) =>
+    req<{ ok: boolean; device_id: string; user?: PublicUserInfo }>(
       '/api/auth/passphrase',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passphrase, totp_code }),
+        body: JSON.stringify({ passphrase, totp_code, username }),
       },
       false,
     ),
-  loginRecovery: (code: string) =>
-    req<{ ok: boolean; device_id: string }>(
+  loginRecovery: (code: string, username?: string) =>
+    req<{ ok: boolean; device_id: string; user?: PublicUserInfo }>(
       '/api/auth/recovery',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, username }),
       },
       false,
     ),
@@ -905,20 +971,27 @@ export const api = {
    */
   bootstrap: () =>
     req<{ notes: NoteSummary[]; notebooks: Notebook[]; tags: TagCount[] }>('/api/bootstrap'),
-  notes: (params?: { notebook?: string; tag?: string; pinned?: boolean }) => {
+  notes: (params?: { notebook?: string; tag?: string; pinned?: boolean; scope?: 'mine' | 'family' }) => {
     const sp = new URLSearchParams();
     if (params?.notebook) sp.set('notebook', params.notebook);
     if (params?.tag) sp.set('tag', params.tag);
     if (params?.pinned) sp.set('pinned', 'true');
+    if (params?.scope) sp.set('scope', params.scope);
     const qs = sp.toString();
     return req<NoteSummary[]>(qs ? `/api/notes?${qs}` : '/api/notes');
   },
   getNote: (id: string) => req<Note>(`/api/notes/${encodeURIComponent(id)}`),
-  createNote: (notebook_id: string, title: string, body_md: string, pinned = false) =>
+  createNote: (
+    notebook_id: string,
+    title: string,
+    body_md: string,
+    pinned = false,
+    visibility?: string,
+  ) =>
     req<Note>('/api/notes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notebook_id, title, body_md, pinned }),
+      body: JSON.stringify({ notebook_id, title, body_md, pinned, visibility }),
     }),
   updateNote: (
     id: string,
@@ -928,6 +1001,7 @@ export const api = {
       body_md?: string;
       enc_nonce?: string;
       pinned?: boolean;
+      visibility?: string;
       base_version: number;
     },
   ) =>
@@ -1165,10 +1239,11 @@ export const api = {
     }),
   downloadExportZip: () => downloadBlob('/api/export', 'motely-export.zip'),
 
-  listDrop: (params?: { q?: string; kind?: string }) => {
+  listDrop: (params?: { q?: string; kind?: string; scope?: 'all' | 'mine' | 'family' }) => {
     const qs = new URLSearchParams();
     if (params?.q?.trim()) qs.set('q', params.q.trim());
     if (params?.kind && params.kind !== 'all') qs.set('kind', params.kind);
+    if (params?.scope && params.scope !== 'all') qs.set('scope', params.scope);
     const q = qs.toString();
     return req<DropListResponse>(`/api/drop${q ? `?${q}` : ''}`);
   },
@@ -1178,6 +1253,7 @@ export const api = {
       note?: string;
       pinned?: boolean;
       ttl_secs?: number;
+      visibility?: 'private' | 'family';
       batchIndex?: number;
       batchTotal?: number;
       onProgress?: (p: TransferProgress) => void;
@@ -1194,6 +1270,7 @@ export const api = {
           note: opts?.note,
           pinned: opts?.pinned,
           ttlSecs: opts?.ttl_secs,
+          visibility: opts?.visibility,
           batchIndex: opts?.batchIndex,
           batchTotal: opts?.batchTotal,
           onProgress: opts?.onProgress,
@@ -1208,7 +1285,7 @@ export const api = {
   },
   updateDrop: (
     id: string,
-    patch: { note?: string; pinned?: boolean; ttl_secs?: number; orig_name?: string },
+    patch: { note?: string; pinned?: boolean; ttl_secs?: number; orig_name?: string; visibility?: 'private' | 'family' },
   ) =>
     req<DropFile>(`/api/drop/${encodeURIComponent(id)}`, {
       method: 'PATCH',
@@ -1225,6 +1302,7 @@ export const api = {
     note?: string;
     pinned?: boolean;
     ttl_secs?: number;
+    visibility?: 'private' | 'family';
   }) =>
     req<{ drop_file: DropFile; already_exists: boolean }>('/api/drop/from-attachment', {
       method: 'POST',
@@ -1256,4 +1334,80 @@ export const api = {
   },
   verifyBlobs: () =>
     req<BlobIntegrityReport>('/api/system/verify-blobs', { method: 'POST' }),
+
+  // ============================================================================
+  // 家庭协作空间与多成员管理接口
+  // ============================================================================
+  getPublicInvite: async (code: string): Promise<PublicInviteInfo> => {
+    const res = await fetch(`/api/family/invites/${encodeURIComponent(code)}`, {
+      cache: 'no-store',
+    });
+    const text = await res.text();
+    let parsed: PublicInviteInfo = { valid: false };
+    try {
+      parsed = JSON.parse(text) as PublicInviteInfo;
+    } catch {
+      /* ignore */
+    }
+    if (!res.ok) {
+      throw new Error(parsed.error || '邀请链接无效或已过期');
+    }
+    return parsed;
+  },
+  joinFamily: (payload: {
+    code: string;
+    username: string;
+    display_name: string;
+    avatar_color?: string;
+    passphrase: string;
+    device_name?: string;
+  }) =>
+    req<{ ok: boolean; user: PublicUserInfo; device_id: string }>(
+      '/api/family/join',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      false,
+    ),
+  familyOverview: () => req<FamilyOverview>('/api/family/overview'),
+  updateMyProfile: (patch: { display_name?: string; avatar_color?: string }) =>
+    req<PublicUserInfo>('/api/me/profile', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  updateFamilyConfig: (patch: { enabled?: boolean; family_name?: string }) =>
+    req<FamilyConfig>('/api/family/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  createFamilyInvite: (payload: { display_hint?: string; ttl_hours?: number }) =>
+    req<{ invite: FamilyInviteRecord; code: string; join_url: string }>(
+      '/api/family/invites',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
+  revokeFamilyInvite: (id: string) =>
+    req<void>(`/api/family/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  updateFamilyMemberStatus: (id: string, status: 'active' | 'disabled') =>
+    req<PublicUserInfo>(`/api/family/members/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    }),
+  resetFamilyMemberPassphrase: (id: string, new_passphrase: string) =>
+    req<{ ok: boolean }>(
+      `/api/family/members/${encodeURIComponent(id)}/reset-passphrase`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_passphrase }),
+      },
+    ),
 };

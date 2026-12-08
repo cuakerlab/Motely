@@ -5,6 +5,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::family::OWNER_USER_ID;
 use crate::AuthError;
 
 /// last_seen_at 的最小写入间隔（毫秒）。
@@ -14,6 +15,8 @@ const LAST_SEEN_WRITE_INTERVAL_MS: i64 = 60_000;
 #[derive(Debug, Clone)]
 pub struct SessionInfo {
     pub device_id: String,
+    pub user_id: String,
+    pub role: String,
     pub expires_at: i64,
     pub last_step_up_at: i64,
 }
@@ -33,9 +36,20 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(h.finalize())
 }
 
-/// 生成 32 字节随机 Session Token，仅把 SHA-256 哈希写入 sessions 表
+/// 生成 32 字节随机 Session Token，仅把 SHA-256 哈希写入 sessions 表（默认归属 owner）
 pub fn create_session(
     conn: &Connection,
+    device_name: &str,
+    device_kind: &str,
+    ttl_days: i64,
+) -> Result<(String, String), AuthError> {
+    create_session_for_user(conn, OWNER_USER_ID, device_name, device_kind, ttl_days)
+}
+
+/// 为指定用户生成设备记录与 32 字节随机 Session Token
+pub fn create_session_for_user(
+    conn: &Connection,
+    user_id: &str,
     device_name: &str,
     device_kind: &str,
     ttl_days: i64,
@@ -43,8 +57,8 @@ pub fn create_session(
     let now = Utc::now().timestamp_millis();
     let device_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO devices (id, name, kind, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![&device_id, device_name, device_kind, now, now],
+        "INSERT INTO devices (id, name, kind, created_at, last_seen_at, user_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![&device_id, device_name, device_kind, now, now, user_id],
     )?;
 
     let mut raw = [0u8; 32];
@@ -65,16 +79,23 @@ pub fn verify_session(conn: &Connection, token: &str) -> Result<Option<SessionIn
     let now = Utc::now().timestamp_millis();
     let id_hash = hash_token(token);
     let res = conn.query_row(
-        "SELECT s.device_id, s.expires_at, s.last_step_up_at
+        "SELECT s.device_id, s.expires_at, s.last_step_up_at,
+                COALESCE(d.user_id, 'owner'), COALESCE(u.role, 'owner')
          FROM sessions s
          JOIN devices d ON d.id = s.device_id
-         WHERE s.id_hash = ?1 AND s.expires_at > ?2 AND d.revoked_at IS NULL",
+         LEFT JOIN users u ON u.id = d.user_id
+         WHERE s.id_hash = ?1
+           AND s.expires_at > ?2
+           AND d.revoked_at IS NULL
+           AND (u.id IS NULL OR u.status = 'active')",
         params![&id_hash, now],
         |r| {
             Ok(SessionInfo {
                 device_id: r.get(0)?,
                 expires_at: r.get(1)?,
                 last_step_up_at: r.get(2)?,
+                user_id: r.get(3)?,
+                role: r.get(4)?,
             })
         },
     );
@@ -117,11 +138,15 @@ pub fn delete_session(conn: &Connection, token: &str) -> Result<(), AuthError> {
 }
 
 pub fn list_devices(conn: &Connection) -> Result<Vec<DeviceInfo>, AuthError> {
+    list_devices_for_user(conn, OWNER_USER_ID)
+}
+
+pub fn list_devices_for_user(conn: &Connection, user_id: &str) -> Result<Vec<DeviceInfo>, AuthError> {
     let mut stmt = conn.prepare(
         "SELECT id, name, kind, created_at, last_seen_at
-         FROM devices WHERE revoked_at IS NULL ORDER BY last_seen_at DESC",
+         FROM devices WHERE revoked_at IS NULL AND user_id = ?1 ORDER BY last_seen_at DESC",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(params![user_id], |r| {
         Ok(DeviceInfo {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -145,4 +170,28 @@ pub fn revoke_device(conn: &Connection, device_id: &str) -> Result<(), AuthError
     )?;
     conn.execute("DELETE FROM sessions WHERE device_id = ?1", params![device_id])?;
     Ok(())
+}
+
+pub fn revoke_device_for_user(
+    conn: &Connection,
+    user_id: &str,
+    is_owner: bool,
+    device_id: &str,
+) -> Result<bool, AuthError> {
+    let now = Utc::now().timestamp_millis();
+    let affected = if is_owner {
+        conn.execute(
+            "UPDATE devices SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+            params![now, device_id],
+        )?
+    } else {
+        conn.execute(
+            "UPDATE devices SET revoked_at = ?1 WHERE id = ?2 AND user_id = ?3 AND revoked_at IS NULL",
+            params![now, device_id, user_id],
+        )?
+    };
+    if affected > 0 {
+        conn.execute("DELETE FROM sessions WHERE device_id = ?1", params![device_id])?;
+    }
+    Ok(affected > 0)
 }

@@ -4,6 +4,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::family::OWNER_USER_ID;
 use crate::session::hash_token;
 use crate::AuthError;
 
@@ -38,6 +39,14 @@ pub fn create_mcp_token(
     conn: &Connection,
     name: &str,
 ) -> Result<(McpTokenInfo, String), AuthError> {
+    create_mcp_token_for_user(conn, OWNER_USER_ID, name)
+}
+
+pub fn create_mcp_token_for_user(
+    conn: &Connection,
+    user_id: &str,
+    name: &str,
+) -> Result<(McpTokenInfo, String), AuthError> {
     let clean_name = name.trim();
     let final_name = if clean_name.is_empty() {
         "AI MCP Client"
@@ -52,9 +61,9 @@ pub fn create_mcp_token(
     let hash = hash_token(&plain);
 
     conn.execute(
-        "INSERT INTO mcp_tokens (id, name, token_hash, created_at, last_used_at)
-         VALUES (?1, ?2, ?3, ?4, NULL)",
-        params![&id, final_name, &hash, now],
+        "INSERT INTO mcp_tokens (id, name, token_hash, created_at, last_used_at, user_id)
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+        params![&id, final_name, &hash, now, user_id],
     )?;
 
     Ok((
@@ -69,18 +78,34 @@ pub fn create_mcp_token(
 }
 
 pub fn verify_mcp_token(conn: &Connection, bearer: &str) -> Result<Option<String>, AuthError> {
+    Ok(verify_mcp_token_with_user(conn, bearer)?.map(|(id, _)| id))
+}
+
+pub fn verify_mcp_token_with_user(
+    conn: &Connection,
+    bearer: &str,
+) -> Result<Option<(String, String)>, AuthError> {
     let trimmed = bearer.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
     let hash = hash_token(trimmed);
     let res = conn.query_row(
-        "SELECT id, last_used_at FROM mcp_tokens WHERE token_hash = ?1",
+        "SELECT t.id, t.last_used_at, COALESCE(t.user_id, 'owner')
+         FROM mcp_tokens t
+         LEFT JOIN users u ON u.id = t.user_id
+         WHERE t.token_hash = ?1 AND (u.id IS NULL OR u.status = 'active')",
         params![hash],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
     );
     match res {
-        Ok((id, last_used)) => {
+        Ok((id, last_used, user_id)) => {
             let now = Utc::now().timestamp_millis();
             if last_used.map_or(true, |prev| now - prev >= LAST_USED_TOUCH_INTERVAL_MS) {
                 let _ = conn.execute(
@@ -88,7 +113,7 @@ pub fn verify_mcp_token(conn: &Connection, bearer: &str) -> Result<Option<String
                     params![now, &id],
                 );
             }
-            Ok(Some(id))
+            Ok(Some((id, user_id)))
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(AuthError::Db(e)),
@@ -96,10 +121,17 @@ pub fn verify_mcp_token(conn: &Connection, bearer: &str) -> Result<Option<String
 }
 
 pub fn list_mcp_tokens(conn: &Connection) -> Result<Vec<McpTokenInfo>, AuthError> {
+    list_mcp_tokens_for_user(conn, OWNER_USER_ID)
+}
+
+pub fn list_mcp_tokens_for_user(
+    conn: &Connection,
+    user_id: &str,
+) -> Result<Vec<McpTokenInfo>, AuthError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, created_at, last_used_at FROM mcp_tokens ORDER BY created_at DESC",
+        "SELECT id, name, created_at, last_used_at FROM mcp_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(params![user_id], |r| {
         Ok(McpTokenInfo {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -116,6 +148,18 @@ pub fn list_mcp_tokens(conn: &Connection) -> Result<Vec<McpTokenInfo>, AuthError
 
 pub fn delete_mcp_token(conn: &Connection, id: &str) -> Result<bool, AuthError> {
     let n = conn.execute("DELETE FROM mcp_tokens WHERE id = ?1", params![id])?;
+    Ok(n > 0)
+}
+
+pub fn delete_mcp_token_for_user(
+    conn: &Connection,
+    user_id: &str,
+    id: &str,
+) -> Result<bool, AuthError> {
+    let n = conn.execute(
+        "DELETE FROM mcp_tokens WHERE id = ?1 AND user_id = ?2",
+        params![id, user_id],
+    )?;
     Ok(n > 0)
 }
 
@@ -321,18 +365,27 @@ pub fn verify_note_access(
 }
 
 pub fn list_active_note_grants(conn: &Connection) -> Result<Vec<McpNoteGrantInfo>, AuthError> {
+    list_active_note_grants_for_user(conn, OWNER_USER_ID)
+}
+
+pub fn list_active_note_grants_for_user(
+    conn: &Connection,
+    user_id: &str,
+) -> Result<Vec<McpNoteGrantInfo>, AuthError> {
     let now = Utc::now().timestamp_millis();
     let mut stmt = conn.prepare(
         "SELECT g.id, g.note_id, n.title, g.source, g.mcp_token_id, g.created_at, g.last_used_at, g.expires_at
          FROM mcp_note_grants g
          JOIN notes n ON n.id = g.note_id
+         LEFT JOIN mcp_tokens t ON t.id = g.mcp_token_id
          WHERE g.revoked_at IS NULL
            AND n.deleted_at IS NULL
            AND n.is_locked = 0
            AND (g.expires_at IS NULL OR g.expires_at > ?1)
+           AND (COALESCE(n.owner_id, 'owner') = ?2 OR COALESCE(t.user_id, '') = ?2)
          ORDER BY g.created_at DESC",
     )?;
-    let rows = stmt.query_map(params![now], |r| {
+    let rows = stmt.query_map(params![now, user_id], |r| {
         Ok(McpNoteGrantInfo {
             id: r.get(0)?,
             note_id: r.get(1)?,
@@ -360,6 +413,26 @@ pub fn revoke_note_grant(conn: &Connection, grant_id: &str) -> Result<bool, Auth
     Ok(n > 0)
 }
 
+pub fn revoke_note_grant_for_user(
+    conn: &Connection,
+    user_id: &str,
+    grant_id: &str,
+) -> Result<bool, AuthError> {
+    let now = Utc::now().timestamp_millis();
+    let n = conn.execute(
+        "UPDATE mcp_note_grants
+         SET revoked_at = ?1
+         WHERE id = ?2
+           AND revoked_at IS NULL
+           AND (
+             note_id IN (SELECT id FROM notes WHERE COALESCE(owner_id, 'owner') = ?3)
+             OR mcp_token_id IN (SELECT id FROM mcp_tokens WHERE COALESCE(user_id, 'owner') = ?3)
+           )",
+        params![now, grant_id, user_id],
+    )?;
+    Ok(n > 0)
+}
+
 pub fn revoke_all_grants_for_note(conn: &Connection, note_id: &str) -> Result<usize, AuthError> {
     let now = Utc::now().timestamp_millis();
     let n = conn.execute(
@@ -372,12 +445,21 @@ pub fn revoke_all_grants_for_note(conn: &Connection, note_id: &str) -> Result<us
 }
 
 pub fn revoke_all_shared_grants(conn: &Connection) -> Result<usize, AuthError> {
+    revoke_all_shared_grants_for_user(conn, OWNER_USER_ID)
+}
+
+pub fn revoke_all_shared_grants_for_user(
+    conn: &Connection,
+    user_id: &str,
+) -> Result<usize, AuthError> {
     let now = Utc::now().timestamp_millis();
     let n = conn.execute(
         "UPDATE mcp_note_grants
          SET revoked_at = ?1
-         WHERE source = 'shared_link' AND revoked_at IS NULL",
-        params![now],
+         WHERE source = 'shared_link'
+           AND revoked_at IS NULL
+           AND note_id IN (SELECT id FROM notes WHERE COALESCE(owner_id, 'owner') = ?2)",
+        params![now, user_id],
     )?;
     Ok(n)
 }
@@ -401,6 +483,7 @@ mod tests {
                 body_md: "机密内容".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 
@@ -410,6 +493,7 @@ mod tests {
                 body_md: "不能越权访问".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 
@@ -419,6 +503,7 @@ mod tests {
                 body_md: "内容\n\n#AI".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
 
@@ -479,6 +564,7 @@ mod tests {
                 body_md: "ciphertext".into(),
                 notebook_id: None,
                 pinned: false,
+                ..Default::default()
             })
             .unwrap();
         core.lock_note(

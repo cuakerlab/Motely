@@ -8,6 +8,7 @@ import {
   CloudOff,
   CloudUpload,
   Download,
+  Eye,
   Inbox,
   KeyRound,
   Loader2,
@@ -29,6 +30,7 @@ import {
   Sun,
   Trash2,
   Unlock,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -591,6 +593,19 @@ export function App() {
     try {
       const st = await api.authStatus();
       setConnectLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
+      if (st.user?.id) {
+        try {
+          const prevUid = window.localStorage.getItem('motely_last_user_id');
+          if (prevUid && prevUid !== st.user.id) {
+            noteMemCacheRef.current.clear();
+            clearAllImageCaches();
+            void clearAllOfflineCache();
+          }
+          window.localStorage.setItem('motely_last_user_id', st.user.id);
+        } catch {
+          /* ignore */
+        }
+      }
       setAuth(st);
       setOnline(true);
       return st;
@@ -844,7 +859,13 @@ export function App() {
       const draftId = draftNote.id;
       const createPromise = (async (): Promise<Note | null> => {
         try {
-          const created = await api.createNote(draftNote.notebook_id, initTitle, initBody);
+          const created = await api.createNote(
+            draftNote.notebook_id,
+            initTitle,
+            initBody,
+            false,
+            draftNote.visibility,
+          );
           const latestEntry = draftRegistryRef.current.getEntry(draftId);
           if (latestEntry?.deleted) {
             void api.deleteNote(created.id).catch(() => {});
@@ -1443,6 +1464,7 @@ export function App() {
     }
 
     const nb = filter.type === 'nb' ? filter.value : 'inbox';
+    const defaultVisibility = nb === 'family' ? 'family_edit' : 'private';
     const nextFilter: FilterState =
       filter.type === 'trash' ||
       filter.type === 'settings' ||
@@ -1465,6 +1487,11 @@ export function App() {
       updated_at: now,
       tags: [],
       attachments: [],
+      owner_id: auth?.user?.id,
+      owner_name: auth?.user?.display_name,
+      visibility: defaultVisibility,
+      can_edit: true,
+      can_delete: true,
     };
     const draftSummary: NoteSummary = {
       id: draftId,
@@ -1478,6 +1505,11 @@ export function App() {
       tags: [],
       has_image: false,
       has_file: false,
+      owner_id: auth?.user?.id,
+      owner_name: auth?.user?.display_name,
+      visibility: defaultVisibility,
+      can_edit: true,
+      can_delete: true,
     };
 
     filterRef.current = nextFilter;
@@ -1909,7 +1941,40 @@ export function App() {
     toast('已更换笔记本');
   };
 
+  const handleChangeVisibility = async (nextVisibility: 'private' | 'family_read' | 'family_edit') => {
+    if (!activeNote || isDraftNoteId(activeNote.id)) return;
+    if (activeNote.is_locked && nextVisibility !== 'private') {
+      toast('已上锁的 E2EE 私密笔记禁止设为家庭共享');
+      return;
+    }
+    setBusyAction('visibility');
+    try {
+      await saveCoordRef.current.waitForIdle(activeNote.id);
+      const baseVer = saveCoordRef.current.getVersion(activeNote.id) ?? activeNote.version;
+      const updated = await api.updateNote(activeNote.id, {
+        visibility: nextVisibility,
+        base_version: baseVer,
+      });
+      saveCoordRef.current.updateVersion(updated.id, updated.version);
+      setActiveNote(updated);
+      rememberNote(updated);
+      await loadSidebarAndList(filter);
+      toast(
+        nextVisibility === 'private'
+          ? '已设为仅自己可见（私密）'
+          : nextVisibility === 'family_read'
+            ? '已共享给家庭成员（只读）'
+            : '已共享给家庭成员（可协作编辑）',
+      );
+    } catch (e) {
+      toast(e instanceof Error ? e.message : '调整可见性失败');
+    } finally {
+      setBusyAction((cur) => (cur === 'visibility' ? null : cur));
+    }
+  };
+
   const handleToggleTask = (lineIdx: number) => {
+    if (activeNote?.can_edit === false) return;
     const lines = body.split('\n');
     const cur = lines[lineIdx];
     if (cur == null) return;
@@ -2974,6 +3039,9 @@ export function App() {
         {progressBar}
         <LoginView
           totpEnabled={auth.totp_enabled}
+          familyEnabled={Boolean(auth.family_enabled)}
+          familyName={auth.family_name}
+          hasMultipleUsers={Boolean(auth.has_multiple_users)}
           publicDomain={auth.public_domain}
           serverUrl={serverUrl}
           onSwitchServer={isNativeApp() ? openServerSwitch : undefined}
@@ -2984,6 +3052,11 @@ export function App() {
   }
 
   const isLockedNoteBlocked = Boolean(activeNote?.is_locked && !vaultKey);
+  const currentUserId = auth.user?.id;
+  const isOwnerUser = !auth.user || auth.user.role === 'owner';
+  const isNoteOwner = !activeNote?.owner_id || !currentUserId || activeNote.owner_id === currentUserId;
+  const canEditNote = activeNote?.can_edit !== false;
+  const canDeleteNote = activeNote?.can_delete !== false;
 
   const filterTitle =
     filter.type === 'all'
@@ -3035,6 +3108,24 @@ export function App() {
             <X size={16} />
           </button>
         </div>
+
+        {auth.family_enabled && auth.user && (
+          <button
+            type="button"
+            className="sb-member-badge"
+            onClick={() => selectSidebarFilter({ type: 'settings' }, false)}
+            title={`当前登录：${auth.user.display_name} (@${auth.user.username})`}
+          >
+            <span
+              className="member-avatar-dot"
+              style={{ background: auth.user.avatar_color || '#f43d3f' }}
+            >
+              {(auth.user.display_name || auth.user.username || 'U').slice(0, 1).toUpperCase()}
+            </span>
+            <span className="sb-member-name">{auth.user.display_name}</span>
+            <span className="sb-member-role">{auth.user.role === 'owner' ? '管理员' : '成员'}</span>
+          </button>
+        )}
 
         <button
           className="sb-search"
@@ -3110,7 +3201,13 @@ export function App() {
             className={`nav-item${filter.type === 'nb' && filter.value === nb.id ? ' on' : ''}`}
             onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
           >
-            {nb.id === 'inbox' ? <Inbox size={15} /> : <Book size={15} />}
+            {nb.id === 'inbox' ? (
+              <Inbox size={15} />
+            ) : nb.id === 'family' ? (
+              <Users size={15} style={{ color: 'var(--red)' }} />
+            ) : (
+              <Book size={15} />
+            )}
             {nb.name}
             <span className="count">{nb.note_count}</span>
           </button>
@@ -3247,6 +3344,9 @@ export function App() {
           <DropView
             refreshSignal={dropRefresh}
             baseUrl={resolvePublicBaseUrl(serverUrl, auth?.public_domain)}
+            familyEnabled={Boolean(auth.family_enabled)}
+            currentUserId={currentUserId}
+            isOwner={isOwnerUser}
             onCountChange={setDropCount}
             onOpenLightbox={(item) => setLightbox(item)}
             onSendToNote={(dropItem) => setSendToNoteFile(dropItem)}
@@ -3255,9 +3355,16 @@ export function App() {
         ) : filter.type === 'settings' ? (
           <SettingsView
             totpEnabled={auth.totp_enabled}
+            familyEnabled={Boolean(auth.family_enabled)}
+            familyName={auth.family_name}
+            currentUser={auth.user}
             publicDomain={auth.public_domain}
             serverUrl={serverUrl}
             platformInfo={platformInfo}
+            onFamilyChanged={async () => {
+              await checkAuth(false);
+              await loadSidebarAndList(filter);
+            }}
             closeBehavior={closeBehavior}
             onCloseBehaviorChange={async (next) => {
               const saved = await setCloseBehavior(next);
@@ -3417,6 +3524,8 @@ export function App() {
                       note={n}
                       active={activeNote?.id === n.id}
                       opening={openingNoteId === n.id}
+                      familyEnabled={Boolean(auth.family_enabled)}
+                      currentUserId={currentUserId}
                       enableSwipeDelete={isMobile}
                       swiped={isMobile && swipedNoteId === n.id}
                       fmtTime={fmtTime}
@@ -3464,12 +3573,46 @@ export function App() {
                     <span>//</span>
                     <select
                       value={activeNote.notebook_id}
+                      disabled={!isNoteOwner || !online}
                       onChange={(e) => void handleMoveNotebook(e.target.value)}
+                      title={!isNoteOwner ? '仅笔记作者可移动所属笔记本' : undefined}
                     >
                       {notebooks.map((nb) => (
                         <option key={nb.id} value={nb.id}>{nb.name}</option>
                       ))}
                     </select>
+                    {auth.family_enabled && !isDraftNoteId(activeNote.id) && (
+                      isNoteOwner ? (
+                        !activeNote.is_locked && (
+                          <select
+                            className={`vis-select vis-${activeNote.visibility || 'private'}`}
+                            value={activeNote.visibility || 'private'}
+                            disabled={!online || busyAction === 'visibility'}
+                            onChange={(e) =>
+                              void handleChangeVisibility(
+                                e.target.value as 'private' | 'family_read' | 'family_edit',
+                              )
+                            }
+                            title="设置家庭成员可见范围"
+                          >
+                            <option value="private">🔒 仅自己可见</option>
+                            <option value="family_read">👀 家庭只读</option>
+                            <option value="family_edit">✍️ 家庭协作可编辑</option>
+                          </select>
+                        )
+                      ) : (
+                        <span
+                          className={`collab-badge ${canEditNote ? 'edit' : 'read'}`}
+                          title={
+                            activeNote.last_editor_name
+                              ? `最近编辑：${activeNote.last_editor_name}`
+                              : undefined
+                          }
+                        >
+                          来自 {activeNote.owner_name || '家庭成员'} · {canEditNote ? '可协作' : '只读'}
+                        </span>
+                      )
+                    )}
                     <span>/</span>
                     <b className={noteLoading ? 'is-opening' : undefined}>
                       {noteLoading ? openingSummary?.title || '正在打开…' : title || '无标题'}
@@ -3530,13 +3673,15 @@ export function App() {
                 )}
                 <div className="ed-tools">
                   <div className="seg">
-                    <button className={mode === 'preview' ? 'on' : ''} onClick={() => setMode('preview')}>
+                    <button className={mode === 'preview' || !canEditNote ? 'on' : ''} onClick={() => setMode('preview')}>
                       预览
                     </button>
                     <button
-                      className={mode === 'edit' ? 'on' : ''}
-                      disabled={isLockedNoteBlocked || !online}
+                      className={mode === 'edit' && canEditNote ? 'on' : ''}
+                      disabled={isLockedNoteBlocked || !online || !canEditNote}
+                      title={!canEditNote ? '该共享笔记为只读或含作者私密引用，仅作者可编辑' : undefined}
                       onClick={() => {
+                        if (!canEditNote) return;
                         setMode('edit');
                         setTimeout(() => cmRef.current?.focus(), 0);
                       }}
@@ -3548,7 +3693,7 @@ export function App() {
                   <div className="ed-action-strip">
                   <button
                     className="icon-btn"
-                    disabled={!activeNote || isLockedNoteBlocked || !online}
+                    disabled={!activeNote || isLockedNoteBlocked || !online || !canEditNote}
                     onClick={() => fileRef.current?.click()}
                     title="上传图片或文件"
                   >
@@ -3556,7 +3701,7 @@ export function App() {
                   </button>
                   <button
                     className="icon-btn"
-                    disabled={!activeNote || isLockedNoteBlocked || !online}
+                    disabled={!activeNote || isLockedNoteBlocked || !online || !canEditNote}
                     onClick={handleInsertSecretButton}
                     title="插入保险库加密引用"
                   >
@@ -3564,9 +3709,15 @@ export function App() {
                   </button>
                   <button
                     className={`icon-btn${activeNote?.is_locked ? ' active' : ''}${busyAction === 'lock' ? ' is-busy' : ''}`}
-                    disabled={!activeNote || !online || busyAction === 'lock'}
+                    disabled={!activeNote || !online || !isNoteOwner || busyAction === 'lock'}
                     onClick={handleToggleLockButton}
-                    title={activeNote?.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}
+                    title={
+                      !isNoteOwner
+                        ? '仅笔记作者本人可设为私密'
+                        : activeNote?.is_locked
+                          ? '解除 E2EE 上锁'
+                          : '上锁为私密笔记 (E2EE)'
+                    }
                   >
                     {busyAction === 'lock' ? (
                       <Loader2 size={16} className="spin" />
@@ -3578,9 +3729,9 @@ export function App() {
                   </button>
                   <button
                     className={`icon-btn${activeNote?.pinned ? ' active' : ''}${busyAction === 'pin' ? ' is-busy' : ''}`}
-                    disabled={!activeNote || !online || busyAction === 'pin'}
+                    disabled={!activeNote || !online || !isNoteOwner || busyAction === 'pin'}
                     onClick={() => void handleTogglePin()}
-                    title="置顶"
+                    title={!isNoteOwner ? '仅笔记作者可置顶' : '置顶'}
                   >
                     {busyAction === 'pin' ? <Loader2 size={16} className="spin" /> : <Pin size={16} />}
                   </button>
@@ -3651,9 +3802,9 @@ export function App() {
                   </button>
                   <button
                     className={`icon-btn${busyAction === 'delete' ? ' is-busy' : ''}`}
-                    disabled={!activeNote || !online || busyAction === 'delete'}
+                    disabled={!activeNote || !online || !canDeleteNote || busyAction === 'delete'}
                     onClick={() => void handleDeleteNote()}
-                    title="移入回收站"
+                    title={!canDeleteNote ? '仅作者或家庭管理员可删除此笔记' : '移入回收站'}
                   >
                     {busyAction === 'delete' ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}
                   </button>
@@ -3661,7 +3812,7 @@ export function App() {
                   <button
                     className={`btn-red${saveStatus === 'saving' ? ' is-busy' : ''}`}
                     style={{ height: 30, marginLeft: 4 }}
-                    disabled={!activeNote || (!dirty && saveStatus !== 'error') || isLockedNoteBlocked || !online}
+                    disabled={!activeNote || !canEditNote || (!dirty && saveStatus !== 'error') || isLockedNoteBlocked || !online}
                     onClick={() => {
                       if (saveTimerRef.current) {
                         window.clearTimeout(saveTimerRef.current);
@@ -3701,7 +3852,7 @@ export function App() {
                 ref={edScrollRef}
                 className={`ed-scroll${dragOver ? ' drag' : ''}`}
                 onDragOver={(e) => {
-                  if (activeNote && !isLockedNoteBlocked && [...e.dataTransfer.items].some((i) => i.kind === 'file')) {
+                  if (activeNote && canEditNote && !isLockedNoteBlocked && [...e.dataTransfer.items].some((i) => i.kind === 'file')) {
                     e.preventDefault();
                     setDragOver(true);
                   }
@@ -3712,7 +3863,7 @@ export function App() {
                 onDrop={(e) => {
                   e.preventDefault();
                   setDragOver(false);
-                  if (!activeNote || isLockedNoteBlocked) return;
+                  if (!activeNote || !canEditNote || isLockedNoteBlocked) return;
                   const files = [...e.dataTransfer.files];
                   if (!files.length) return;
                   void handleUploadFiles(files).then((snippets) => {
@@ -3744,6 +3895,14 @@ export function App() {
                         <span>此笔记已启用客户端 E2EE 上锁，服务端不保留索引、标签与明文历史版本。</span>
                       </div>
                     )}
+                    {!canEditNote && !isLockedNoteBlocked && (
+                      <div className="locked-note-banner readonly-note-banner">
+                        <Eye size={14} style={{ color: 'var(--muted)' }} />
+                        <span>
+                          此笔记当前为只读（{activeNote.visibility === 'family_read' ? '家庭只读共享' : '包含作者的保险库私密引用'}），仅作者 {activeNote.owner_name || ''} 可编辑。
+                        </span>
+                      </div>
+                    )}
 
                     {isLockedNoteBlocked ? (
                       <div className="locked-note-gate">
@@ -3772,12 +3931,15 @@ export function App() {
                           ref={titleInputRef}
                           className="ed-title"
                           value={title}
-                          placeholder="无标题（回车保存并进入正文）"
+                          readOnly={!canEditNote}
+                          placeholder={canEditNote ? '无标题（回车保存并进入正文）' : '无标题'}
                           onChange={(e) => {
+                            if (!canEditNote) return;
                             setTitle(e.target.value);
                             setDirty(true);
                           }}
                           onKeyDown={(e) => {
+                            if (!canEditNote) return;
                             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             if (e.key === 'Enter') {
                               e.preventDefault();
@@ -3807,10 +3969,13 @@ export function App() {
                         <div className="ed-meta" onContextMenu={openContextForActiveNote}>
                           <span>创建 {fmtTime(activeNote.created_at)}</span>
                           <span>更新 {fmtTime(activeNote.updated_at)}</span>
+                          {auth.family_enabled && activeNote.last_editor_name && (
+                            <span>最近编辑 {activeNote.last_editor_name}</span>
+                          )}
                           <span>{body.replace(/\s/g, '').length} 字</span>
                           <span>v{activeNote.version}</span>
                         </div>
-                        {mode === 'edit' ? (
+                        {mode === 'edit' && canEditNote ? (
                           <CodeMirrorEditor
                             ref={cmRef}
                             noteId={activeNote.id}
@@ -3859,6 +4024,7 @@ export function App() {
                               handleSaveAttachmentToDrop(sha, meta)
                             }
                             onDoubleClickEdit={() => {
+                              if (!canEditNote) return;
                               setMode('edit');
                               setTimeout(() => cmRef.current?.focus(), 0);
                             }}
@@ -3959,6 +4125,7 @@ export function App() {
       <HistoryModal
         open={historyOpen}
         noteId={activeNote?.id || null}
+        canRestore={canEditNote}
         onClose={() => setHistoryOpen(false)}
         onRestore={async (revId) => {
           if (!activeNote) return;
@@ -4326,6 +4493,7 @@ export function App() {
           isActive={activeNote?.id === ctxMenu.note.id}
           mode={mode}
           online={online}
+          currentUserId={currentUserId}
           notebooks={notebooks}
           onClose={() => setCtxMenu(null)}
           onOpenEdit={async () => {

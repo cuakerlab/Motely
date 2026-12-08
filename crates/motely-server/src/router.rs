@@ -1,10 +1,9 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::{Extensions, HeaderMap, StatusCode, Version};
 use axum::middleware as axum_mw;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
@@ -17,7 +16,7 @@ use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
 use crate::middleware::{require_auth, security_headers};
-use crate::routes::{self, auth, drop, mcp, ops, share, updates, vault, AppState};
+use crate::routes::{self, auth, drop, family, mcp, ops, share, updates, vault, AppState};
 
 /// 附件与直传单包最大上传体积（默认 50 MiB；更大文件自动走 2 MiB 分片通道）
 const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -37,7 +36,7 @@ pub fn build_router(
         setup_tokens,
         rate_limiter: LoginRateLimiter::new(),
         pairing: PairingManager::new(),
-        pending_totp: Arc::new(Mutex::new(None)),
+        pending_totp: Default::default(),
         public_domain,
     };
 
@@ -63,6 +62,8 @@ pub fn build_router(
             get(drop::download_public_drop_share),
         )
         .route("/api/updates/*file", get(updates::serve_update_file))
+        .route("/api/family/invites/:id", get(family::get_public_invite))
+        .route("/api/family/join", post(family::join_family))
         .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
         .with_state(state.clone());
 
@@ -108,6 +109,19 @@ pub fn build_router(
         .route("/api/shares", get(share::list_active_shares))
         .route("/api/shares/:id", delete(share::revoke_share_by_id))
         .route("/api/audit", get(auth::get_audit_log))
+        .route("/api/me/profile", patch(family::update_my_profile))
+        .route("/api/family/overview", get(family::get_family_overview))
+        .route("/api/family/config", patch(family::patch_family_config))
+        .route(
+            "/api/family/invites",
+            get(family::get_family_invites).post(family::post_family_invite),
+        )
+        .route("/api/family/invites/:id", delete(family::delete_family_invite))
+        .route("/api/family/members/:id", patch(family::patch_family_member))
+        .route(
+            "/api/family/members/:id/reset-passphrase",
+            post(family::reset_member_passphrase),
+        )
         .route("/api/system/doctor", get(ops::system_doctor))
         .route("/api/system/verify-blobs", post(ops::verify_blobs))
         .route("/api/export", get(ops::export_zip))
