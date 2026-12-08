@@ -94,7 +94,16 @@ PY
 
   echo "✔ 版本号已统一更新为 ${_v}"
   echo
+
+  # 同步更新 Cargo.lock 中的版本号。
+  # 不更新会导致 build-release.sh 的 `cargo build --locked` 失败：
+  # 「cannot update the lock file because --locked was passed」。
+  if command -v cargo >/dev/null 2>&1; then
+    cargo update --workspace --quiet >/dev/null 2>&1 || true
+  fi
+
   echo "  Cargo.toml                        $(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)"
+  echo "  Cargo.lock (motely-core)          $(grep -A1 '^name = "motely-core"' Cargo.lock | sed -nE 's/^version = "([^"]+)"/\1/p' | head -n 1)"
   echo "  web/package.json                  $(grep -m1 '"version"' web/package.json | sed -E 's/.*"version": "([^"]+)".*/\1/')"
   echo "  apps/client/package.json          $(grep -m1 '"version"' apps/client/package.json | sed -E 's/.*"version": "([^"]+)".*/\1/')"
   echo "  apps/client/src-tauri/Cargo.toml  $(sed -nE 's/^version = "([^"]+)"/\1/p' apps/client/src-tauri/Cargo.toml | head -n 1)"
