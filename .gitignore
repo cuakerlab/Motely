@@ -3,6 +3,9 @@ target/
 /dist
 /web/node_modules
 /web/dist
+/website/node_modules
+/website/dist
+/website/.astro
 .DS_Store
 *.key
 *.age
