@@ -3246,6 +3246,7 @@ export function App() {
         ) : filter.type === 'drop' ? (
           <DropView
             refreshSignal={dropRefresh}
+            baseUrl={resolvePublicBaseUrl(serverUrl, auth?.public_domain)}
             onCountChange={setDropCount}
             onOpenLightbox={(item) => setLightbox(item)}
             onSendToNote={(dropItem) => setSendToNoteFile(dropItem)}

@@ -9,18 +9,22 @@ import { getRuntime, openExternalUrl } from './platform/bridge';
 
 const rt = getRuntime();
 if (rt === 'tauri' || rt === 'harmony') {
-  document.addEventListener('click', (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    const anchor = target.closest('a[href]');
-    if (!(anchor instanceof HTMLAnchorElement)) return;
-    if (anchor.target !== '_blank') return;
-    const href = anchor.href;
-    if (/^https?:\/\//i.test(href)) {
-      e.preventDefault();
-      void openExternalUrl(href).catch(() => {});
-    }
-  });
+  document.addEventListener(
+    'click',
+    (e) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest('a[href]');
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      if (anchor.target !== '_blank') return;
+      const href = anchor.href;
+      if (/^https?:\/\//i.test(href)) {
+        e.preventDefault();
+        void openExternalUrl(href).catch(() => {});
+      }
+    },
+    { capture: true },
+  );
 }
 
 const shareMatch = window.location.pathname.match(/^\/s\/([A-Za-z0-9_-]+)\/?$/);

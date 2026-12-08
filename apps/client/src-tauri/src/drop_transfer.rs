@@ -773,7 +773,7 @@ function run(argv) {
   var p = argv[0];
   var url = $.NSURL.fileURLWithPath(p);
   var pb = $.NSPasteboard.generalPasteboard;
-  pb.clearContents();
+  pb.clearContents;
   var ok = pb.writeObjects($.NSArray.arrayWithObject(url));
   return ok ? 'OK' : 'FAIL';
 }
@@ -785,7 +785,12 @@ function run(argv) {
         let res = String::from_utf8_lossy(&out.stdout);
         if !out.status.success() || !res.contains("OK") {
             let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("写入系统剪贴板文件失败: {err}"));
+            let detail = if !err.trim().is_empty() {
+                err.trim().to_string()
+            } else {
+                res.trim().to_string()
+            };
+            return Err(format!("写入系统剪贴板文件失败: {detail}"));
         }
         Ok(())
     }
@@ -834,5 +839,43 @@ mod tests {
         assert_eq!(sz, 200_000);
         assert_eq!(sha, hex::encode(Sha256::digest(&payload)));
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_jxa_pasteboard_writes_and_reads_file_url_on_isolated_pasteboard() {
+        let tmp = std::env::temp_dir().join(format!("motely_pb_test_{}.txt", std::process::id()));
+        fs::write(&tmp, b"clipboard test").unwrap();
+        let abs = fs::canonicalize(&tmp).unwrap();
+        let abs_str = abs.to_string_lossy().to_string();
+
+        let script = r#"
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+function run(argv) {
+  var p = argv[0];
+  var url = $.NSURL.fileURLWithPath(p);
+  var pb = $.NSPasteboard.pasteboardWithUniqueName;
+  pb.clearContents;
+  var ok = pb.writeObjects($.NSArray.arrayWithObject(url));
+  var items = pb.pasteboardItems;
+  var back = items && items.count > 0 ? ObjC.unwrap(items.objectAtIndex(0).stringForType($.NSPasteboardTypeFileURL)) : '';
+  return JSON.stringify({ ok: !!ok, back: back });
+}
+"#;
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", script, "--", &abs_str])
+            .output()
+            .unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert!(
+            out.status.success(),
+            "osascript failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("valid JSON output");
+        assert_eq!(parsed["ok"].as_bool(), Some(true));
+        assert!(parsed["back"].as_str().unwrap_or("").starts_with("file:///"));
     }
 }

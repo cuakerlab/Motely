@@ -27,6 +27,7 @@ import {
   copyDropFileToClipboard,
   downloadDropFileAndSave,
   isDesktopApp,
+  openExternalUrl,
   pickAndUploadDropFiles,
   readClipboardFilePaths,
   resolveAssetUrl,
@@ -40,6 +41,7 @@ import type { LightboxPayload } from './ImageLightbox';
 
 export interface DropViewProps {
   refreshSignal?: number;
+  baseUrl?: string;
   onCountChange?: (count: number) => void;
   onOpenLightbox: (item: LightboxPayload) => void;
   onSendToNote: (item: DropFile) => void;
@@ -110,6 +112,7 @@ interface TransferItem {
 
 export function DropView({
   refreshSignal = 0,
+  baseUrl,
   onCountChange,
   onOpenLightbox,
   onSendToNote,
@@ -439,7 +442,21 @@ export function DropView({
     }
   };
 
+  const resolveShareUrl = useCallback(
+    (rawUrl?: string): string => {
+      if (!rawUrl) return '';
+      if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+      if (rawUrl.startsWith('/')) {
+        const origin = (baseUrl || window.location.origin).replace(/\/+$/, '');
+        return `${origin}${rawUrl}`;
+      }
+      return rawUrl;
+    },
+    [baseUrl],
+  );
+
   const activeTransfers = useMemo(() => Object.values(transfers), [transfers]);
+  const resolvedShareUrl = resolveShareUrl(shareInfo?.share_url);
 
   return (
     <section
@@ -755,29 +772,35 @@ export function DropView({
               </div>
             ) : shareInfo ? (
               <div style={{ marginTop: 14, display: 'grid', gap: 10 }}>
-                {shareInfo.share_url ? (
+                {resolvedShareUrl ? (
                   <div className="drop-share-box">
-                    <code style={{ flex: 1, wordBreak: 'break-all', fontSize: 12 }}>{shareInfo.share_url}</code>
+                    <code style={{ flex: 1, wordBreak: 'break-all', fontSize: 12 }}>{resolvedShareUrl}</code>
                     <button
                       type="button"
                       className="btn-red"
                       onClick={() => {
-                        if (!shareInfo.share_url) return;
-                        void copyTextSafely(shareInfo.share_url);
+                        if (!resolvedShareUrl) return;
+                        void copyTextSafely(resolvedShareUrl);
                         onToast('已复制临时取件链接');
                       }}
                     >
                       <Link2 size={13} /> 复制链接
                     </button>
-                    <a
-                      href={shareInfo.share_url}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
                       className="btn-ghost"
-                      title="打开取件页"
+                      title="在浏览器打开取件页"
+                      onClick={async () => {
+                        if (!resolvedShareUrl) return;
+                        try {
+                          await openExternalUrl(resolvedShareUrl);
+                        } catch (e) {
+                          onToast(e instanceof Error ? e.message : '打开预览链接失败');
+                        }
+                      }}
                     >
-                      <ExternalLink size={13} />
-                    </a>
+                      <ExternalLink size={13} /> 预览
+                    </button>
                   </div>
                 ) : (
                   <div className="drop-share-box" style={{ fontSize: 12, color: 'var(--muted)' }}>
