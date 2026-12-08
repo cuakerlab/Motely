@@ -3,11 +3,17 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: write
+  packages: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-linux:
@@ -76,7 +82,7 @@ jobs:
           cp deploy/motely-backup.sh "dist/${NAME}/bin/motely-backup.sh"
           chmod 755 "dist/${NAME}/bin/motely" "dist/${NAME}/bin/motely-backup.sh"
           cp -R web/dist "dist/${NAME}/web/dist"
-          for f in install.sh update.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example nginx.conf.example docker-compose.yml frps.toml.example frpc.toml.example; do
+          for f in install.sh update.sh install-frp.sh FRP_DEPLOY.md motely.service motely-backup.service motely-backup.timer Caddyfile.example Caddyfile.docker.example Caddyfile.demo.example nginx.conf.example docker-compose.yml docker-compose.demo.yml frps.toml.example frpc.toml.example; do
             cp "deploy/${f}" "dist/${NAME}/deploy/${f}"
           done
           chmod 755 "dist/${NAME}/deploy/install.sh" "dist/${NAME}/deploy/update.sh" "dist/${NAME}/deploy/install-frp.sh"
@@ -98,10 +104,13 @@ jobs:
           - arch: arm64
             target: aarch64-apple-darwin
             updater_platform: darwin-aarch64
+            arch_label: macos-arm64
           - arch: x64
             target: x86_64-apple-darwin
             updater_platform: darwin-x86_64
+            arch_label: macos-x64
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -125,44 +134,23 @@ jobs:
           npm run build
 
       - name: Build Tauri macOS client (${{ matrix.arch }})
-        working-directory: apps/client
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            TAURI_CONFIG='{"build":{"beforeBuildCommand":""}}'
-          else
-            TAURI_CONFIG='{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}'
-          fi
-          npx --yes @tauri-apps/cli@2 build \
-            --target "${{ matrix.target }}" \
-            --config "${TAURI_CONFIG}"
-
-      - name: Package macOS client artifacts
-        run: |
-          TAG="${GITHUB_REF_NAME:-v$(sed -nE 's/^version = "([^"]+)"/\1/p' Cargo.toml | head -n 1)}"
-          VER="${TAG#v}"
-          BUNDLE_DIR="apps/client/src-tauri/target/${{ matrix.target }}/release/bundle"
-          mkdir -p dist-client
-          DMG_SRC="$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
-          DMG_OUT="motely-client-${VER}-macos-${{ matrix.arch }}.dmg"
-          cp -f "${DMG_SRC}" "dist-client/${DMG_OUT}"
-          (cd dist-client && shasum -a 256 "${DMG_OUT}" > "${DMG_OUT}.sha256")
-
-          TAR_SRC="$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
-          SIG_SRC="$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -name '*.app.tar.gz.sig' | head -n 1 || true)"
-          if [ -n "${TAR_SRC}" ] && [ -n "${SIG_SRC}" ] && [ -f "${SIG_SRC}" ]; then
-            TAR_OUT="motely-client-${VER}-macos-${{ matrix.arch }}.app.tar.gz"
-            cp -f "${TAR_SRC}" "dist-client/${TAR_OUT}"
-            cp -f "${SIG_SRC}" "dist-client/${TAR_OUT}.sig"
-            BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-            python3 -c 'import json,sys; out_p,plat,url,sig_p=sys.argv[1:5]; sig=open(sig_p,encoding="utf-8").read().strip(); json.dump({plat:{"signature":sig,"url":url}},open(out_p,"w",encoding="utf-8"),indent=2)' \
-              "dist-client/updater-platform-${{ matrix.arch }}.json" \
-              "${{ matrix.updater_platform }}" \
-              "${BASE_URL}/${TAR_OUT}" \
-              "dist-client/${TAR_OUT}.sig"
-          fi
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          MOTELY_RUST_TARGET: ${{ matrix.target }}
+          MOTELY_UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          MOTELY_ARCH_LABEL: ${{ matrix.arch_label }}
+          MOTELY_DESKTOP_BUNDLES: app,dmg
+        run: bash scripts/ci/tauri-desktop-build.sh
 
       - name: Upload macOS client artifacts
         uses: actions/upload-artifact@v4
@@ -170,22 +158,486 @@ jobs:
           name: motely-client-macos-${{ matrix.arch }}
           path: dist-client/*
 
+  build-windows-client:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Import Authenticode certificate when present
+        id: authenticode
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          "signed=false" >> $env:GITHUB_OUTPUT
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "Windows Authenticode: skipped (WINDOWS_CERTIFICATE is empty)"
+            exit 0
+          }
+          if (-not $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            throw "WINDOWS_CERTIFICATE is set but WINDOWS_CERTIFICATE_PASSWORD is empty"
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "motely-authenticode.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pass = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pass
+          Remove-Item $pfx -Force
+          if (-not $cert.Thumbprint) { throw "imported certificate has no thumbprint" }
+          "TAURI_WINDOWS_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+          "signed=true" >> $env:GITHUB_OUTPUT
+          Write-Host "Windows Authenticode: enabled"
+
+      - name: Build Tauri Windows client
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MOTELY_RUST_TARGET: x86_64-pc-windows-msvc
+          MOTELY_UPDATER_PLATFORM: windows-x86_64
+          MOTELY_ARCH_LABEL: windows-x64
+          MOTELY_DESKTOP_BUNDLES: nsis,msi
+        run: bash scripts/ci/tauri-desktop-build.sh
+
+      - name: Decide whether to call SignPath
+        id: signpath
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIGURATION_SLUG: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          ALREADY_SIGNED: ${{ steps.authenticode.outputs.signed }}
+        run: |
+          set -eu
+          if [ "${ALREADY_SIGNED}" = "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath skipped because WINDOWS_CERTIFICATE already signed the build"
+            exit 0
+          fi
+          filled=0
+          for v in "$SIGNPATH_API_TOKEN" "$SIGNPATH_ORGANIZATION_ID" "$SIGNPATH_PROJECT_SLUG" "$SIGNPATH_SIGNING_POLICY_SLUG" "$SIGNPATH_ARTIFACT_CONFIGURATION_SLUG"; do
+            if [ -n "$v" ]; then filled=$((filled + 1)); fi
+          done
+          if [ "$filled" -eq 0 ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath: skipped"
+            exit 0
+          fi
+          if [ "$filled" -ne 5 ]; then
+            echo "::error::SignPath secrets are incomplete. Set all five SIGNPATH_* secrets, or leave them all empty."
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload installers for SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        id: signpath_upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-input-windows
+          path: |
+            dist-client/*.exe
+            dist-client/*.msi
+          if-no-files-found: error
+
+      - name: Sign installers with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ secrets.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.signpath_upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-windows
+
+      - name: Replace installers with SignPath output
+        if: steps.signpath.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -eu
+          shopt -s nullglob
+          copied=0
+          for src in signed-windows/*; do
+            base="$(basename "$src")"
+            case "$base" in
+              *.exe|*.msi)
+                cp -f "$src" "dist-client/$base"
+                if command -v sha256sum >/dev/null 2>&1; then
+                  (cd dist-client && sha256sum "$base" > "$base.sha256")
+                else
+                  (cd dist-client && shasum -a 256 "$base" > "$base.sha256")
+                fi
+                copied=$((copied + 1))
+                ;;
+            esac
+          done
+          if [ "$copied" -eq 0 ]; then
+            echo "::error::SignPath returned no .exe or .msi"
+            exit 1
+          fi
+          echo "SignPath replaced ${copied} installer(s). Updater .nsis.zip keeps the minisign signature from the Tauri build."
+
+      - name: Upload Windows client artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-client-windows-x64
+          path: dist-client/*
+
+  build-linux-client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl wget file libssl-dev patchelf librsvg2-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri Linux client
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MOTELY_RUST_TARGET: x86_64-unknown-linux-gnu
+          MOTELY_UPDATER_PLATFORM: linux-x86_64
+          MOTELY_ARCH_LABEL: linux-amd64
+          MOTELY_DESKTOP_BUNDLES: appimage,deb
+        run: bash scripts/ci/tauri-desktop-build.sh
+
+      - name: Upload Linux client artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-client-linux-amd64
+          path: dist-client/*
+
+  build-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install Android SDK and NDK
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unzip
+          export ANDROID_HOME="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fL --retry 3 -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          rm -rf /tmp/cmdline-tools
+          unzip -q /tmp/cmdtools.zip -d /tmp
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv /tmp/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+            "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install the Tauri CLI used by Gradle
+        working-directory: apps/client
+        run: npm ci
+
+      - name: Initialize Android project when missing
+        working-directory: apps/client
+        run: |
+          set -eu
+          if [ ! -f src-tauri/gen/android/app/build.gradle.kts ] && [ ! -f src-tauri/gen/android/app/build.gradle ]; then
+            CI=true npx --yes @tauri-apps/cli@2.12.6 android init --ci --skip-targets-install
+          fi
+          python3 ../../scripts/ci/patch-mobile-network.py
+
+      - name: Build Android APK and AAB
+        working-directory: apps/client
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          filled=0
+          for v in "$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS"; do
+            if [ -n "$v" ]; then filled=$((filled + 1)); fi
+          done
+          if [ "$filled" -eq 0 ]; then
+            echo "Android release signing: skipped, building a debug APK"
+            CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --debug --target aarch64 --ci
+          elif [ "$filled" -ne 3 ]; then
+            echo "::error::Android signing secrets are incomplete. Set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS together."
+            exit 1
+          else
+            echo "Android release signing: enabled"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/motely-release.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/motely-release.jks"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "password=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "keyPassword=$KEY_PASS"
+            } > src-tauri/gen/android/keystore.properties
+            CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --aab --target aarch64 --ci
+          fi
+          TAG="${GITHUB_REF_NAME:-v$(sed -nE 's/^version = "([^"]+)"/\1/p' ../../Cargo.toml | head -n 1)}"
+          VER="${TAG#v}"
+          mkdir -p ../../dist-client
+          apk="$(find src-tauri/gen/android -path '*outputs/apk*' -name '*.apk' | head -n 1)"
+          test -n "$apk"
+          cp -f "$apk" "../../dist-client/motely-client-${VER}-android.apk"
+          aab="$(find src-tauri/gen/android -path '*outputs/bundle*' -name '*.aab' | head -n 1 || true)"
+          if [ -n "$aab" ]; then
+            cp -f "$aab" "../../dist-client/motely-client-${VER}-android.aab"
+          fi
+          (cd ../../dist-client && sha256sum motely-client-${VER}-android.* > /dev/null && sha256sum motely-client-${VER}-android.apk > "motely-client-${VER}-android.apk.sha256")
+          if [ -f "../../dist-client/motely-client-${VER}-android.aab" ]; then
+            (cd ../../dist-client && sha256sum "motely-client-${VER}-android.aab" > "motely-client-${VER}-android.aab.sha256")
+          fi
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-client-android
+          path: dist-client/*
+
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Initialize iOS project when missing
+        working-directory: apps/client
+        run: |
+          set -eu
+          if ! find src-tauri/gen/apple src-tauri/gen/ios -name Info.plist -print -quit 2>/dev/null | grep -q .; then
+            CI=true npx --yes @tauri-apps/cli@2.12.6 ios init --ci --skip-targets-install
+          fi
+          python3 ../../scripts/ci/patch-mobile-network.py
+
+      - name: Compile iOS simulator app
+        working-directory: apps/client
+        run: CI=true npx --yes @tauri-apps/cli@2.12.6 ios build --debug --target aarch64-sim --ci
+
+      - name: Archive a device build when signing secrets exist
+        working-directory: apps/client
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -eu
+          filled=0
+          for v in "$IOS_CERTIFICATE" "$IOS_CERTIFICATE_PASSWORD" "$IOS_PROVISIONING_PROFILE"; do
+            if [ -n "$v" ]; then filled=$((filled + 1)); fi
+          done
+          if [ "$filled" -eq 0 ]; then
+            echo "iOS device archive: skipped (no distribution certificate). Simulator compile already ran."
+            exit 0
+          fi
+          if [ "$filled" -ne 3 ]; then
+            echo "::error::iOS signing secrets are incomplete. Set IOS_CERTIFICATE, IOS_CERTIFICATE_PASSWORD and IOS_PROVISIONING_PROFILE together."
+            exit 1
+          fi
+          CERT_PATH="$RUNNER_TEMP/ios-distribution.p12"
+          printf '%s' "$IOS_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "" "$RUNNER_TEMP/motely.keychain"
+          security default-keychain -s "$RUNNER_TEMP/motely.keychain"
+          security unlock-keychain -p "" "$RUNNER_TEMP/motely.keychain"
+          security import "$CERT_PATH" -k "$RUNNER_TEMP/motely.keychain" -P "$IOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$RUNNER_TEMP/motely.keychain"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          printf '%s' "$IOS_PROVISIONING_PROFILE" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/motely.mobileprovision"
+          CFG='{"bundle":{"iOS":{"minimumSystemVersion":"14.0"}}}'
+          if [ -n "${APPLE_TEAM_ID:-}" ]; then
+            CFG=$(printf '%s' "$APPLE_TEAM_ID" | python3 -c 'import json,sys; team=sys.stdin.read().strip(); print(json.dumps({"bundle":{"iOS":{"minimumSystemVersion":"14.0","developmentTeam":team}}}))')
+          fi
+          CI=true npx --yes @tauri-apps/cli@2.12.6 ios build --target aarch64 --ci --config "$CFG"
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: motely-client-ios
+          if-no-files-found: warn
+          path: |
+            apps/client/src-tauri/gen/**/*.ipa
+            apps/client/src-tauri/gen/**/*.app
+
+  docker:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Try to mark the package public
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          name="$(echo '${{ github.event.repository.name }}' | tr '[:upper:]' '[:lower:]')"
+          owner="${{ github.repository_owner }}"
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/orgs/${owner}/packages/container/${name}" \
+            -d '{"visibility":"public"}' \
+            || curl -fsS -X PATCH \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/user/packages/container/${name}" \
+              -d '{"visibility":"public"}'
+
   publish-release:
-    needs: [build-linux, build-macos-client]
+    needs:
+      - build-linux
+      - build-macos-client
+      - build-windows-client
+      - build-linux-client
+      - build-android
+      - build-ios
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-linux.result == 'success'
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: motely-*
           merge-multiple: true
 
-      - name: Build updater latest.json if signatures exist
+      - name: Build updater latest.json
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          VER="${TAG#v}"
-          python3 -c 'import datetime,glob,json,os,sys; ver=sys.argv[1]; plats={}; [plats.update(json.load(open(p,encoding="utf-8"))) or os.remove(p) for p in sorted(glob.glob("dist/updater-platform-*.json"))]; plats and open("dist/latest.json","w",encoding="utf-8").write(json.dumps({"version":ver,"notes":f"Motely v{ver} release","pub_date":datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),"platforms":plats},ensure_ascii=False,indent=2)+"\n")' "${VER}"
+          VER="${GITHUB_REF_NAME#v}"
+          python3 scripts/ci/assemble-latest-json.py \
+            --dist dist \
+            --version "$VER" \
+            --notes "Motely ${VER}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

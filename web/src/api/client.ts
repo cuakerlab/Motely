@@ -333,6 +333,16 @@ export interface AuthStatus {
   family_name?: string;
   has_multiple_users?: boolean;
   user?: PublicUserInfo | null;
+  demo?: boolean;
+}
+
+export interface HealthInfo {
+  ok: boolean;
+  version: string;
+  demo?: boolean;
+  demo_passphrase?: string | null;
+  demo_max_upload_bytes?: number | null;
+  demo_message?: string | null;
 }
 
 export interface DeviceInfo {
@@ -786,7 +796,7 @@ async function downloadBlob(url: string, fallbackFilename: string): Promise<{ bl
 }
 
 export const api = {
-  health: () => req<{ ok: boolean; version: string }>('/api/health', undefined, false),
+  health: () => req<HealthInfo>('/api/health', undefined, false),
   authStatus: () => req<AuthStatus>('/api/auth/status', undefined, false),
   verifySetupToken: (token: string) =>
     req<{ ok: boolean; suggested_passphrase: string }>(

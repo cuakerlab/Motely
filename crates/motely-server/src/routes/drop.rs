@@ -37,6 +37,9 @@ const MIN_CHUNK_SIZE: usize = 256 * 1024;
 const MAX_CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
 pub fn drop_max_bytes() -> u64 {
+    if crate::demo::enabled() {
+        return crate::demo::max_upload_bytes();
+    }
     std::env::var("MOTELY_DROP_MAX_BYTES")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
@@ -45,6 +48,9 @@ pub fn drop_max_bytes() -> u64 {
 }
 
 pub fn attachment_max_bytes() -> u64 {
+    if crate::demo::enabled() {
+        return crate::demo::max_upload_bytes();
+    }
     std::env::var("MOTELY_ATTACHMENT_MAX_BYTES")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())

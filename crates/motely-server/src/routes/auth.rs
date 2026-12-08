@@ -232,6 +232,7 @@ pub async fn auth_status(
         "family_name": family_cfg.family_name,
         "has_multiple_users": active_users > 1,
         "user": current_user,
+        "demo": crate::demo::enabled(),
     })))
 }
 
@@ -691,6 +692,7 @@ pub async fn change_passphrase(
     headers: HeaderMap,
     Json(req): Json<ChangePassphraseReq>,
 ) -> Result<Response, ApiError> {
+    crate::demo::reject_demo("修改访问口令")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -734,6 +736,7 @@ pub async fn totp_setup(
     Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
+    crate::demo::reject_demo("开启两步验证")?;
     let secret = generate_secret_base32();
     let domain = resolve_public_domain(st.public_domain.as_deref(), &headers)
         .map(|h| strip_port(&h).to_string())
@@ -768,6 +771,7 @@ pub async fn totp_confirm(
     headers: HeaderMap,
     Json(req): Json<TotpConfirmReq>,
 ) -> Result<Response, ApiError> {
+    crate::demo::reject_demo("开启两步验证")?;
     let secret = st
         .pending_totp
         .lock()
@@ -817,6 +821,7 @@ pub async fn totp_disable(
     Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    crate::demo::reject_demo("关闭两步验证")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -1012,6 +1017,7 @@ pub async fn recovery_regenerate(
     Extension(session): Extension<AuthedSession>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    crate::demo::reject_demo("重新生成恢复码")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }

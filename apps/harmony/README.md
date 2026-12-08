@@ -131,3 +131,23 @@ DevEco Studio 自动生成的**调试签名**由两部分组成：
 若使用发布证书签名，设备也可以**关闭开发者模式**正常运行。
 
 > 提示：发布描述文件绑定了设备 UDID，换机需要重新创建并填写新的 UDID。
+
+仓库里的 `build-profile.json5` **不包含**签名材料。本机自动签名或发布证书只放在自己的 DevEco 配置里，不要把 `.p12`、`.p7b` 和绝对路径提交回 git。
+
+---
+
+## 上架华为 AppGallery
+
+GitHub 托管 runner 没有 HarmonyOS command-line tools，CI 只检查工程文件是否还在，不产出 HAP。上架在装有 DevEco Studio 的电脑上完成。
+
+1. 在 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html) 注册开发者并完成实名认证。
+2. 创建应用，包名使用 `space.aiepoch.motely`（与 `AppScope/app.json5` 的 `bundleName` 一致）。版本号先用 `./deploy/bump-version.sh` 改到与本次发布相同。
+3. 执行 `./apps/harmony/scripts/sync-web.sh`，把当前 `web/dist` 打进 `rawfile`。
+4. 在 AppGallery Connect 的证书管理中创建**发布证书**和**发布描述文件**。发布描述文件选正式类型。
+5. 用 DevEco Studio 打开 `apps/harmony`，在 Signing Configs 填入发布证书路径与口令（字段示例见上文「长期自用」一节），`buildMode` 选 `release`，执行 `assembleHap` 或 `assembleApp`。
+6. 在应用的版本管理中上传签名包。隐私说明写明：应用连接用户自己部署的 Motely 服务器，使用网络与应用私有存储，不提供厂商云笔记。
+7. 提交审核。审核通过后即可在 AppGallery 搜索安装。
+
+侧载自用不必走第 6、7 步。发布证书签过的包可以用 `hdc install` 安装，设备可以关闭开发者模式。密钥与描述文件的有效期、换机注意点见上文。
+
+更完整的多平台发版清单（含 GitHub secrets）在 [docs/RELEASING.md](../../docs/RELEASING.md)。

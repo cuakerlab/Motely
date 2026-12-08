@@ -11,6 +11,7 @@ use arboard::Clipboard;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use keyring::{Entry, Error as KeyringError};
 use serde::Serialize;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -70,15 +71,30 @@ fn validate_account(account: &str) -> Result<String, String> {
 }
 
 pub(crate) fn keychain_set_internal(account: &str, secret: &str) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (account, secret);
+        return Err("移动端暂未接入系统钥匙串，保险库主密语不会保存在本机。".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
     let acc = validate_account(account)?;
     let entry =
         Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
     entry
         .set_password(secret)
         .map_err(|e| format!("写入系统钥匙串失败: {e}"))
+    }
 }
 
 pub(crate) fn keychain_get_internal(account: &str) -> Result<Option<String>, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = account;
+        return Ok(None);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
     let acc = validate_account(account)?;
     let entry =
         Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
@@ -95,9 +111,17 @@ pub(crate) fn keychain_get_internal(account: &str) -> Result<Option<String>, Str
         }
     }
     Ok(None)
+    }
 }
 
 pub(crate) fn keychain_delete_internal(account: &str) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = account;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
     let acc = validate_account(account)?;
     let entry =
         Entry::new(KEYCHAIN_SERVICE, &acc).map_err(|e| format!("打开系统钥匙串失败: {e}"))?;
@@ -109,6 +133,7 @@ pub(crate) fn keychain_delete_internal(account: &str) -> Result<(), String> {
         let _ = legacy.delete_credential();
     }
     Ok(())
+    }
 }
 
 #[tauri::command]

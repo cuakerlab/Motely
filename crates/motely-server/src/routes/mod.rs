@@ -73,7 +73,19 @@ impl IntoResponse for ApiError {
 }
 
 pub async fn health() -> impl IntoResponse {
-    Json(json!({ "ok": true, "service": "motely", "version": env!("CARGO_PKG_VERSION") }))
+    let mut body = json!({
+        "ok": true,
+        "service": "motely",
+        "version": env!("CARGO_PKG_VERSION"),
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if let Some(extra) = crate::demo::status_fields().as_object() {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Json(body)
 }
 
 pub async fn list_notebooks(

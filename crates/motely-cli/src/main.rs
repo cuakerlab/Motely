@@ -39,6 +39,11 @@ enum Command {
         #[arg(long, env = "MOTELY_WEB_DIR")]
         web_dir: Option<PathBuf>,
     },
+    /// 公开演示实例维护（需要 MOTELY_DEMO=1）
+    Demo {
+        #[command(subcommand)]
+        action: DemoAction,
+    },
     /// 自检数据库加密、完整性、FTS 索引与附件目录
     Doctor {
         /// 重建所有非 E2EE 图片缩略图缓存
@@ -100,6 +105,16 @@ enum AuthAction {
     Reset,
 }
 
+#[derive(Subcommand)]
+enum DemoAction {
+    /// 立即清空演示数据并重新灌入示例笔记。服务正在运行时请改用 POST /api/demo/reset
+    Reset {
+        /// 跳过确认
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -125,6 +140,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .to_string();
                 (!trimmed.is_empty()).then_some(trimmed)
             });
+
+            if motely_server::demo::enabled() {
+                motely_server::demo::apply_runtime_limits();
+                motely_server::demo::ensure_ready(&core)?;
+                motely_server::demo::spawn_scheduler(core.clone());
+                eprintln!(
+                    "[motely] demo mode on (passphrase: {}, upload cap: {} bytes, reset: daily UTC)",
+                    motely_server::demo::passphrase(),
+                    motely_server::demo::max_upload_bytes()
+                );
+            }
 
             let initialized = {
                 let db = core.db().lock().unwrap();
@@ -205,6 +231,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Command::Auth { action: AuthAction::Reset } => {
+            if motely_server::demo::enabled() {
+                return Err("演示模式禁止 motely auth reset（会清掉公开演示口令）。".into());
+            }
             let core = MotelyCore::open(&cli.data_dir, key_override)?;
             {
                 let db = core.db().lock().unwrap();
@@ -290,6 +319,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("[motely] note: storage.key is NOT included in backups; store your storage key separately.");
         }
+        Command::Demo { action } => {
+            if !motely_server::demo::enabled() {
+                return Err("请设置 MOTELY_DEMO=1 后再执行 motely demo。".into());
+            }
+            match action {
+                DemoAction::Reset { yes } => {
+                    if !yes {
+                        return Err("该操作会清空演示数据。确认后加 --yes。服务在跑时请改用 POST /api/demo/reset，避免两个进程同时写数据库。".into());
+                    }
+                    let core = MotelyCore::open(&cli.data_dir, key_override)?;
+                    motely_server::demo::reset_content(&core)?;
+                    println!("demo data reset");
+                }
+            }
+        }
         Command::Restore {
             file,
             passphrase,
@@ -297,6 +341,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             backup_storage_key,
             yes,
         } => {
+            if motely_server::demo::enabled() {
+                return Err("演示模式禁止从备份恢复。".into());
+            }
             if !file.is_file() {
                 return Err(format!("备份文件不存在: {}", file.display()).into());
             }

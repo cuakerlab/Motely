@@ -333,6 +333,8 @@ MOTELY_DOMAIN=notes.example.com docker compose up -d --build
 MOTELY_DOMAIN=notes.example.com docker compose --profile caddy up -d --build
 ```
 
+发布标签会把多架构镜像推到 `ghcr.io/cuakerlab/motely`。小机器请直接拉取，不要在服务器上编译。Caddy / Nginx 与公开演示 `demo.motely.me` 的步骤见 **[docs/deploy.md](docs/deploy.md)**。各商店与签名密钥见 **[docs/RELEASING.md](docs/RELEASING.md)**。
+
 ---
 
 ## 数据备份、恢复与卸载
