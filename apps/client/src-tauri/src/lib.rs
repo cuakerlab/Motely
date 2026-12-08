@@ -20,6 +20,27 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuild
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 
+/// Keeps a registered hotkey manager alive on the thread that created it.
+///
+/// `App::manage` requires `Send + Sync`. On Windows, `GlobalHotKeyManager` owns
+/// an HWND (`*mut c_void`) and implements neither, which failed
+/// `build-windows-client` (`error[E0277]` at `app.manage(manager)`). After
+/// `register` nothing calls the manager again; it only has to outlive setup so
+/// `Drop` does not unregister Alt+Space. Hotkey events arrive on
+/// `GlobalHotKeyEvent::receiver`, which is `Send`. global-hotkey also requires
+/// the manager to be created on the Win32 / macOS event-loop thread, so a
+/// thread-local on Tauri's main thread is the right place to retain it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn retain_hotkey_manager(manager: GlobalHotKeyManager) {
+    thread_local! {
+        static HOTKEY_MANAGER: std::cell::RefCell<Option<GlobalHotKeyManager>> =
+            std::cell::RefCell::new(None);
+    }
+    HOTKEY_MANAGER.with(|slot| {
+        *slot.borrow_mut() = Some(manager);
+    });
+}
+
 pub const KEYCHAIN_SERVICE: &str = "space.aiepoch.motely";
 const LEGACY_KEYCHAIN_SERVICE: &str = "motely.desktop";
 
@@ -682,7 +703,7 @@ pub fn run() {
                     let hk_id = hotkey.id();
                     if manager.register(hotkey).is_ok() {
                         setup_flag.store(true, Ordering::Relaxed);
-                        app.manage(manager);
+                        retain_hotkey_manager(manager);
 
                         let handle = app.handle().clone();
                         let rx = GlobalHotKeyEvent::receiver().clone();
