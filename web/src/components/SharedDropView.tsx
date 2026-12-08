@@ -110,19 +110,23 @@ export function SharedDropView({ token }: Props) {
 
   return (
     <div className="share-page drop-share-page">
-      <header className="share-bar">
-        <div className="share-brand">
-          <BrandLogo size={20} />
-          <span>Motely · 文件中转站取件</span>
+      <header className="share-topbar">
+        <a href="/" className="share-brand" title="Motely · 私笺">
+          <BrandLogo size={24} />
+          <span className="brand-word" style={{ fontSize: 18 }}>MOTELY</span>
+          <span className="brand-cn">文件中转站取件</span>
+        </a>
+        <div className="share-topbar-acts">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setDark((d) => !d)}
+            title={dark ? '浅色模式' : '深色模式'}
+            aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
+          >
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={() => setDark((d) => !d)}
-          title={dark ? '浅色模式' : '深色模式'}
-        >
-          {dark ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
       </header>
 
       <main className="drop-share-main">
@@ -218,7 +222,11 @@ export function SharedDropView({ token }: Props) {
         )}
       </main>
 
-      {toastMsg && <div className="toast">{toastMsg}</div>}
+      {toastMsg && (
+        <div className="toast-root">
+          <div className="toast">{toastMsg}</div>
+        </div>
+      )}
     </div>
   );
 }
