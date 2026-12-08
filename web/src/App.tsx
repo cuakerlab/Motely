@@ -38,6 +38,7 @@ import {
   AuthStatus,
   ConflictError,
   DecryptedVaultItem,
+  DropFile,
   Note,
   Notebook,
   NoteSummary,
@@ -48,6 +49,7 @@ import {
   VaultKeysResponse,
 } from './api/client';
 import {
+  decryptBinary,
   decryptNotePayload,
   decryptVaultRecord,
   encryptBinary,
@@ -73,11 +75,13 @@ import { CommandPalette } from './components/CommandPalette';
 import { ConnectingView } from './components/ConnectingView';
 import { DropView } from './components/DropView';
 import { HistoryModal } from './components/HistoryModal';
+import { ImageLightbox, type LightboxPayload } from './components/ImageLightbox';
 import { LoginView } from './components/LoginView';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { NoteContextMenu } from './components/NoteContextMenu';
 import { NoteListItem } from './components/NoteListItem';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
+import { SendToNoteModal, type SendToNoteTarget } from './components/SendToNoteModal';
 import {
   computeNoteHash,
   createDraftNoteId,
@@ -86,7 +90,11 @@ import {
   NoteSaveCoordinator,
   SaveSnapshot,
 } from './utils/noteSaveEngine';
-import { clearAllImageCaches, clearE2eeImageCache } from './utils/imageCache';
+import {
+  clearAllImageCaches,
+  clearE2eeImageCache,
+  getCachedE2eeImageUrl,
+} from './utils/imageCache';
 import {
   buildCollaborateNotePrompt,
   buildCreateNotePrompt,
@@ -103,7 +111,7 @@ import { UpdateModal } from './components/UpdateModal';
 import { UploadProgressModal } from './components/UploadProgressModal';
 import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { VaultView } from './components/VaultView';
-import { dispatchGlobalUploadProgress } from './utils/transferEngine';
+import { dispatchGlobalUploadProgress, downloadVerifiedBytes } from './utils/transferEngine';
 import {
   checkAppUpdate,
   clearNativeSession,
@@ -242,8 +250,19 @@ export function App() {
     is_locked: boolean;
   } | null>(null);
   const [stepUpRetry, setStepUpRetry] = useState<(() => Promise<void>) | null>(null);
-  const [lightbox, setLightbox] = useState<{ url: string; alt: string } | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
+  const [sendToNoteFile, setSendToNoteFile] = useState<DropFile | null>(null);
+  const [e2eeDropConfirm, setE2eeDropConfirm] = useState<{
+    fileName: string;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+  const [toastState, setToastState] = useState<{
+    id: number;
+    msg: string;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
   const [dragOver, setDragOver] = useState(false);
 
   // M3: Vault 零知识内存状态
@@ -380,10 +399,21 @@ export function App() {
     });
   }, [showGlobalProgress]);
 
-  const toast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    window.setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 2600);
-  }, []);
+  const toast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      const nextId = ++toastSeqRef.current;
+      setToastState({ id: nextId, msg, action });
+      const duration = action ? 4800 : 2600;
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastState((cur) => (cur?.id === nextId ? null : cur));
+      }, duration);
+    },
+    [],
+  );
 
   const handleCheckUpdate = useCallback(
     async (manual: boolean) => {
@@ -2379,6 +2409,282 @@ export function App() {
     return map;
   }, [activeNote, localAtts]);
 
+  const confirmE2eeToDrop = useCallback((fileName: string): Promise<boolean> => {
+    return new Promise((resolve) => {
+      setE2eeDropConfirm({ fileName, resolve });
+    });
+  }, []);
+
+  const jumpToNoteFromDrop = useCallback(
+    async (noteId: string) => {
+      const realId = draftRegistryRef.current.getRealId(noteId);
+      setFilter({ type: 'all' });
+      void loadSidebarAndList({ type: 'all' });
+      setMobilePane('editor');
+      await openNote(realId);
+    },
+    [loadSidebarAndList, openNote],
+  );
+
+  const handleSaveAttachmentToDrop = useCallback(
+    async (
+      sha256: string,
+      meta: AttachmentMeta,
+      noteTitleOverride?: string,
+    ): Promise<'saved' | 'exists' | 'cancelled'> => {
+      if (!online) {
+        toast('当前处于离线状态，恢复连接后可存入中转站');
+        return 'cancelled';
+      }
+      const noteLabel = (noteTitleOverride ?? (activeNote?.is_locked && !vaultKey ? '' : title))?.trim();
+      const dropNote = noteLabel ? `来自笔记《${noteLabel}》` : '';
+
+      if (!meta.e2ee) {
+        try {
+          const res = await api.saveAttachmentToDrop({
+            sha256,
+            orig_name: meta.orig_name,
+            note: dropNote,
+            pinned: false,
+          });
+          setDropRefresh((n) => n + 1);
+          if (!res.already_exists) {
+            setDropCount((c) => c + 1);
+          }
+          toast(
+            res.already_exists
+              ? `中转站已有「${meta.orig_name}」`
+              : `已存入中转站（7 天有效）：${meta.orig_name}`,
+            {
+              label: '去查看',
+              onClick: () => {
+                setLightbox(null);
+                setFilter({ type: 'drop' });
+                setMobileNavOpen(false);
+              },
+            },
+          );
+          return res.already_exists ? 'exists' : 'saved';
+        } catch (err) {
+          toast(err instanceof Error ? err.message : '保存到中转站失败');
+          return 'cancelled';
+        }
+      }
+
+      if (!vaultKey) {
+        toast('请先解锁保险库再将私密附件转存到中转站');
+        requestVaultUnlock();
+        return 'cancelled';
+      }
+      if (!meta.enc_nonce) {
+        toast('缺少加密参数，无法解密该附件');
+        return 'cancelled';
+      }
+
+      const confirmed = await confirmE2eeToDrop(meta.orig_name);
+      if (!confirmed) return 'cancelled';
+
+      try {
+        let plainBytes: Uint8Array;
+        const cachedBlobUrl = meta.is_image ? getCachedE2eeImageUrl(sha256) : null;
+        if (cachedBlobUrl) {
+          const resp = await fetch(cachedBlobUrl);
+          plainBytes = new Uint8Array(await resp.arrayBuffer());
+        } else {
+          const cipherBuf = await api.fetchAttachmentBytes(sha256);
+          plainBytes = await decryptBinary(vaultKey, cipherBuf, meta.enc_nonce);
+        }
+        const copy = new Uint8Array(plainBytes.byteLength);
+        copy.set(plainBytes);
+        const file = new File([copy.buffer], meta.orig_name, {
+          type: meta.mime || 'application/octet-stream',
+        });
+        await api.uploadDrop(file, { note: dropNote, pinned: false });
+        setDropCount((c) => c + 1);
+        setDropRefresh((n) => n + 1);
+        toast(`已解密并存入中转站（7 天有效）：${meta.orig_name}`, {
+          label: '去查看',
+          onClick: () => {
+            setLightbox(null);
+            setFilter({ type: 'drop' });
+            setMobileNavOpen(false);
+          },
+        });
+        return 'saved';
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '私密附件转存中转站失败');
+        return 'cancelled';
+      }
+    },
+    [
+      activeNote?.is_locked,
+      confirmE2eeToDrop,
+      online,
+      requestVaultUnlock,
+      title,
+      toast,
+      vaultKey,
+    ],
+  );
+
+  const executeSendDropToNote = useCallback(
+    async (
+      dropFile: DropFile,
+      target: SendToNoteTarget,
+      caption: string,
+      overrideVaultKey?: CryptoKey | null,
+    ) => {
+      const effectiveVk = overrideVaultKey ?? vaultKey;
+      const targetLocked = target.mode !== 'new' && target.isLocked;
+      if (targetLocked && !effectiveVk) {
+        toast('目标为加密笔记，请先解锁保险库');
+        requestVaultUnlock((vk) => {
+          void executeSendDropToNote(dropFile, target, caption, vk);
+        });
+        return;
+      }
+
+      let attMeta: AttachmentMeta;
+      if (targetLocked && effectiveVk) {
+        const plainBytes = await downloadVerifiedBytes(
+          `/api/drop/${encodeURIComponent(dropFile.id)}/download`,
+          dropFile.sha256,
+          dropFile.size,
+          undefined,
+          dropFile.orig_name,
+        );
+        const { cipherBytes, enc_nonce } = await encryptBinary(effectiveVk, plainBytes);
+        attMeta = await api.uploadE2eeAttachment(
+          dropFile.orig_name,
+          dropFile.mime || 'application/octet-stream',
+          dropFile.is_image,
+          enc_nonce,
+          cipherBytes,
+        );
+      } else {
+        const res = await api.promoteDropToAttachment(dropFile.id);
+        attMeta = res.attachment;
+      }
+
+      const mediaMd = attMeta.is_image
+        ? `![${attMeta.orig_name}](attachment://${attMeta.sha256})`
+        : `[${attMeta.orig_name}](attachment://${attMeta.sha256})`;
+      const cleanCaption = caption.trim();
+      const snippet = cleanCaption ? `${cleanCaption}\n\n${mediaMd}` : mediaMd;
+
+      let finalNoteId = '';
+      let finalTitle = '';
+
+      const isTargetActive =
+        target.mode === 'active' ||
+        (target.mode === 'existing' && activeNote?.id === target.noteId);
+
+      if (isTargetActive && activeNote) {
+        setLocalAtts((prev) => ({ ...prev, [attMeta.sha256]: attMeta }));
+        const nextBody = body.trimEnd() ? `${body.trimEnd()}\n\n${snippet}` : snippet;
+        setBody(nextBody);
+        setDirty(true);
+        void persistNote(title, nextBody);
+        finalNoteId = draftRegistryRef.current.getRealId(activeNote.id);
+        finalTitle = title || '无标题';
+      } else if (target.mode === 'new') {
+        const created = await api.createNote(
+          target.notebookId,
+          target.title || dropFile.orig_name,
+          snippet,
+        );
+        finalNoteId = created.id;
+        finalTitle = created.title || '无标题';
+        void loadSidebarAndList(filterRef.current);
+      } else {
+        const realId = draftRegistryRef.current.getRealId(target.noteId);
+        const full = await api.getNote(realId);
+        if (full.is_locked) {
+          if (!effectiveVk || !full.enc_nonce) {
+            throw new Error('缺少保险库密钥，无法写入加密笔记');
+          }
+          const plain = await decryptNotePayload(
+            effectiveVk,
+            full.id,
+            full.version,
+            full.body_md,
+            full.enc_nonce,
+          );
+          const nextPlainBody = plain.body_md.trimEnd()
+            ? `${plain.body_md.trimEnd()}\n\n${snippet}`
+            : snippet;
+          const enc = await encryptNotePayload(effectiveVk, full.id, full.version + 1, {
+            title: plain.title,
+            body_md: nextPlainBody,
+          });
+          await api.updateNote(full.id, {
+            title: '🔒 私密笔记',
+            body_md: enc.ciphertext,
+            enc_nonce: enc.enc_nonce,
+            base_version: full.version,
+          });
+          finalTitle = plain.title || '私密笔记';
+        } else {
+          const nextPlainBody = full.body_md.trimEnd()
+            ? `${full.body_md.trimEnd()}\n\n${snippet}`
+            : snippet;
+          await api.updateNote(full.id, {
+            body_md: nextPlainBody,
+            base_version: full.version,
+          });
+          finalTitle = full.title || '无标题';
+        }
+        noteMemCacheRef.current.delete(full.id);
+        finalNoteId = full.id;
+        void loadSidebarAndList(filterRef.current);
+      }
+
+      setSendToNoteFile(null);
+      toast(`已发送到笔记《${finalTitle}》`, {
+        label: '前往查看',
+        onClick: () => {
+          void jumpToNoteFromDrop(finalNoteId);
+        },
+      });
+    },
+    [
+      activeNote,
+      body,
+      jumpToNoteFromDrop,
+      loadSidebarAndList,
+      persistNote,
+      requestVaultUnlock,
+      title,
+      toast,
+      vaultKey,
+    ],
+  );
+
+  const handleSendDropToNote = useCallback(
+    async (dropFile: DropFile, target: SendToNoteTarget, caption: string) => {
+      if (!online) {
+        toast('当前处于离线状态，恢复连接后可发送到笔记');
+        return;
+      }
+      if (target.mode !== 'new' && target.isLocked && !vaultKey) {
+        setSendToNoteFile(null);
+        toast('目标为加密笔记，请先解锁保险库');
+        requestVaultUnlock((vk) => {
+          void executeSendDropToNote(dropFile, target, caption, vk).catch((err) => {
+            toast(err instanceof Error ? err.message : '发送到笔记失败');
+          });
+        });
+        return;
+      }
+      try {
+        await executeSendDropToNote(dropFile, target, caption);
+      } catch (err) {
+        toast(err instanceof Error ? err.message : '发送到笔记失败');
+      }
+    },
+    [executeSendDropToNote, online, requestVaultUnlock, toast, vaultKey],
+  );
+
   const openServerSwitch = useCallback(() => {
     setSwitchingServer(true);
   }, []);
@@ -2941,7 +3247,8 @@ export function App() {
           <DropView
             refreshSignal={dropRefresh}
             onCountChange={setDropCount}
-            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+            onOpenLightbox={(item) => setLightbox(item)}
+            onSendToNote={(dropItem) => setSendToNoteFile(dropItem)}
             onToast={toast}
           />
         ) : filter.type === 'settings' ? (
@@ -3506,10 +3813,11 @@ export function App() {
                           <CodeMirrorEditor
                             ref={cmRef}
                             noteId={activeNote.id}
+                            noteTitle={activeNote.is_locked && !vaultKey ? '' : title}
                             value={body}
                             attachments={attachmentMap}
                             vaultKey={vaultKey}
-                            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+                            onOpenLightbox={(item) => setLightbox(item)}
                             onRequestVaultUnlock={() => requestVaultUnlock()}
                             onChange={(val) => {
                               setBody(val);
@@ -3536,6 +3844,7 @@ export function App() {
                             bodyMd={body}
                             attachments={attachmentMap}
                             highlightLine={highlightLine}
+                            noteTitle={activeNote.is_locked && !vaultKey ? '' : title}
                             vaultKey={vaultKey}
                             vaultItems={vaultItems}
                             onToggleTask={handleToggleTask}
@@ -3544,7 +3853,10 @@ export function App() {
                               setFilter(f);
                               void loadSidebarAndList(f);
                             }}
-                            onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+                            onOpenLightbox={(item) => setLightbox(item)}
+                            onSaveAttachmentToDrop={(sha, meta) =>
+                              handleSaveAttachmentToDrop(sha, meta)
+                            }
                             onDoubleClickEdit={() => {
                               setMode('edit');
                               setTimeout(() => cmRef.current?.focus(), 0);
@@ -3799,12 +4111,98 @@ export function App() {
         }}
       />
 
-      {lightbox && (
-        <div className="modal-bg lightbox" onClick={() => setLightbox(null)}>
-          <button className="icon-btn" style={{ position: 'fixed', top: 18, right: 18, color: '#fff' }}>
-            <X size={20} />
-          </button>
-          <img src={lightbox.url} alt={lightbox.alt} onClick={(e) => e.stopPropagation()} />
+      <ImageLightbox
+        item={lightbox}
+        onClose={() => setLightbox(null)}
+        onSaveToDrop={async (item) => {
+          if (item.source?.kind !== 'note-attachment') return 'cancelled';
+          const src = item.source;
+          const existingMeta = attachmentMap[src.sha256];
+          const fallbackMeta: AttachmentMeta = existingMeta ?? {
+            sha256: src.sha256,
+            orig_name: item.fileName || item.alt || 'image',
+            mime: item.mime || 'image/png',
+            is_image: true,
+            e2ee: src.e2ee,
+            enc_nonce: src.encNonce ?? null,
+            size: item.size || 0,
+            width: item.width,
+            height: item.height,
+            created_at: Date.now(),
+          };
+          return await handleSaveAttachmentToDrop(src.sha256, fallbackMeta, src.noteTitle);
+        }}
+        onOpenDrop={() => {
+          setFilter({ type: 'drop' });
+          setMobileNavOpen(false);
+        }}
+        onSendDropToNote={(dropItem) => setSendToNoteFile(dropItem)}
+        onToast={toast}
+      />
+
+      <SendToNoteModal
+        file={sendToNoteFile}
+        activeNote={
+          activeNote
+            ? {
+                id: activeNote.id,
+                title: activeNote.is_locked && !vaultKey ? '🔒 私密笔记' : title,
+                notebook_id: activeNote.notebook_id,
+                is_locked: activeNote.is_locked,
+              }
+            : null
+        }
+        notebooks={notebooks}
+        initialNotes={notes}
+        onClose={() => setSendToNoteFile(null)}
+        onSubmit={(target, caption) =>
+          sendToNoteFile
+            ? handleSendDropToNote(sendToNoteFile, target, caption)
+            : Promise.resolve()
+        }
+      />
+
+      {e2eeDropConfirm && (
+        <div
+          className="modal-bg modal-confirm-top"
+          onClick={() => {
+            e2eeDropConfirm.resolve(false);
+            setE2eeDropConfirm(null);
+          }}
+        >
+          <div
+            className="modal"
+            style={{ width: 'min(420px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="k-label">// SECURITY NOTICE · E2EE TO DROP</div>
+            <h3 style={{ marginTop: 6 }}>确认存入中转站？</h3>
+            <p className="modal-sub">
+              「<code>{e2eeDropConfirm.fileName}</code>」来自端到端加密笔记。存入中转站后将以<strong>普通服务端加密</strong>方式保存（不再受保险库口令保护），并默认在 <strong>7 天后自动过期</strong>。
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  e2eeDropConfirm.resolve(false);
+                  setE2eeDropConfirm(null);
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn-red"
+                onClick={() => {
+                  e2eeDropConfirm.resolve(true);
+                  setE2eeDropConfirm(null);
+                }}
+              >
+                确认存入中转站
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -4106,9 +4504,24 @@ export function App() {
         />
       )}
 
-      {toastMsg && (
+      {toastState && (
         <div className="toast-root">
-          <div className="toast">{toastMsg}</div>
+          <div className="toast">
+            <span>{toastState.msg}</span>
+            {toastState.action && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={() => {
+                  const act = toastState.action;
+                  setToastState(null);
+                  act?.onClick();
+                }}
+              >
+                {toastState.action.label}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -1219,6 +1219,23 @@ export const api = {
     req<{ ok: boolean }>(`/api/drop/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   purgeExpiredDrop: () =>
     req<{ purged: number }>('/api/drop/purge-expired', { method: 'POST' }),
+  saveAttachmentToDrop: (payload: {
+    sha256: string;
+    orig_name?: string;
+    note?: string;
+    pinned?: boolean;
+    ttl_secs?: number;
+  }) =>
+    req<{ drop_file: DropFile; already_exists: boolean }>('/api/drop/from-attachment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  promoteDropToAttachment: (dropId: string) =>
+    req<{ attachment: AttachmentMeta; reused: boolean }>(
+      `/api/drop/${encodeURIComponent(dropId)}/to-attachment`,
+      { method: 'POST' },
+    ),
   getDropShare: (id: string) =>
     req<DropShareStatus>(`/api/drop/${encodeURIComponent(id)}/share`),
   createDropShare: (id: string, body?: { ttl_hours?: number | null; max_downloads?: number | null }) =>

@@ -180,6 +180,108 @@ pub fn decrypt_stream(key: &StorageKey, reader: impl Read) -> CoreResult<Vec<u8>
     Ok(out)
 }
 
+/// 边读边解密的流式 Reader（供加密文件间零内存囤积流式直转使用）
+pub struct DecryptingReader<R: Read> {
+    inner: R,
+    cipher: Aes256Gcm,
+    prefix: [u8; PREFIX_LEN],
+    chunk_idx: u32,
+    cur_enc: Vec<u8>,
+    plain_buf: Vec<u8>,
+    plain_pos: usize,
+    finished: bool,
+}
+
+impl<R: Read> DecryptingReader<R> {
+    pub fn new(key: &StorageKey, mut inner: R) -> CoreResult<Self> {
+        let cipher = Aes256Gcm::new_from_slice(key.as_bytes())
+            .map_err(|e| CoreError::Crypto(format!("初始化 AES-GCM 失败: {e}")))?;
+
+        let mut header = [0u8; STREAM_HEADER_LEN];
+        inner
+            .read_exact(&mut header)
+            .map_err(|e| CoreError::Crypto(format!("读取加密头失败: {e}")))?;
+        if &header[..MAGIC.len()] != MAGIC {
+            return Err(CoreError::Crypto("加密文件魔数不匹配".into()));
+        }
+        let mut prefix = [0u8; PREFIX_LEN];
+        prefix.copy_from_slice(&header[MAGIC.len()..]);
+
+        let mut first_enc = vec![0u8; STREAM_ENC_CHUNK_SIZE];
+        let first_len = read_up_to(&mut inner, &mut first_enc)?;
+        if first_len == 0 {
+            return Err(CoreError::Crypto("加密流缺少终结块".into()));
+        }
+        first_enc.truncate(first_len);
+
+        Ok(Self {
+            inner,
+            cipher,
+            prefix,
+            chunk_idx: 0,
+            cur_enc: first_enc,
+            plain_buf: Vec::new(),
+            plain_pos: 0,
+            finished: false,
+        })
+    }
+}
+
+impl<R: Read> Read for DecryptingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.plain_pos < self.plain_buf.len() {
+                let avail = &self.plain_buf[self.plain_pos..];
+                let take = avail.len().min(buf.len());
+                buf[..take].copy_from_slice(&avail[..take]);
+                self.plain_pos += take;
+                return Ok(take);
+            }
+            if self.finished {
+                return Ok(0);
+            }
+
+            let mut next_enc = vec![0u8; STREAM_ENC_CHUNK_SIZE];
+            let next_len = read_up_to(&mut self.inner, &mut next_enc)?;
+            let is_final = next_len == 0;
+            let nonce_bytes = chunk_nonce(&self.prefix, self.chunk_idx);
+            let aad = chunk_aad(self.chunk_idx, is_final);
+
+            let pt = self
+                .cipher
+                .decrypt(
+                    Nonce::from_slice(&nonce_bytes),
+                    Payload {
+                        msg: &self.cur_enc,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|e| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("分块解密或完整性校验失败: {e}"),
+                    )
+                })?;
+
+            self.plain_buf = pt;
+            self.plain_pos = 0;
+            self.finished = is_final;
+            if !is_final {
+                self.chunk_idx = self.chunk_idx.checked_add(1).ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "分块序号溢出")
+                })?;
+                next_enc.truncate(next_len);
+                self.cur_enc = next_enc;
+            } else {
+                self.cur_enc.clear();
+            }
+        }
+    }
+}
+
 /// 从加密流读取并流式解密写入目标 Writer（避免大文件占用过多内存）
 pub fn decrypt_stream_to_writer(
     key: &StorageKey,
@@ -507,6 +609,34 @@ mod tests {
         // 截断文件报错
         assert!(encrypted_plaintext_len(enc_len - 20).is_ok()); // 中间块减少20字节仍处于 rem 计算，但解密 AEAD 必失败
         assert!(encrypted_plaintext_len(10).is_err());
+
+        // DecryptingReader 针对空文件与大文件的流式解密
+        let mut r_empty = DecryptingReader::new(&key, fs::File::open(&empty_path).unwrap()).unwrap();
+        let mut out_empty = Vec::new();
+        r_empty.read_to_end(&mut out_empty).unwrap();
+        assert!(out_empty.is_empty());
+
+        let mut dec_corrupted = DecryptingReader::new(&key, fs::File::open(&multi_path).unwrap()).unwrap();
+        let mut tmp_buf = Vec::new();
+        assert!(dec_corrupted.read_to_end(&mut tmp_buf).is_err());
+
+        // 重新加密多块文件验证 DecryptingReader 分块读取逐字节一致
+        let good_multi_path = dir.join("multi_good.enc");
+        {
+            let f = fs::File::create(&good_multi_path).unwrap();
+            encrypt_reader_with_sha256(&key, Cursor::new(&plain), f).unwrap();
+        }
+        let mut r_good = DecryptingReader::new(&key, fs::File::open(&good_multi_path).unwrap()).unwrap();
+        let mut out_good = Vec::new();
+        let mut small_chunk = [0u8; 4096];
+        loop {
+            let n = r_good.read(&mut small_chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            out_good.extend_from_slice(&small_chunk[..n]);
+        }
+        assert_eq!(out_good, plain);
 
         let _ = fs::remove_dir_all(&dir);
     }

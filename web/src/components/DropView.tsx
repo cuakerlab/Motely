@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   File as FileIcon,
+  FilePlus2,
   Film,
   Image as ImageIcon,
   Link2,
@@ -35,11 +36,13 @@ import {
 } from '../platform/bridge';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { downloadVerifiedBytes, type TransferProgress } from '../utils/transferEngine';
+import type { LightboxPayload } from './ImageLightbox';
 
 export interface DropViewProps {
   refreshSignal?: number;
   onCountChange?: (count: number) => void;
-  onOpenLightbox: (url: string, alt: string) => void;
+  onOpenLightbox: (item: LightboxPayload) => void;
+  onSendToNote: (item: DropFile) => void;
   onToast: (msg: string) => void;
 }
 
@@ -109,6 +112,7 @@ export function DropView({
   refreshSignal = 0,
   onCountChange,
   onOpenLightbox,
+  onSendToNote,
   onToast,
 }: DropViewProps) {
   const isDesktop = isDesktopApp();
@@ -582,7 +586,17 @@ export function DropView({
                 <div
                   className="drop-thumb"
                   onClick={() => {
-                    if (fullImgUrl) onOpenLightbox(fullImgUrl, item.orig_name);
+                    if (fullImgUrl) {
+                      onOpenLightbox({
+                        url: fullImgUrl,
+                        thumbUrl: thumbUrl || undefined,
+                        alt: item.orig_name,
+                        fileName: item.orig_name,
+                        mime: item.mime,
+                        size: item.size,
+                        source: { kind: 'drop-file', dropFile: item },
+                      });
+                    }
                   }}
                   style={{ cursor: fullImgUrl ? 'zoom-in' : 'default' }}
                 >
@@ -679,6 +693,16 @@ export function DropView({
                   >
                     {isBusy && !isDesktop ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
                     {isDesktop ? '另存为' : '校验下载'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    disabled={isBusy}
+                    onClick={() => onSendToNote(item)}
+                    title="快捷发送到笔记（图片与普通文件均支持）"
+                  >
+                    <FilePlus2 size={13} />
+                    发到笔记
                   </button>
                   <button
                     type="button"

@@ -178,11 +178,13 @@ pub fn build_router(
             get(drop::list_drop).post(drop::upload_drop_direct).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
         .route("/api/drop/purge-expired", post(drop::purge_expired_drop))
+        .route("/api/drop/from-attachment", post(drop::copy_attachment_to_drop))
         .route(
             "/api/drop/:id",
             axum::routing::patch(drop::update_drop).delete(drop::delete_drop),
         )
         .route("/api/drop/:id/download", get(drop::download_drop))
+        .route("/api/drop/:id/to-attachment", post(drop::copy_drop_to_attachment))
         .route(
             "/api/drop/:id/share",
             get(drop::get_drop_share)

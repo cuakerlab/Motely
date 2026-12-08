@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Copy, Loader2, Moon, Sun, X } from 'lucide-react';
+import { AlertTriangle, Copy, Loader2, Moon, Sun } from 'lucide-react';
 import { api, AttachmentMeta, PublicShareNote } from '../api/client';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { formatShareMarkdown } from '../utils/shareUtils';
 import { BrandLogo } from './BrandLogo';
+import { ImageLightbox, type LightboxPayload } from './ImageLightbox';
 import { MarkdownPreview } from './MarkdownPreview';
 
 interface Props {
@@ -15,7 +16,7 @@ export function SharedNoteView({ token }: Props) {
   const [loading, setLoading] = useState(true);
   const [note, setNote] = useState<PublicShareNote | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lightbox, setLightbox] = useState<{ url: string; alt: string } | null>(null);
+  const [lightbox, setLightbox] = useState<LightboxPayload | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -139,7 +140,7 @@ export function SharedNoteView({ token }: Props) {
               resolveAttachmentUrl={resolveAttachmentUrl}
               onToggleTask={() => {}}
               onTagClick={() => {}}
-              onOpenLightbox={(url, alt) => setLightbox({ url, alt })}
+              onOpenLightbox={(item) => setLightbox(item)}
               onDoubleClickEdit={() => {}}
               onCopy={(text) => {
                 void copyTextSafely(text).then((ok) =>
@@ -155,23 +156,11 @@ export function SharedNoteView({ token }: Props) {
         Motely · 私笺 — CuakerLab（歘客实验室）出品 · 本页面仅开放单篇只读内容
       </footer>
 
-      {lightbox && (
-        <div className="modal-bg lightbox" onClick={() => setLightbox(null)}>
-          <button
-            type="button"
-            className="icon-btn modal-x"
-            style={{ color: '#fff', top: 20, right: 20 }}
-            onClick={() => setLightbox(null)}
-          >
-            <X size={20} />
-          </button>
-          <img
-            src={lightbox.url}
-            alt={lightbox.alt}
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+      <ImageLightbox
+        item={lightbox}
+        onClose={() => setLightbox(null)}
+        onToast={(msg) => setToastMsg(msg)}
+      />
 
       {toastMsg && (
         <div className="toast-root">

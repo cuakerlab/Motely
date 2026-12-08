@@ -966,6 +966,95 @@ pub async fn purge_expired_drop(State(st): State<AppState>) -> Result<impl IntoR
     Ok(Json(json!({ "purged": purged })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CopyAttachmentToDropReq {
+    pub sha256: String,
+    pub orig_name: Option<String>,
+    pub note: Option<String>,
+    pub source_device: Option<String>,
+    pub pinned: Option<bool>,
+    pub ttl_secs: Option<i64>,
+}
+
+/// 零重传直转：将笔记中的普通附件存入文件中转站
+pub async fn copy_attachment_to_drop(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CopyAttachmentToDropReq>,
+) -> Result<Response, ApiError> {
+    let sha = req.sha256.trim().to_ascii_lowercase();
+    validate_sha256(&sha)?;
+
+    let device_name = req
+        .source_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| infer_device_name(&headers, None));
+
+    let core = st.core.clone();
+    let orig_name = req.orig_name;
+    let note = req.note.unwrap_or_default();
+    let pinned = req.pinned.unwrap_or(false);
+    let ttl_secs = req.ttl_secs;
+
+    let (item, already_exists) = tokio::task::spawn_blocking(move || {
+        core.copy_attachment_to_drop(
+            &sha,
+            orig_name.as_deref(),
+            &note,
+            &device_name,
+            pinned,
+            ttl_secs,
+            drop_max_bytes(),
+        )
+    })
+    .await
+    .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
+
+    let status = if already_exists {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(json!({
+            "drop_file": item,
+            "already_exists": already_exists,
+        })),
+    )
+        .into_response())
+}
+
+/// 零重传直转：将中转站文件转存为笔记附件（供快捷发送到笔记使用）
+pub async fn copy_drop_to_attachment(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiError> {
+    let core = st.core.clone();
+    let (att, reused) = tokio::task::spawn_blocking(move || {
+        core.copy_drop_to_attachment(&id, attachment_max_bytes())
+    })
+    .await
+    .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::Other, e)))??;
+
+    let status = if reused {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((
+        status,
+        Json(json!({
+            "attachment": att,
+            "reused": reused,
+        })),
+    )
+        .into_response())
+}
+
 // ============================================================
 // 单文件免鉴权临时提取链接（/d/:token + /api/drop-share/:token）
 // ============================================================
@@ -1543,6 +1632,7 @@ mod tests {
 
         // 9. 深度完整性校验 API
         let ver_res = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -1560,5 +1650,154 @@ mod tests {
         assert_eq!(ver_json["drop_files_checked"].as_u64().unwrap(), 1);
         assert_eq!(ver_json["ok_count"].as_u64().unwrap(), 2);
         assert_eq!(ver_json["failed"].as_array().unwrap().len(), 0);
+
+        // 10. 笔记附件直转中转站（首次 201、重复 200）→ 下载校验一致
+        let att_sha = compute_sha256_hex(att_payload);
+        let to_drop_1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drop/from-attachment")
+                    .header("authorization", &auth_hdr)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "sha256": att_sha,
+                            "note": "来自笔记《测试》",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_drop_1.status(), StatusCode::CREATED);
+        let td1_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(to_drop_1.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(td1_json["already_exists"].as_bool().unwrap(), false);
+        let promoted_drop_id = td1_json["drop_file"]["id"].as_str().unwrap().to_string();
+
+        let to_drop_2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drop/from-attachment")
+                    .header("authorization", &auth_hdr)
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "sha256": att_sha }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_drop_2.status(), StatusCode::OK);
+        let td2_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(to_drop_2.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(td2_json["already_exists"].as_bool().unwrap(), true);
+        assert_eq!(td2_json["drop_file"]["id"].as_str().unwrap(), promoted_drop_id);
+
+        let dl_promoted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/drop/{promoted_drop_id}/download"))
+                    .header("authorization", &auth_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_promoted.status(), StatusCode::OK);
+        let dl_bytes = to_bytes(dl_promoted.into_body(), 65536).await.unwrap();
+        assert_eq!(dl_bytes.as_ref(), att_payload);
+
+        // 11. 中转站文件直转笔记附件（首次 201、二次 200）→ 删除中转站后附件仍可读取
+        let raw_drop_2 = b"another drop file payload for note promotion";
+        let drop2_sha = compute_sha256_hex(raw_drop_2);
+        let mut mp2 = Vec::new();
+        mp2.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"note-doc.txt\"\r\nContent-Type: text/plain\r\n\r\n").as_bytes());
+        mp2.extend_from_slice(raw_drop_2);
+        mp2.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let up_drop2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/drop")
+                    .header("authorization", &auth_hdr)
+                    .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                    .body(Body::from(mp2))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(up_drop2.status(), StatusCode::CREATED);
+        let up_drop2_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(up_drop2.into_body(), 65536).await.unwrap()).unwrap();
+        let drop2_id = up_drop2_json["id"].as_str().unwrap().to_string();
+
+        let to_att_1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/drop/{drop2_id}/to-attachment"))
+                    .header("authorization", &auth_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_att_1.status(), StatusCode::CREATED);
+        let ta1_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(to_att_1.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(ta1_json["reused"].as_bool().unwrap(), false);
+        assert_eq!(ta1_json["attachment"]["sha256"].as_str().unwrap(), drop2_sha);
+
+        let to_att_2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/drop/{drop2_id}/to-attachment"))
+                    .header("authorization", &auth_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(to_att_2.status(), StatusCode::OK);
+        let ta2_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(to_att_2.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(ta2_json["reused"].as_bool().unwrap(), true);
+
+        let del_drop2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/drop/{drop2_id}"))
+                    .header("authorization", &auth_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_drop2.status(), StatusCode::OK);
+
+        let get_att2 = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/a/{drop2_sha}"))
+                    .header("authorization", &auth_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_att2.status(), StatusCode::OK);
+        let att2_bytes = to_bytes(get_att2.into_body(), 65536).await.unwrap();
+        assert_eq!(att2_bytes.as_ref(), raw_drop_2);
     }
 }

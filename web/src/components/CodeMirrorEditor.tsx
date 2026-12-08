@@ -21,6 +21,7 @@ import {
   isNormalImageLoaded,
   markNormalImageLoaded,
 } from '../utils/imageCache';
+import type { LightboxPayload } from './ImageLightbox';
 
 export interface CodeMirrorHandle {
   insertAtCursor: (text: string) => void;
@@ -29,12 +30,13 @@ export interface CodeMirrorHandle {
 
 interface Props {
   noteId: string;
+  noteTitle?: string;
   value: string;
   attachments?: Record<string, AttachmentMeta>;
   vaultKey?: CryptoKey | null;
   onChange: (val: string) => void;
   onUploadFiles: (files: File[]) => Promise<string[]>;
-  onOpenLightbox?: (url: string, alt: string) => void;
+  onOpenLightbox?: (item: LightboxPayload) => void;
   onRequestVaultUnlock?: () => void;
   onMoveUpToTitle?: () => void;
   placeholder?: string;
@@ -43,7 +45,8 @@ interface Props {
 interface InlineImageConfig {
   attachments: Record<string, AttachmentMeta>;
   vaultKey: CryptoKey | null;
-  onOpenLightbox?: (url: string, alt: string) => void;
+  noteTitle?: string;
+  onOpenLightbox?: (item: LightboxPayload) => void;
   onRequestVaultUnlock?: () => void;
 }
 
@@ -96,10 +99,15 @@ interface InlineWidgetSpec {
   fullSrc: string;
   sha: string;
   alt: string;
+  origName: string;
   metaLabel: string;
   aspectRatio: string;
   nonce: string;
   mime: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  e2ee: boolean;
 }
 
 class InlineImageWidget extends WidgetType {
@@ -245,7 +253,25 @@ class InlineImageWidget extends WidgetType {
 
       img.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.getConfig().onOpenLightbox?.(this.spec.fullSrc, this.spec.alt);
+        const cfg = this.getConfig();
+        cfg.onOpenLightbox?.({
+          url: this.spec.fullSrc,
+          thumbUrl: this.spec.src !== this.spec.fullSrc ? this.spec.src : undefined,
+          alt: this.spec.alt,
+          fileName: this.spec.origName,
+          mime: this.spec.mime || undefined,
+          size: this.spec.size,
+          width: this.spec.width,
+          height: this.spec.height,
+          source: this.spec.sha
+            ? {
+                kind: 'note-attachment',
+                sha256: this.spec.sha,
+                e2ee: false,
+                noteTitle: cfg.noteTitle,
+              }
+            : { kind: 'external' },
+        });
       });
 
       stage.appendChild(img);
@@ -317,7 +343,21 @@ class InlineImageWidget extends WidgetType {
     img.alt = this.spec.alt;
     img.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.getConfig().onOpenLightbox?.(url, this.spec.alt);
+      const cfg = this.getConfig();
+      cfg.onOpenLightbox?.({
+        url,
+        alt: this.spec.alt,
+        fileName: this.spec.origName,
+        mime: this.spec.mime || undefined,
+        size: this.spec.size,
+        source: {
+          kind: 'note-attachment',
+          sha256: this.spec.sha,
+          e2ee: true,
+          encNonce: this.spec.nonce || null,
+          noteTitle: cfg.noteTitle,
+        },
+      });
     });
     stage.appendChild(img);
   }
@@ -356,10 +396,15 @@ function buildInlineImageDecorations(
           fullSrc: sha,
           sha,
           alt: alt || meta.orig_name || '私密图片',
+          origName: meta.orig_name,
           metaLabel: `${formatBytesShort(meta.size)} · E2EE`,
           aspectRatio: meta.width && meta.height ? `${meta.width} / ${meta.height}` : '',
           nonce: meta.enc_nonce,
           mime: meta.mime,
+          size: meta.size,
+          width: meta.width,
+          height: meta.height,
+          e2ee: true,
         };
       } else {
         const thumbUrl = resolveAssetUrl(`/a/${sha}?w=1200`);
@@ -371,10 +416,15 @@ function buildInlineImageDecorations(
           fullSrc: fullUrl,
           sha,
           alt: alt || meta?.orig_name || sha.slice(0, 12),
+          origName: meta?.orig_name || alt || sha.slice(0, 12),
           metaLabel: `${dim}${meta ? formatBytesShort(meta.size) : 'IMAGE'}`,
           aspectRatio: meta?.width && meta?.height ? `${meta.width} / ${meta.height}` : '',
           nonce: '',
           mime: meta?.mime || '',
+          size: meta?.size,
+          width: meta?.width,
+          height: meta?.height,
+          e2ee: false,
         };
       }
     } else if (/^https?:\/\//.test(rawSrc)) {
@@ -384,10 +434,12 @@ function buildInlineImageDecorations(
         fullSrc: rawSrc,
         sha: '',
         alt: alt || '外链图片',
+        origName: alt || '外链图片',
         metaLabel: 'EXT IMAGE',
         aspectRatio: '',
         nonce: '',
         mime: '',
+        e2ee: false,
       };
     }
 
@@ -409,6 +461,7 @@ function buildInlineImageDecorations(
 export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function CodeMirrorEditor(
   {
     noteId,
+    noteTitle,
     value,
     attachments = {},
     vaultKey = null,
@@ -429,6 +482,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
   const configRef = useRef<InlineImageConfig>({
     attachments,
     vaultKey,
+    noteTitle,
     onOpenLightbox,
     onRequestVaultUnlock,
   });
@@ -439,6 +493,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
   configRef.current = {
     attachments,
     vaultKey,
+    noteTitle,
     onOpenLightbox,
     onRequestVaultUnlock,
   };
@@ -665,11 +720,12 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
       effects: setInlineImageConfigEffect.of({
         attachments,
         vaultKey,
+        noteTitle,
         onOpenLightbox,
         onRequestVaultUnlock,
       }),
     });
-  }, [attachments, vaultKey, onOpenLightbox, onRequestVaultUnlock]);
+  }, [attachments, vaultKey, noteTitle, onOpenLightbox, onRequestVaultUnlock]);
 
   return <div ref={hostRef} className="cm-host" />;
 });

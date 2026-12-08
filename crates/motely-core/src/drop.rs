@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::blob::{validate_sha256, BlobStore};
 use crate::crypto::{
     decrypt_stream, encrypt_reader_with_sha256, encrypt_stream, verify_encrypted_file_sha256,
+    DecryptingReader,
 };
 use crate::model::{AttachmentMeta, CoreError, CoreResult};
 use crate::{
@@ -480,6 +481,128 @@ impl MotelyCore {
         self.get_attachment_meta_inner(db.conn(), &actual_sha)
     }
 
+    /// 零重传直转：将已存在的非 E2EE 笔记附件流式复制到中转站（返回 DropFile 与是否复用已有条目）
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_attachment_to_drop(
+        &self,
+        sha256: &str,
+        orig_name_override: Option<&str>,
+        note: &str,
+        source_device: &str,
+        pinned: bool,
+        ttl_secs: Option<i64>,
+        max_bytes: u64,
+    ) -> CoreResult<(DropFile, bool)> {
+        validate_sha256(sha256)?;
+        let att = self.get_attachment_meta(sha256)?;
+        if att.e2ee {
+            return Err(CoreError::InvalidInput(
+                "端到端加密附件请由客户端解密后上传至中转站".into(),
+            ));
+        }
+        if att.size <= 0 || (att.size as u64) > max_bytes {
+            return Err(CoreError::InvalidInput(format!(
+                "文件体积超出中转站上限（最大 {} MiB）",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+
+        let final_name = orig_name_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_filename)
+            .unwrap_or_else(|| sanitize_filename(&att.orig_name));
+
+        // 检查中转站是否已存在同 SHA-256 且同名、仍在有效期内的文件，避免重复转存
+        {
+            let now = Utc::now().timestamp_millis();
+            let db = self
+                .db
+                .lock()
+                .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let existing = db.conn().query_row(
+                "SELECT id, orig_name, mime, is_image, size, sha256, note, source_device, pinned, expires_at, download_count, created_at, updated_at
+                 FROM drop_files
+                 WHERE sha256 = ?1
+                   AND orig_name = ?2
+                   AND (pinned = 1 OR expires_at IS NULL OR expires_at > ?3)
+                 ORDER BY created_at DESC LIMIT 1",
+                params![sha256, &final_name, now],
+                drop_file_from_row,
+            );
+            if let Ok(item) = existing {
+                return Ok((item, true));
+            }
+        }
+
+        let src_path = self.blobs.attachment_path(sha256)?;
+        if !src_path.is_file() {
+            return Err(CoreError::NotFound(format!("附件原始文件缺失: {sha256}")));
+        }
+        let dec_reader =
+            DecryptingReader::new(&self.storage_key(), BufReader::new(File::open(&src_path)?))?;
+
+        let created = self.save_drop_file_from_reader(
+            &final_name,
+            dec_reader,
+            Some(att.size as u64),
+            Some(sha256),
+            note,
+            source_device,
+            pinned,
+            ttl_secs,
+        )?;
+        Ok((created, false))
+    }
+
+    /// 零重传直转：将中转站文件流式复制到笔记附件库（返回 AttachmentMeta 与是否秒传复用）
+    pub fn copy_drop_to_attachment(
+        &self,
+        drop_id: &str,
+        max_bytes: u64,
+    ) -> CoreResult<(AttachmentMeta, bool)> {
+        let drop = self.get_drop_file(drop_id)?;
+        let now = Utc::now().timestamp_millis();
+        if !drop.pinned && drop.expires_at.is_some_and(|exp| exp <= now) {
+            return Err(CoreError::NotFound("中转文件已过期".into()));
+        }
+        if drop.size <= 0 || (drop.size as u64) > max_bytes {
+            return Err(CoreError::InvalidInput(format!(
+                "文件体积超出笔记附件上限（最大 {} MiB）",
+                max_bytes / (1024 * 1024)
+            )));
+        }
+
+        if let Ok(existing) = self.get_attachment_meta(&drop.sha256) {
+            if !existing.e2ee {
+                if let Ok(p) = self.blobs.attachment_path(&drop.sha256) {
+                    if p.is_file() {
+                        return Ok((existing, true));
+                    }
+                }
+            }
+        }
+
+        let src_path = self.drop_file_path(drop_id)?;
+        if !src_path.is_file() {
+            return Err(CoreError::NotFound("中转文件实体缺失".into()));
+        }
+        let dec_reader =
+            DecryptingReader::new(&self.storage_key(), BufReader::new(File::open(&src_path)?))?;
+
+        let att = self.save_attachment_from_reader(
+            &drop.orig_name,
+            dec_reader,
+            Some(drop.size as u64),
+            Some(&drop.sha256),
+            false,
+            None,
+            None,
+            false,
+        )?;
+        Ok((att, false))
+    }
+
     pub(crate) fn get_drop_file_inner(
         &self,
         conn: &rusqlite::Connection,
@@ -862,5 +985,108 @@ mod tests {
         // 4. 删除中转文件应同步清理磁盘文件
         assert!(core.delete_drop_file(&saved.id).unwrap());
         assert!(!enc_path.exists());
+    }
+
+    #[test]
+    fn bidirectional_copy_between_attachment_and_drop_keeps_independent_lifecycles() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        // 1. 普通附件直转到中转站（默认 7 天过期 + 防重复转存）
+        let bin_payload: Vec<u8> = (0..(90 * 1024 + 13)).map(|i| ((i * 7) % 251) as u8).collect();
+        let bin_sha = compute_sha256_hex(&bin_payload);
+        let att = core
+            .save_attachment_from_reader(
+                "design.bin",
+                Cursor::new(&bin_payload),
+                Some(bin_payload.len() as u64),
+                Some(&bin_sha),
+                false,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+
+        let (d1, dup1) = core
+            .copy_attachment_to_drop(
+                &att.sha256,
+                None,
+                "来自笔记《设计》",
+                "MacBook",
+                false,
+                None,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert!(!dup1);
+        assert_eq!(d1.sha256, bin_sha);
+        assert_eq!(d1.orig_name, "design.bin");
+        assert!(!d1.pinned);
+        assert!(d1.expires_at.is_some());
+
+        let (d2, dup2) = core
+            .copy_attachment_to_drop(
+                &att.sha256,
+                None,
+                "重复请求",
+                "MacBook",
+                false,
+                None,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert!(dup2);
+        assert_eq!(d2.id, d1.id);
+
+        // E2EE 附件禁止服务端直接转存
+        let e2ee_att = core
+            .save_e2ee_attachment("secret.png", "image/png", true, &"ab".repeat(12), b"cipher")
+            .unwrap();
+        assert!(core
+            .copy_attachment_to_drop(
+                &e2ee_att.sha256,
+                None,
+                "",
+                "Mac",
+                false,
+                None,
+                10 * 1024 * 1024,
+            )
+            .is_err());
+
+        // 2. 中转站文件（非图片）直转到笔记附件，并验证二次复用及删中转站不影响笔记附件
+        let drop_payload: Vec<u8> = (0..(130 * 1024 + 9)).map(|i| ((i * 19) % 241) as u8).collect();
+        let drop_sha = compute_sha256_hex(&drop_payload);
+        let drop_item = core
+            .save_drop_file_from_reader(
+                "report.pdf",
+                Cursor::new(&drop_payload),
+                Some(drop_payload.len() as u64),
+                Some(&drop_sha),
+                "",
+                "iPhone",
+                false,
+                None,
+            )
+            .unwrap();
+
+        let (promoted1, reused1) = core
+            .copy_drop_to_attachment(&drop_item.id, 10 * 1024 * 1024)
+            .unwrap();
+        assert!(!reused1);
+        assert_eq!(promoted1.sha256, drop_sha);
+        assert_eq!(promoted1.orig_name, "report.pdf");
+
+        let (promoted2, reused2) = core
+            .copy_drop_to_attachment(&drop_item.id, 10 * 1024 * 1024)
+            .unwrap();
+        assert!(reused2);
+        assert_eq!(promoted2.sha256, promoted1.sha256);
+
+        // 删除中转站文件后，笔记附件依然完好可读
+        assert!(core.delete_drop_file(&drop_item.id).unwrap());
+        let (_meta, bytes, _) = core.read_attachment(&promoted1.sha256, None).unwrap();
+        assert_eq!(bytes, drop_payload);
     }
 }

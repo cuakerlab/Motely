@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
-import { Check, Copy, Download, File as FileIcon, KeyRound, Lock, RefreshCw, Shield } from 'lucide-react';
+import { Check, Copy, Download, File as FileIcon, Inbox, KeyRound, Loader2, Lock, RefreshCw, Shield } from 'lucide-react';
 import { api, AttachmentMeta, DecryptedVaultItem } from '../api/client';
 import { decryptBinary } from '../crypto/vaultCrypto';
 import {
@@ -15,19 +15,25 @@ import {
   isNormalImageLoaded,
   markNormalImageLoaded,
 } from '../utils/imageCache';
+import type { LightboxPayload } from './ImageLightbox';
 import { TotpLiveRow } from './TotpLiveRow';
 
 interface Props {
   bodyMd: string;
   attachments: Record<string, AttachmentMeta>;
   highlightLine: number | null;
+  noteTitle?: string;
   vaultKey?: CryptoKey | null;
   vaultItems?: DecryptedVaultItem[];
   readOnly?: boolean;
   resolveAttachmentUrl?: (sha256: string, query?: string) => string;
   onToggleTask: (lineIdx: number) => void;
   onTagClick: (tag: string) => void;
-  onOpenLightbox: (url: string, alt: string) => void;
+  onOpenLightbox: (item: LightboxPayload) => void;
+  onSaveAttachmentToDrop?: (
+    sha256: string,
+    meta: AttachmentMeta,
+  ) => Promise<'saved' | 'exists' | 'cancelled' | void>;
   onDoubleClickEdit: () => void;
   onCopy: (text: string) => void;
   onCopySecret?: (value: string, label: string) => void;
@@ -74,6 +80,51 @@ function ImageBreathingLoader({ label }: { label: string }) {
       </div>
       <span className="img-loader-txt">{label}</span>
     </div>
+  );
+}
+
+function SaveToDropButton({
+  sha,
+  meta,
+  onSave,
+}: {
+  sha: string;
+  meta: AttachmentMeta;
+  onSave: (sha256: string, meta: AttachmentMeta) => Promise<'saved' | 'exists' | 'cancelled' | void>;
+}) {
+  const [state, setState] = useState<'idle' | 'saving' | 'done'>('idle');
+  return (
+    <button
+      type="button"
+      className="f-dl f-drop-btn"
+      disabled={state === 'saving'}
+      title="保存到文件中转站（默认保留 7 天）"
+      onClick={async (e) => {
+        e.stopPropagation();
+        if (state === 'saving') return;
+        setState('saving');
+        try {
+          const res = await onSave(sha, meta);
+          if (res === 'cancelled') {
+            setState('idle');
+          } else {
+            setState('done');
+            window.setTimeout(() => setState('idle'), 2600);
+          }
+        } catch {
+          setState('idle');
+        }
+      }}
+    >
+      {state === 'saving' ? (
+        <Loader2 size={13} className="spin" />
+      ) : state === 'done' ? (
+        <Check size={13} />
+      ) : (
+        <Inbox size={13} />
+      )}
+      {state === 'saving' ? '转存中…' : state === 'done' ? '已存中转站' : '存中转站'}
+    </button>
   );
 }
 
@@ -167,15 +218,22 @@ function E2eeAttachmentView({
   sha,
   meta,
   alt,
+  noteTitle,
   vaultKey,
   onOpenLightbox,
+  onSaveAttachmentToDrop,
   onRequestVaultUnlock,
 }: {
   sha: string;
   meta: AttachmentMeta;
   alt?: string;
+  noteTitle?: string;
   vaultKey?: CryptoKey | null;
-  onOpenLightbox: (url: string, alt: string) => void;
+  onOpenLightbox: (item: LightboxPayload) => void;
+  onSaveAttachmentToDrop?: (
+    sha256: string,
+    meta: AttachmentMeta,
+  ) => Promise<'saved' | 'exists' | 'cancelled' | void>;
   onRequestVaultUnlock?: () => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(() => getCachedE2eeImageUrl(sha));
@@ -300,7 +358,22 @@ function E2eeAttachmentView({
             src={blobUrl}
             alt={alt || meta.orig_name}
             className="img-el is-loaded"
-            onClick={() => onOpenLightbox(blobUrl, alt || meta.orig_name)}
+            onClick={() =>
+              onOpenLightbox({
+                url: blobUrl,
+                alt: alt || meta.orig_name,
+                fileName: meta.orig_name,
+                mime: meta.mime,
+                size: meta.size,
+                source: {
+                  kind: 'note-attachment',
+                  sha256: sha,
+                  e2ee: true,
+                  encNonce: meta.enc_nonce,
+                  noteTitle,
+                },
+              })
+            }
           />
         </div>
         <figcaption>
@@ -318,10 +391,15 @@ function E2eeAttachmentView({
         <div className="f-name">{meta.orig_name}</div>
         <div className="f-sub">{meta.mime} · {formatBytes(meta.size)} · E2EE</div>
       </div>
-      <button type="button" className="f-dl" disabled={busy} onClick={() => void handleDownloadDecrypted()}>
-        <Download size={13} />
-        {busy ? '解密中…' : '解密下载'}
-      </button>
+      <div className="f-acts">
+        {onSaveAttachmentToDrop && (
+          <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
+        )}
+        <button type="button" className="f-dl" disabled={busy} onClick={() => void handleDownloadDecrypted()}>
+          <Download size={13} />
+          {busy ? '解密中…' : '解密下载'}
+        </button>
+      </div>
     </div>
   );
 }
@@ -420,9 +498,14 @@ function renderInlineParagraphWithFiles(
   attachments: Record<string, AttachmentMeta>,
   keyPrefix: string,
   vaultKey: CryptoKey | null | undefined,
-  onOpenLightbox: (url: string, alt: string) => void,
+  onOpenLightbox: (item: LightboxPayload) => void,
   onRequestVaultUnlock?: () => void,
   resolveAttachmentUrl?: (sha256: string, query?: string) => string,
+  onSaveAttachmentToDrop?: (
+    sha256: string,
+    meta: AttachmentMeta,
+  ) => Promise<'saved' | 'exists' | 'cancelled' | void>,
+  noteTitle?: string,
 ) {
   const attLinkRe = /\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)/g;
   const matches = [...line.matchAll(attLinkRe)];
@@ -439,8 +522,10 @@ function renderInlineParagraphWithFiles(
           key={keyPrefix}
           sha={sha}
           meta={meta}
+          noteTitle={noteTitle}
           vaultKey={vaultKey}
           onOpenLightbox={onOpenLightbox}
+          onSaveAttachmentToDrop={!resolveAttachmentUrl ? onSaveAttachmentToDrop : undefined}
           onRequestVaultUnlock={onRequestVaultUnlock}
         />
       );
@@ -456,21 +541,26 @@ function renderInlineParagraphWithFiles(
             {meta ? `${meta.mime} · ${formatBytes(meta.size)}` : 'ATTACHMENT · DOWNLOAD ONLY'}
           </div>
         </div>
-        {isNativeApp() && !resolveAttachmentUrl ? (
-          <button
-            type="button"
-            className="f-dl"
-            onClick={() => void nativeDownloadAndSave(`/a/${sha}`, name)}
-          >
-            <Download size={13} />
-            下载
-          </button>
-        ) : (
-          <a className="f-dl" href={dlUrl} download={name}>
-            <Download size={13} />
-            下载
-          </a>
-        )}
+        <div className="f-acts">
+          {!resolveAttachmentUrl && onSaveAttachmentToDrop && meta && (
+            <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
+          )}
+          {isNativeApp() && !resolveAttachmentUrl ? (
+            <button
+              type="button"
+              className="f-dl"
+              onClick={() => void nativeDownloadAndSave(`/a/${sha}`, name)}
+            >
+              <Download size={13} />
+              下载
+            </button>
+          ) : (
+            <a className="f-dl" href={dlUrl} download={name}>
+              <Download size={13} />
+              下载
+            </a>
+          )}
+        </div>
       </div>
     );
   }
@@ -482,6 +572,7 @@ export function MarkdownPreview({
   bodyMd,
   attachments,
   highlightLine,
+  noteTitle,
   vaultKey,
   vaultItems,
   readOnly = false,
@@ -489,6 +580,7 @@ export function MarkdownPreview({
   onToggleTask,
   onTagClick,
   onOpenLightbox,
+  onSaveAttachmentToDrop,
   onDoubleClickEdit,
   onCopy,
   onCopySecret,
@@ -606,8 +698,10 @@ export function MarkdownPreview({
                 sha={sha}
                 meta={meta}
                 alt={alt}
+                noteTitle={noteTitle}
                 vaultKey={vaultKey}
                 onOpenLightbox={onOpenLightbox}
+                onSaveAttachmentToDrop={!readOnly && !resolveAttachmentUrl ? onSaveAttachmentToDrop : undefined}
                 onRequestVaultUnlock={onRequestVaultUnlock}
               />
             </div>,
@@ -621,21 +715,26 @@ export function MarkdownPreview({
                 <div className="f-name">{meta.orig_name}</div>
                 <div className="f-sub">{meta.mime} · {formatBytes(meta.size)}</div>
               </div>
-              {isNativeApp() && !resolveAttachmentUrl ? (
-                <button
-                  type="button"
-                  className="f-dl"
-                  onClick={() => void nativeDownloadAndSave(`/a/${sha}`, meta.orig_name)}
-                >
-                  <Download size={13} />
-                  下载
-                </button>
-              ) : (
-                <a className="f-dl" href={dlUrl} download={meta.orig_name}>
-                  <Download size={13} />
-                  下载
-                </a>
-              )}
+              <div className="f-acts">
+                {!readOnly && !resolveAttachmentUrl && onSaveAttachmentToDrop && (
+                  <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
+                )}
+                {isNativeApp() && !resolveAttachmentUrl ? (
+                  <button
+                    type="button"
+                    className="f-dl"
+                    onClick={() => void nativeDownloadAndSave(`/a/${sha}`, meta.orig_name)}
+                  >
+                    <Download size={13} />
+                    下载
+                  </button>
+                ) : (
+                  <a className="f-dl" href={dlUrl} download={meta.orig_name}>
+                    <Download size={13} />
+                    下载
+                  </a>
+                )}
+              </div>
             </div>,
           );
         } else {
@@ -652,7 +751,26 @@ export function MarkdownPreview({
                 alt={alt}
                 width={meta?.width}
                 height={meta?.height}
-                onClick={() => onOpenLightbox(fullUrl, alt || meta?.orig_name || 'image')}
+                onClick={() =>
+                  onOpenLightbox({
+                    url: fullUrl,
+                    thumbUrl,
+                    alt: alt || meta?.orig_name || 'image',
+                    fileName: meta?.orig_name,
+                    mime: meta?.mime,
+                    size: meta?.size,
+                    width: meta?.width,
+                    height: meta?.height,
+                    source: resolveAttachmentUrl
+                      ? { kind: 'external' }
+                      : {
+                          kind: 'note-attachment',
+                          sha256: sha,
+                          e2ee: false,
+                          noteTitle,
+                        },
+                  })
+                }
               />
               <figcaption>
                 <span>{alt || meta?.orig_name || sha.slice(0, 12)}</span>
@@ -667,7 +785,17 @@ export function MarkdownPreview({
       } else if (/^https?:\/\//.test(src)) {
         nodes.push(
           <figure key={`fig-${lineNo}`} data-line={lineNo}>
-            <SmartImage src={src} alt={alt} onClick={() => onOpenLightbox(src, alt)} />
+            <SmartImage
+              src={src}
+              alt={alt}
+              onClick={() =>
+                onOpenLightbox({
+                  url: src,
+                  alt: alt || '外链图片',
+                  source: { kind: 'external' },
+                })
+              }
+            />
             {alt && <figcaption><span>{alt}</span></figcaption>}
           </figure>,
         );
@@ -794,7 +922,17 @@ export function MarkdownPreview({
     if (pLines.length === 1 && /^\[([^\]]+)\]\(attachment:\/\/([a-f0-9]{64})\)\s*$/.test(pLines[0].trim())) {
       nodes.push(
         <div key={`p-${start}`} data-line={start}>
-          {renderInlineParagraphWithFiles(pLines[0], attachments, `fc-${start}`, vaultKey, onOpenLightbox, onRequestVaultUnlock, resolveAttachmentUrl)}
+          {renderInlineParagraphWithFiles(
+            pLines[0],
+            attachments,
+            `fc-${start}`,
+            vaultKey,
+            onOpenLightbox,
+            onRequestVaultUnlock,
+            resolveAttachmentUrl,
+            !readOnly && !resolveAttachmentUrl ? onSaveAttachmentToDrop : undefined,
+            noteTitle,
+          )}
         </div>,
       );
     } else {
@@ -802,7 +940,17 @@ export function MarkdownPreview({
         <p key={`p-${start}`} data-line={start}>
           {pLines.map((pl, idx) => (
             <span key={idx}>
-              {renderInlineParagraphWithFiles(pl, attachments, `p-${start}-${idx}`, vaultKey, onOpenLightbox, onRequestVaultUnlock, resolveAttachmentUrl)}
+              {renderInlineParagraphWithFiles(
+                pl,
+                attachments,
+                `p-${start}-${idx}`,
+                vaultKey,
+                onOpenLightbox,
+                onRequestVaultUnlock,
+                resolveAttachmentUrl,
+                !readOnly && !resolveAttachmentUrl ? onSaveAttachmentToDrop : undefined,
+                noteTitle,
+              )}
               {idx < pLines.length - 1 && <br />}
             </span>
           ))}
