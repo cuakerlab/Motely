@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DropFile } from '../api/client';
+import { useI18n } from '../i18n';
 import {
   downloadDropFileAndSave,
   isDesktopApp,
@@ -69,6 +70,7 @@ export function ImageLightbox({
   onSendDropToNote,
   onToast,
 }: Props) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
   const [showLoader, setShowLoader] = useState(false);
   const [slowLoading, setSlowLoading] = useState(false);
@@ -186,12 +188,12 @@ export function ImageLightbox({
       if (item.source?.kind === 'drop-file' && isDesktopApp()) {
         const df = item.source.dropFile;
         await downloadDropFileAndSave(df.id, df.orig_name, df.sha256, df.size);
-        onToast?.(`已校验并保存：${df.orig_name}`);
+        onToast?.(t('lb.savedWithCheck', { name: df.orig_name }));
         return;
       }
       if (isNativeApp() && item.source?.kind === 'note-attachment') {
         await nativeDownloadAndSave(`/a/${item.source.sha256}`, displayName);
-        onToast?.(`已保存：${displayName}`);
+        onToast?.(t('lb.savedFile', { name: displayName }));
         return;
       }
       if (isNativeApp() && item.source?.kind === 'drop-file') {
@@ -199,13 +201,13 @@ export function ImageLightbox({
           `/api/drop/${encodeURIComponent(item.source.dropFile.id)}/download`,
           displayName,
         );
-        onToast?.(`已保存：${displayName}`);
+        onToast?.(t('lb.savedFile', { name: displayName }));
         return;
       }
       // Web 端：同源相对路径直接触发下载；外链打开下载
       if (item.url.startsWith('/')) {
         const res = await fetch(item.url);
-        if (!res.ok) throw new Error(`下载失败 (HTTP ${res.status})`);
+        if (!res.ok) throw new Error(t('lb.downloadFailedHttp', { status: res.status }));
         const blob = await res.blob();
         await saveFile(blob, displayName);
       } else {
@@ -219,7 +221,7 @@ export function ImageLightbox({
         a.remove();
       }
     } catch (err) {
-      onToast?.(err instanceof Error ? err.message : '下载失败');
+      onToast?.(err instanceof Error ? err.message : t('lb.downloadFailed'));
     } finally {
       setDownloading(false);
     }
@@ -235,7 +237,7 @@ export function ImageLightbox({
       className="modal-bg lb-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`查看大图：${displayName}`}
+      aria-label={t('lb.viewLargeAria', { name: displayName })}
       onClick={onClose}
     >
       <header className="lb-topbar" onClick={(e) => e.stopPropagation()}>
@@ -256,7 +258,7 @@ export function ImageLightbox({
                 className={`lb-btn${dropState === 'saved' || dropState === 'exists' ? ' is-done' : ''}`}
                 disabled={dropState === 'saving'}
                 onClick={() => void handleSaveToDrop()}
-                title="将此图片保存到文件中转站（默认保留 7 天）"
+                title={t('lb.saveToDropTitle')}
               >
                 {dropState === 'saving' ? (
                   <Loader2 size={14} className="spin" />
@@ -267,12 +269,12 @@ export function ImageLightbox({
                 )}
                 <span>
                   {dropState === 'saving'
-                    ? '转存中…'
+                    ? t('lb.savingToDrop')
                     : dropState === 'saved'
-                      ? '已存中转站'
+                      ? t('lb.savedToDrop')
                       : dropState === 'exists'
-                        ? '中转站已有'
-                        : '存到中转站'}
+                        ? t('lb.existsInDrop')
+                        : t('lb.saveToDropBtn')}
                 </span>
               </button>
               {(dropState === 'saved' || dropState === 'exists') && onOpenDrop && (
@@ -285,7 +287,7 @@ export function ImageLightbox({
                   }}
                 >
                   <ExternalLink size={13} />
-                  <span>去查看</span>
+                  <span>{t('lb.openDropBtn')}</span>
                 </button>
               )}
             </>
@@ -301,10 +303,10 @@ export function ImageLightbox({
                 onClose();
                 onSendDropToNote?.(df);
               }}
-              title="将这张图片快捷发送到笔记"
+              title={t('lb.sendToNoteTitle')}
             >
               <FilePlus2 size={14} />
-              <span>发到笔记</span>
+              <span>{t('lb.sendToNoteBtn')}</span>
             </button>
           )}
 
@@ -313,22 +315,22 @@ export function ImageLightbox({
             className="lb-btn"
             disabled={downloading}
             onClick={() => void handleDownload()}
-            title="下载原图"
+            title={t('lb.downloadOriginalTitle')}
           >
             {downloading ? (
               <Loader2 size={14} className="spin" />
             ) : (
               <Download size={14} />
             )}
-            <span className="lb-btn-text">下载</span>
+            <span className="lb-btn-text">{t('lb.downloadBtn')}</span>
           </button>
 
           <button
             type="button"
             className="lb-close-btn"
             onClick={onClose}
-            aria-label="关闭大图"
-            title="关闭 (ESC)"
+            aria-label={t('lb.closeAria')}
+            title={t('lb.closeTitle')}
           >
             <X size={18} />
           </button>
@@ -383,8 +385,8 @@ export function ImageLightbox({
             <div className="lb-loader-text">
               <span>
                 {slowLoading
-                  ? '原图较大，正在全力加载…'
-                  : `正在显影高清原图${sizeText ? ` · ${sizeText}` : ''}…`}
+                  ? t('lb.slowLoading')
+                  : t('lb.developing', { size: sizeText ? ` · ${sizeText}` : '' })}
               </span>
             </div>
             {slowLoading && (
@@ -397,7 +399,7 @@ export function ImageLightbox({
 
         {status === 'error' && (
           <div className="lb-error-card">
-            <span>高清原图加载失败</span>
+            <span>{t('lb.loadError')}</span>
             <button
               type="button"
               className="btn-red"
@@ -408,7 +410,7 @@ export function ImageLightbox({
                 setRetrySeq((v) => v + 1);
               }}
             >
-              <RefreshCw size={13} /> 重新加载
+              <RefreshCw size={13} /> {t('lb.reload')}
             </button>
           </div>
         )}

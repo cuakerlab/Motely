@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CloudUpload, ShieldCheck } from 'lucide-react';
+import { tGlobal, useI18n } from '../i18n';
 import type { TransferProgressEvent } from '../platform/bridge';
 import type { GlobalUploadProgress } from '../utils/transferEngine';
 
@@ -15,15 +16,19 @@ function formatBytes(bytes: number): string {
   return `${v >= 10 || u === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`;
 }
 
-function titleForTarget(target: GlobalUploadProgress['target'], stage: GlobalUploadProgress['stage']): string {
+function titleForTarget(
+  target: GlobalUploadProgress['target'],
+  stage: GlobalUploadProgress['stage'],
+  t: (key: 'upload.doneDrop' | 'upload.doneShare' | 'upload.doneAttachment' | 'upload.toDrop' | 'upload.toShare' | 'upload.toAttachment') => string,
+): string {
   if (stage === 'done') {
-    if (target === 'drop') return '已存入文件中转站';
-    if (target === 'share') return '已接收并保存分享内容';
-    return '附件上传完成';
+    if (target === 'drop') return t('upload.doneDrop');
+    if (target === 'share') return t('upload.doneShare');
+    return t('upload.doneAttachment');
   }
-  if (target === 'drop') return '正在存入文件中转站';
-  if (target === 'share') return '正在上传分享内容';
-  return '正在上传笔记附件';
+  if (target === 'drop') return t('upload.toDrop');
+  if (target === 'share') return t('upload.toShare');
+  return t('upload.toAttachment');
 }
 
 /**
@@ -32,6 +37,7 @@ function titleForTarget(target: GlobalUploadProgress['target'], stage: GlobalUpl
  * - 接收 Tauri 桌面端 `motely:transfer-progress` (direction === 'upload') 事件。
  */
 export function UploadProgressModal() {
+  const { t } = useI18n();
   const [state, setState] = useState<GlobalUploadProgress | null>(null);
   const hideTimerRef = useRef<number | null>(null);
 
@@ -77,12 +83,12 @@ export function UploadProgressModal() {
               : 'uploading';
       const message =
         stage === 'hashing'
-          ? '正在计算 SHA-256 校验指纹…'
+          ? tGlobal('upload.hashing')
           : stage === 'saving'
-            ? '服务端校验并加密保存中…'
+            ? tGlobal('upload.saving')
             : stage === 'done'
-              ? '校验通过，上传完成'
-              : '正在分片校验上传…';
+              ? tGlobal('upload.doneMsg')
+              : tGlobal('upload.chunking');
       applyProgress({
         id: d.transfer_id,
         active: true,
@@ -139,7 +145,7 @@ export function UploadProgressModal() {
                 </span>
               )}
             </div>
-            <h3>{titleForTarget(state.target, state.stage)}</h3>
+            <h3>{titleForTarget(state.target, state.stage, t)}</h3>
           </div>
         </div>
 
@@ -157,10 +163,10 @@ export function UploadProgressModal() {
         </div>
 
         <div className="upload-foot mono">
-          <span className="upload-msg">{state.message || '处理中…'}</span>
+          <span className="upload-msg">{state.message || t('upload.processing')}</span>
           <span className="upload-num">
             {isIndeterminate ? (
-              '准备中…'
+              t('upload.preparing')
             ) : state.totalBytes > 0 ? (
               `${clampedPct}% · ${formatBytes(state.sentBytes)} / ${formatBytes(state.totalBytes)}`
             ) : (

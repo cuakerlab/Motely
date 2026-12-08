@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Copy, Loader2, Moon, Sun } from 'lucide-react';
 import { api, AttachmentMeta, PublicShareNote } from '../api/client';
+import { LanguageToggle, useI18n } from '../i18n';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { formatShareMarkdown } from '../utils/shareUtils';
 import { BrandLogo } from './BrandLogo';
@@ -12,6 +13,7 @@ interface Props {
 }
 
 export function SharedNoteView({ token }: Props) {
+  const { t, formatDateTime } = useI18n();
   const [dark, setDark] = useState(() => localStorage.getItem('motely-theme') === 'dark');
   const [loading, setLoading] = useState(true);
   const [note, setNote] = useState<PublicShareNote | null>(null);
@@ -33,12 +35,12 @@ export function SharedNoteView({ token }: Props) {
       .then((res) => {
         if (!cancelled) {
           setNote(res);
-          document.title = `${res.title || '无标题'} — Motely · 私笺分享`;
+          document.title = t('shareNote.docTitle', { title: res.title || t('shareNote.untitled') });
         }
       })
       .catch((e) => {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : '分享链接不存在、已过期或已停止分享');
+          setError(e instanceof Error ? e.message : t('err.shareNotFound'));
         }
       })
       .finally(() => {
@@ -47,7 +49,13 @@ export function SharedNoteView({ token }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, t]);
+
+  useEffect(() => {
+    if (note) {
+      document.title = t('shareNote.docTitle', { title: note.title || t('shareNote.untitled') });
+    }
+  }, [note, t]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -75,28 +83,29 @@ export function SharedNoteView({ token }: Props) {
       shareToken: token,
     });
     const ok = await copyTextSafely(md);
-    setToastMsg(ok ? '已复制全文 Markdown' : '复制失败，请检查浏览器权限');
+    setToastMsg(ok ? t('shareNote.copiedFullMd') : t('shareNote.copyPermFailed'));
   };
 
   return (
     <div className="share-page">
       <header className="share-topbar">
-        <a href="/" className="share-brand" title="Motely · 私笺">
+        <a href="/" className="share-brand" title={t('common.brandTitle')}>
           <BrandLogo size={24} />
           <span className="brand-word" style={{ fontSize: 18 }}>MOTELY</span>
-          <span className="brand-cn">私笺 · 公开只读分享</span>
+          <span className="brand-cn">{t('shareNote.topbarBadge')}</span>
         </a>
         <div className="share-topbar-acts">
           {note && (
             <button type="button" className="btn-ghost" onClick={() => void copyFullMarkdown()}>
-              <Copy size={13} /> 复制正文
+              <Copy size={13} /> {t('shareNote.copyBody')}
             </button>
           )}
+          <LanguageToggle />
           <button
             type="button"
             className="icon-btn"
             onClick={() => setDark((d) => !d)}
-            title={dark ? '浅色模式' : '深色模式'}
+            title={dark ? t('common.lightMode') : t('common.darkMode')}
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}
           </button>
@@ -108,28 +117,28 @@ export function SharedNoteView({ token }: Props) {
           <div className="share-state-card">
             <Loader2 size={22} className="spin" />
             <p className="mono" style={{ marginTop: 12, fontSize: 12, color: 'var(--muted)' }}>
-              正在读取公开分享内容…
+              {t('shareNote.loading')}
             </p>
           </div>
         ) : error || !note ? (
           <div className="share-state-card">
             <AlertTriangle size={24} style={{ color: 'var(--red)' }} />
-            <h2 style={{ fontSize: 19, marginTop: 12 }}>无法打开此分享</h2>
+            <h2 style={{ fontSize: 19, marginTop: 12 }}>{t('shareNote.openErrorTitle')}</h2>
             <p style={{ color: 'var(--muted)', fontSize: 13.5, marginTop: 8 }}>
-              {error || '分享链接不存在、已过期或已被作者停止分享。'}
+              {error || t('shareNote.openErrorFallback')}
             </p>
           </div>
         ) : (
           <article className="share-article">
-            <h1 className="share-title">{note.title || '无标题'}</h1>
+            <h1 className="share-title">{note.title || t('shareNote.untitled')}</h1>
             <div className="share-article-meta mono">
-              <span>更新于 {new Date(note.updated_at).toLocaleString()}</span>
+              <span>{t('shareNote.updatedAt', { time: formatDateTime(note.updated_at) })}</span>
               {note.share_expires_at ? (
-                <span>有效期至 {new Date(note.share_expires_at).toLocaleString()}</span>
+                <span>{t('shareNote.expiresAt', { time: formatDateTime(note.share_expires_at) })}</span>
               ) : (
-                <span>长期有效</span>
+                <span>{t('shareNote.permanent')}</span>
               )}
-              {note.tags.length > 0 && <span>{note.tags.map((t) => `#${t}`).join(' ')}</span>}
+              {note.tags.length > 0 && <span>{note.tags.map((tg) => `#${tg}`).join(' ')}</span>}
             </div>
             <div className="share-divider" />
             <MarkdownPreview
@@ -144,7 +153,7 @@ export function SharedNoteView({ token }: Props) {
               onDoubleClickEdit={() => {}}
               onCopy={(text) => {
                 void copyTextSafely(text).then((ok) =>
-                  setToastMsg(ok ? '已复制代码块' : '复制失败'),
+                  setToastMsg(ok ? t('shareNote.copiedCode') : t('common.copyFailed')),
                 );
               }}
             />
@@ -153,7 +162,7 @@ export function SharedNoteView({ token }: Props) {
       </main>
 
       <footer className="share-footer mono">
-        Motely · 私笺 — CuakerLab（歘客实验室）出品 · 本页面仅开放单篇只读内容
+        {t('shareNote.footer')}
       </footer>
 
       <ImageLightbox

@@ -1,4 +1,5 @@
 import { api, SyncConflict, SyncNoteDelta, SyncNoteOp, VaultItemRecord } from '../api/client';
+import { tGlobal } from '../i18n';
 import {
   applyNoteDeltasToCache,
   listOutbox,
@@ -34,7 +35,9 @@ export async function runIncrementalSync(): Promise<SyncRunResult> {
       notebook_id: 'inbox',
       title:
         item.title ||
-        `速记 ${new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        tGlobal('crypto.quickNoteTitle', {
+          time: new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        }),
       body_md: item.body_md,
     }));
 

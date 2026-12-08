@@ -14,6 +14,7 @@ import {
 import { tags } from '@lezer/highlight';
 import { api, AttachmentMeta } from '../api/client';
 import { decryptBinary } from '../crypto/vaultCrypto';
+import { tGlobal } from '../i18n';
 import { resolveAssetUrl } from '../platform/bridge';
 import {
   getCachedE2eeImageUrl,
@@ -145,12 +146,12 @@ class InlineImageWidget extends WidgetType {
       locked.className = 'cm-img-locked';
 
       const info = document.createElement('span');
-      info.textContent = `🔒 私密图片已加密（${this.spec.alt} · ${this.spec.metaLabel}）`;
+      info.textContent = tGlobal('ed.e2eeImgLocked', { alt: this.spec.alt, meta: this.spec.metaLabel });
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-ghost';
-      btn.textContent = '解锁预览';
+      btn.textContent = tGlobal('ed.unlockPreview');
       btn.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -202,7 +203,7 @@ class InlineImageWidget extends WidgetType {
       const alreadyLoaded = retryCount === 0 && isNormalImageLoaded(this.spec.src);
       let loaderEl: HTMLElement | null = null;
       if (!alreadyLoaded) {
-        loaderEl = createBreathingLoaderDom('正在显影图片…');
+        loaderEl = createBreathingLoaderDom(tGlobal('ed.developingImg'));
         stage.appendChild(loaderEl);
       } else {
         stage.classList.add('is-loaded');
@@ -235,11 +236,11 @@ class InlineImageWidget extends WidgetType {
         const errBox = document.createElement('div');
         errBox.className = 'img-error';
         const msg = document.createElement('span');
-        msg.textContent = '图片加载失败';
+        msg.textContent = tGlobal('ed.imgLoadFailed');
         const retryBtn = document.createElement('button');
         retryBtn.type = 'button';
         retryBtn.className = 'btn-ghost';
-        retryBtn.textContent = '重新加载';
+        retryBtn.textContent = tGlobal('ed.reload');
         retryBtn.addEventListener('mousedown', (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -292,7 +293,7 @@ class InlineImageWidget extends WidgetType {
 
       stage.innerHTML = '';
       stage.classList.remove('is-loaded', 'is-error');
-      const loader = createBreathingLoaderDom('正在解密私密图片…');
+      const loader = createBreathingLoaderDom(tGlobal('ed.decryptingImg'));
       stage.appendChild(loader);
 
       getOrDecryptE2eeImage(
@@ -314,11 +315,11 @@ class InlineImageWidget extends WidgetType {
           const errBox = document.createElement('div');
           errBox.className = 'img-error';
           const msg = document.createElement('span');
-          msg.textContent = err instanceof Error ? err.message : '私密图片解密失败';
+          msg.textContent = err instanceof Error ? err.message : tGlobal('ed.imgDecryptFailed');
           const retryBtn = document.createElement('button');
           retryBtn.type = 'button';
           retryBtn.className = 'btn-ghost';
-          retryBtn.textContent = '重新解密';
+          retryBtn.textContent = tGlobal('ed.retryDecrypt');
           retryBtn.addEventListener('mousedown', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -395,7 +396,7 @@ function buildInlineImageDecorations(
           src: sha,
           fullSrc: sha,
           sha,
-          alt: alt || meta.orig_name || '私密图片',
+          alt: alt || meta.orig_name || tGlobal('ed.secretImageFallback'),
           origName: meta.orig_name,
           metaLabel: `${formatBytesShort(meta.size)} · E2EE`,
           aspectRatio: meta.width && meta.height ? `${meta.width} / ${meta.height}` : '',
@@ -433,8 +434,8 @@ function buildInlineImageDecorations(
         src: rawSrc,
         fullSrc: rawSrc,
         sha: '',
-        alt: alt || '外链图片',
-        origName: alt || '外链图片',
+        alt: alt || tGlobal('ed.externalImageFallback'),
+        origName: alt || tGlobal('ed.externalImageFallback'),
         metaLabel: 'EXT IMAGE',
         aspectRatio: '',
         nonce: '',
@@ -609,7 +610,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorHandle, Props>(function Cod
         markdown(),
         syntaxHighlighting(motelyHighlight),
         EditorView.lineWrapping,
-        cmPlaceholder(placeholder || '用 Markdown 写下想法… 粘贴或拖入图片/文件即可上传'),
+        cmPlaceholder(placeholder || tGlobal('ed.placeholder')),
         inlineImageField,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {

@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { Loader2, Lock, Pin, Trash2 } from 'lucide-react';
 import { NoteSummary } from '../api/client';
+import { useI18n } from '../i18n';
 
 /** 滑开状态下露出的删除按钮宽度 */
 const ACTION_WIDTH = 78;
@@ -48,6 +49,7 @@ export function NoteListItem({
   onRequestDelete,
   onContextMenu,
 }: Props) {
+  const { t } = useI18n();
   const canSwipeDelete = enableSwipeDelete && note.can_delete !== false;
   const [offset, setOffset] = useState(canSwipeDelete && swiped ? -ACTION_WIDTH : 0);
   const [dragging, setDragging] = useState(false);
@@ -148,10 +150,10 @@ export function NoteListItem({
           type="button"
           className="nl-swipe-action"
           onClick={handleDelete}
-          aria-label={`删除笔记「${note.title || '无标题'}」`}
+          aria-label={t('note.deleteAria', { title: note.title || t('note.untitled') })}
         >
           <Trash2 size={16} />
-          <span>删除</span>
+          <span>{t('common.delete')}</span>
         </button>
       )}
       <div
@@ -168,18 +170,18 @@ export function NoteListItem({
           {opening && <Loader2 size={12} className="spin nl-item-spinner" />}
           {note.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
           {note.pinned && <Pin size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
-          <span>{note.title || '无标题'}</span>
+          <span>{note.title || t('note.untitled')}</span>
         </h4>
-        <p>{note.excerpt || '空白笔记'}</p>
+        <p>{note.excerpt || t('note.emptyExcerpt')}</p>
         <div className="nl-meta">
           <span>{fmtTime(note.updated_at)}</span>
           {showFamilyBadge && (
             <span className={`fam-pill ${note.visibility === 'family_edit' ? 'edit' : 'read'}`}>
-              {note.visibility === 'family_edit' ? '家庭协作' : '家庭只读'}
+              {note.visibility === 'family_edit' ? t('note.familyEditBadge') : t('note.familyReadBadge')}
             </span>
           )}
           {fromOtherMember && note.owner_name && (
-            <span className="fam-owner-tag">来自 {note.owner_name}</span>
+            <span className="fam-owner-tag">{t('note.fromOwner', { name: note.owner_name })}</span>
           )}
           {note.is_locked && <span>E2EE</span>}
           {note.tags[0] && <span>#{note.tags[0]}</span>}

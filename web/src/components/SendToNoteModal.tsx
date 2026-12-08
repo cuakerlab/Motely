@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, type DropFile, type Notebook, type NoteSummary } from '../api/client';
+import { useI18n } from '../i18n';
 import { resolveAssetUrl } from '../platform/bridge';
 
 export type SendToNoteTarget =
@@ -72,6 +73,7 @@ export function SendToNoteModal({
   onClose,
   onSubmit,
 }: Props) {
+  const { t, notebookLabel } = useI18n();
   const [caption, setCaption] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [notebookId, setNotebookId] = useState('inbox');
@@ -126,9 +128,9 @@ export function SendToNoteModal({
 
   const nbNameMap = useMemo(() => {
     const map: Record<string, string> = {};
-    for (const nb of notebooks) map[nb.id] = nb.name;
+    for (const nb of notebooks) map[nb.id] = notebookLabel(nb);
     return map;
-  }, [notebooks]);
+  }, [notebooks, notebookLabel]);
 
   const filteredNotes = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -179,13 +181,13 @@ export function SendToNoteModal({
             className="icon-btn"
             disabled={busy}
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={t('common.close')}
           >
             <X size={16} />
           </button>
         </div>
 
-        <h3 style={{ marginTop: 6 }}>发送到笔记</h3>
+        <h3 style={{ marginTop: 6 }}>{t('sn.title')}</h3>
 
         <div className="sn-preview">
           <div className="sn-thumb">
@@ -200,18 +202,18 @@ export function SendToNoteModal({
               {file.orig_name}
             </div>
             <div className="sn-file-sub mono">
-              {file.is_image ? '图片' : '文件'} · {formatBytes(file.size)} · {file.mime}
+              {file.is_image ? t('sn.kindImage') : t('sn.kindFile')} · {formatBytes(file.size)} · {file.mime}
             </div>
           </div>
         </div>
 
         <label className="sn-caption-box">
           <span className="mono" style={{ fontSize: 10.5, color: 'var(--faint)' }}>
-            附带说明（可选）
+            {t('sn.captionLabel')}
           </span>
           <input
             className="st-input"
-            placeholder="例如：会议白板拍照 / 接口设计参考图（留空则直接插入）"
+            placeholder={t('sn.captionPlaceholder')}
             value={caption}
             disabled={busy}
             onChange={(e) => setCaption(e.target.value)}
@@ -221,7 +223,7 @@ export function SendToNoteModal({
                 void runSubmit('active', {
                   mode: 'active',
                   noteId: activeNote.id,
-                  noteTitle: activeNote.title || '无标题',
+                  noteTitle: activeNote.title || t('note.untitled'),
                   isLocked: activeNote.is_locked,
                 });
               }
@@ -232,7 +234,7 @@ export function SendToNoteModal({
         {activeNote && (
           <div className="sn-section">
             <div className="k-label" style={{ marginBottom: 6 }}>
-              当前正在查看的笔记
+              {t('sn.currentNoteLabel')}
             </div>
             <button
               type="button"
@@ -243,7 +245,7 @@ export function SendToNoteModal({
                 void runSubmit('active', {
                   mode: 'active',
                   noteId: activeNote.id,
-                  noteTitle: activeNote.title || '无标题',
+                  noteTitle: activeNote.title || t('note.untitled'),
                   isLocked: activeNote.is_locked,
                 })
               }
@@ -251,7 +253,7 @@ export function SendToNoteModal({
               <div className="sn-quick-main">
                 <FilePlus2 size={15} style={{ color: 'var(--red)', flexShrink: 0 }} />
                 <span className="sn-quick-title">
-                  追加到《{activeNote.title || '无标题'}》
+                  {t('sn.appendToNote', { title: activeNote.title || t('note.untitled') })}
                 </span>
                 {activeNote.is_locked && (
                   <span className="sn-lock-badge mono">
@@ -262,11 +264,11 @@ export function SendToNoteModal({
               <span className="sn-quick-act mono">
                 {submittingKey === 'active' ? (
                   <>
-                    <Loader2 size={13} className="spin" /> 写入中…
+                    <Loader2 size={13} className="spin" /> {t('sn.writing')}
                   </>
                 ) : (
                   <>
-                    <Send size={12} /> 回车发送
+                    <Send size={12} /> {t('sn.enterToSend')}
                   </>
                 )}
               </span>
@@ -276,7 +278,7 @@ export function SendToNoteModal({
 
         <div className="sn-section">
           <div className="k-label" style={{ marginBottom: 6 }}>
-            新建一篇笔记
+            {t('sn.newNoteLabel')}
           </div>
           <div className="sn-new-row">
             <select
@@ -288,16 +290,16 @@ export function SendToNoteModal({
               {notebooks.length > 0 ? (
                 notebooks.map((nb) => (
                   <option key={nb.id} value={nb.id}>
-                    {nb.name}
+                    {notebookLabel(nb)}
                   </option>
                 ))
               ) : (
-                <option value="inbox">收集箱</option>
+                <option value="inbox">{t('nb.inbox')}</option>
               )}
             </select>
             <input
               className="st-input sn-new-title"
-              placeholder="输入新笔记标题…"
+              placeholder={t('sn.newTitlePlaceholder')}
               value={newTitle}
               disabled={busy}
               onChange={(e) => setNewTitle(e.target.value)}
@@ -329,7 +331,7 @@ export function SendToNoteModal({
               ) : (
                 <Plus size={13} />
               )}
-              新建发送
+              {t('sn.createAndSend')}
             </button>
           </div>
         </div>
@@ -343,17 +345,17 @@ export function SendToNoteModal({
               marginBottom: 6,
             }}
           >
-            <div className="k-label">追加到其他已有笔记</div>
+            <div className="k-label">{t('sn.appendExistingLabel')}</div>
             {loadingNotes && (
               <span className="mono" style={{ fontSize: 10.5, color: 'var(--faint)' }}>
-                同步列表中…
+                {t('sn.syncingList')}
               </span>
             )}
           </div>
           <div className="sn-search">
             <Search size={13} style={{ color: 'var(--faint)', flexShrink: 0 }} />
             <input
-              placeholder="按标题或摘要过滤笔记…"
+              placeholder={t('sn.searchPlaceholder')}
               value={query}
               disabled={busy}
               onChange={(e) => setQuery(e.target.value)}
@@ -372,7 +374,7 @@ export function SendToNoteModal({
           <div className="sn-list">
             {filteredNotes.length === 0 ? (
               <div className="sn-empty">
-                {query ? '没有匹配的笔记' : '暂无其他可选笔记'}
+                {query ? t('sn.noMatch') : t('sn.noOtherNotes')}
               </div>
             ) : (
               filteredNotes.map((n) => {
@@ -387,7 +389,7 @@ export function SendToNoteModal({
                       void runSubmit(key, {
                         mode: 'existing',
                         noteId: n.id,
-                        noteTitle: n.title || '无标题',
+                        noteTitle: n.title || t('note.untitled'),
                         isLocked: n.is_locked,
                       })
                     }
@@ -395,7 +397,7 @@ export function SendToNoteModal({
                     <div className="sn-item-main">
                       <span className="sn-item-title">
                         {n.is_locked && <Lock size={12} style={{ color: 'var(--red)' }} />}
-                        <span>{n.title || '无标题'}</span>
+                        <span>{n.title || t('note.untitled')}</span>
                       </span>
                       <span className="sn-item-sub mono">
                         {nbNameMap[n.notebook_id] || n.notebook_id}
@@ -406,7 +408,7 @@ export function SendToNoteModal({
                       {submittingKey === key ? (
                         <Loader2 size={13} className="spin" />
                       ) : (
-                        '写入'
+                        t('sn.writeAction')
                       )}
                     </span>
                   </button>

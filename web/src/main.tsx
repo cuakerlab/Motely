@@ -6,6 +6,7 @@ import { App } from './App';
 import { FamilyJoinView } from './components/FamilyJoinView';
 import { SharedDropView } from './components/SharedDropView';
 import { SharedNoteView } from './components/SharedNoteView';
+import { I18nProvider } from './i18n';
 import { getRuntime, openExternalUrl } from './platform/bridge';
 
 const rt = getRuntime();
@@ -34,15 +35,17 @@ const joinMatch = window.location.pathname.match(/^\/join\/([A-Za-z0-9_-]+)\/?$/
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {shareMatch ? (
-      <SharedNoteView token={shareMatch[1]} />
-    ) : dropShareMatch ? (
-      <SharedDropView token={dropShareMatch[1]} />
-    ) : joinMatch ? (
-      <FamilyJoinView code={joinMatch[1]} />
-    ) : (
-      <App />
-    )}
+    <I18nProvider>
+      {shareMatch ? (
+        <SharedNoteView token={shareMatch[1]} />
+      ) : dropShareMatch ? (
+        <SharedDropView token={dropShareMatch[1]} />
+      ) : joinMatch ? (
+        <FamilyJoinView code={joinMatch[1]} />
+      ) : (
+        <App />
+      )}
+    </I18nProvider>
   </StrictMode>,
 );
 

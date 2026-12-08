@@ -1,3 +1,5 @@
+import { tGlobal } from '../i18n';
+
 export type ClientRuntime = 'web' | 'tauri' | 'harmony';
 export type CloseBehavior = 'ask' | 'background' | 'quit';
 export type SessionPersistence = 'encrypted_disk' | 'memory_only';
@@ -817,11 +819,11 @@ export async function checkAppUpdate(manual = false): Promise<UpdateCheckResult>
             release_url: gh.html_url || DEFAULT_GITHUB_RELEASE_URL,
             source_used: 'github',
             skipped: Boolean(latest && settings.skipped_version === latest),
-            warning: hasNew ? '鸿蒙端暂不支持应用内静默覆盖安装，请下载新版 HAP 后安装更新。' : null,
+            warning: hasNew ? tGlobal('err.harmonyManualInstall') : null,
           };
         }
       } catch {
-        if (manual) throw new Error('检查更新失败，请检查网络连接或服务端更新配置');
+        if (manual) throw new Error(tGlobal('err.checkUpdateFailed'));
       }
     }
 
@@ -843,11 +845,11 @@ export async function checkAppUpdate(manual = false): Promise<UpdateCheckResult>
         release_url: DEFAULT_GITHUB_RELEASE_URL,
         source_used: usedSource,
         skipped: Boolean(settings.skipped_version === latest),
-        warning: hasNew ? '鸿蒙端暂不支持应用内静默覆盖安装，请下载新版安装包完成更新。' : null,
+        warning: hasNew ? tGlobal('err.harmonyManualUpdate') : null,
       };
     }
     if (manual) {
-      throw new Error('暂未获取到可用更新清单，请稍后重试');
+      throw new Error(tGlobal('err.noUpdateManifest'));
     }
   }
 
@@ -868,7 +870,7 @@ export async function checkAppUpdate(manual = false): Promise<UpdateCheckResult>
 
 export async function installAppUpdate(): Promise<void> {
   if (getRuntime() !== 'tauri') {
-    throw new Error('当前运行环境不支持应用内一键升级');
+    throw new Error(tGlobal('err.inAppUpdateUnsupported'));
   }
   await desktopInvoke<void>('download_and_install_update');
 }
@@ -887,4 +889,13 @@ export async function openExternalUrl(url: string): Promise<void> {
     }
   }
   window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function setAppLocale(locale: 'zh-CN' | 'en-US'): Promise<void> {
+  if (getRuntime() !== 'tauri') return;
+  try {
+    await desktopInvoke<void>('set_app_locale', { locale });
+  } catch {
+    /* ignore on unsupported targets */
+  }
 }

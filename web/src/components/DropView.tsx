@@ -39,6 +39,7 @@ import {
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { downloadVerifiedBytes, type TransferProgress } from '../utils/transferEngine';
 import type { LightboxPayload } from './ImageLightbox';
+import { useI18n } from '../i18n';
 
 export interface DropViewProps {
   refreshSignal?: number;
@@ -54,15 +55,6 @@ export interface DropViewProps {
 
 type KindFilter = 'all' | 'image' | 'document' | 'archive' | 'media' | 'other';
 
-const KIND_TABS: Array<{ id: KindFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'image', label: '图片' },
-  { id: 'document', label: '文档' },
-  { id: 'archive', label: '压缩包' },
-  { id: 'media', label: '音视频' },
-  { id: 'other', label: '其他' },
-];
-
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -75,18 +67,22 @@ function formatBytes(bytes: number): string {
   return `${v >= 10 || u === 0 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`;
 }
 
-function formatExpiry(expiresAt: number | null, pinned: boolean): string {
-  if (pinned || expiresAt === null) return '永久保留';
+function formatExpiry(
+  expiresAt: number | null,
+  pinned: boolean,
+  t: ReturnType<typeof useI18n>['t'],
+): string {
+  if (pinned || expiresAt === null) return t('drop.expiryPinned');
   const diff = expiresAt - Date.now();
-  if (diff <= 0) return '即将过期';
+  if (diff <= 0) return t('drop.expirySoon');
   const hours = Math.floor(diff / 3_600_000);
   if (hours >= 24) {
     const days = Math.ceil(hours / 24);
-    return `${days} 天后过期`;
+    return t('drop.expiryDays', { n: days });
   }
-  if (hours >= 1) return `${hours} 小时后过期`;
+  if (hours >= 1) return t('drop.expiryHours', { n: hours });
   const mins = Math.max(1, Math.ceil(diff / 60_000));
-  return `${mins} 分钟后过期`;
+  return t('drop.expiryMins', { n: mins });
 }
 
 function formatTimeShort(ts: number): string {
@@ -125,7 +121,19 @@ export function DropView({
   onSendToNote,
   onToast,
 }: DropViewProps) {
+  const { t, formatDateTime } = useI18n();
   const isDesktop = isDesktopApp();
+  const kindTabs = useMemo<Array<{ id: KindFilter; label: string }>>(
+    () => [
+      { id: 'all', label: t('drop.kind.all') },
+      { id: 'image', label: t('drop.kind.image') },
+      { id: 'document', label: t('drop.kind.document') },
+      { id: 'archive', label: t('drop.kind.archive') },
+      { id: 'media', label: t('drop.kind.media') },
+      { id: 'other', label: t('drop.kind.other') },
+    ],
+    [t],
+  );
   const [items, setItems] = useState<DropFile[]>([]);
   const [stats, setStats] = useState<DropStats>({ total_count: 0, pinned_count: 0, total_bytes: 0 });
   const [maxBytes, setMaxBytes] = useState<number>(500 * 1024 * 1024);
@@ -191,12 +199,12 @@ export function DropView({
         setMaxBytes(res.max_bytes);
         onCountChange?.(res.stats.total_count);
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '加载文件中转站失败');
+        onToast(err instanceof Error ? err.message : t('drop.loadFailed'));
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [familyEnabled, kind, onCountChange, onToast, query, scope],
+    [familyEnabled, kind, onCountChange, onToast, query, scope, t],
   );
 
   useEffect(() => {
@@ -228,7 +236,7 @@ export function DropView({
       const validFiles: File[] = [];
       for (const f of files) {
         if (f.size > maxBytes) {
-          onToast(`「${f.name}」超过单文件上限 ${formatBytes(maxBytes)}`);
+          onToast(t('drop.exceedsLimit', { name: f.name, limit: formatBytes(maxBytes) }));
           continue;
         }
         validFiles.push(f);
@@ -245,15 +253,15 @@ export function DropView({
           });
           okCount += 1;
         } catch (err) {
-          onToast(err instanceof Error ? err.message : `上传「${f.name}」失败`);
+          onToast(err instanceof Error ? err.message : t('drop.uploadFailed', { name: f.name }));
         }
       }
       if (okCount > 0) {
-        onToast(`已存入中转站（${okCount} 个文件已通过 SHA-256 校验）`);
+        onToast(t('drop.uploadedShaToast', { count: okCount }));
         await loadList(true);
       }
     },
-    [familyEnabled, handleEngineProgress, loadList, maxBytes, onToast, uploadVisibility],
+    [familyEnabled, handleEngineProgress, loadList, maxBytes, onToast, t, uploadVisibility],
   );
 
   // 桌面端原生文件拖放监听（携带真实本地路径，避免 WebView 复制大文件）
@@ -265,16 +273,16 @@ export function DropView({
       try {
         const uploaded = await uploadPathsToDrop(paths);
         if (uploaded.length > 0) {
-          onToast(`已存入中转站（${uploaded.length} 个文件已校验）`);
+          onToast(t('drop.uploadedSimpleToast', { count: uploaded.length }));
           await loadList(true);
         }
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '拖放上传失败');
+        onToast(err instanceof Error ? err.message : t('drop.dropUploadFailed'));
       }
     };
     window.addEventListener('motely:native-file-drop', onNativeDrop);
     return () => window.removeEventListener('motely:native-file-drop', onNativeDrop);
-  }, [isDesktop, loadList, onToast]);
+  }, [isDesktop, loadList, onToast, t]);
 
   // ⌘V / Ctrl+V 粘贴上传（桌面端优先读 OS 文件剪贴板路径，Web 端读 clipboardData.files）
   useEffect(() => {
@@ -290,7 +298,7 @@ export function DropView({
             e.preventDefault();
             const uploaded = await uploadPathsToDrop(paths);
             if (uploaded.length > 0) {
-              onToast(`已从系统剪贴板上传 ${uploaded.length} 个文件`);
+              onToast(t('drop.clipboardUploadToast', { count: uploaded.length }));
               await loadList(true);
             }
             return;
@@ -307,18 +315,18 @@ export function DropView({
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [isDesktop, loadList, onToast, uploadBrowserFiles]);
+  }, [isDesktop, loadList, onToast, t, uploadBrowserFiles]);
 
   const handlePickUpload = async () => {
     if (isDesktop) {
       try {
         const res = await pickAndUploadDropFiles();
         if (res.length > 0) {
-          onToast(`已存入中转站（${res.length} 个文件已通过 SHA-256 校验）`);
+          onToast(t('drop.uploadedShaToast', { count: res.length }));
           await loadList(true);
         }
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '选择上传失败');
+        onToast(err instanceof Error ? err.message : t('drop.pickUploadFailed'));
       }
       return;
     }
@@ -329,10 +337,10 @@ export function DropView({
     setBusyId(item.id);
     try {
       await copyDropFileToClipboard(item.id, item.orig_name, item.sha256, item.size);
-      onToast(`已复制到系统剪贴板：${item.orig_name}（可直接 ⌘V / Ctrl+V 粘贴到目录）`);
+      onToast(t('drop.copiedClipboardToast', { name: item.orig_name }));
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '复制文件失败');
+      onToast(err instanceof Error ? err.message : t('drop.copyFileFailed'));
     } finally {
       setBusyId(null);
     }
@@ -344,7 +352,7 @@ export function DropView({
       if (isDesktop) {
         const saved = await downloadDropFileAndSave(item.id, item.orig_name, item.sha256, item.size);
         if (saved) {
-          onToast(`已校验并保存：${item.orig_name}`);
+          onToast(t('drop.verifiedSaveToast', { name: item.orig_name }));
           await loadList(true);
         }
       } else {
@@ -358,11 +366,11 @@ export function DropView({
         const copy = new Uint8Array(bytes.byteLength);
         copy.set(bytes);
         await saveFile(new Blob([copy.buffer], { type: item.mime || 'application/octet-stream' }), item.orig_name);
-        onToast(`已校验并下载：${item.orig_name}`);
+        onToast(t('drop.verifiedDownloadToast', { name: item.orig_name }));
         await loadList(true);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '下载失败');
+      onToast(err instanceof Error ? err.message : t('drop.downloadFailed'));
     } finally {
       setBusyId(null);
     }
@@ -371,10 +379,10 @@ export function DropView({
   const handleTogglePin = async (item: DropFile) => {
     try {
       await api.updateDrop(item.id, { pinned: !item.pinned });
-      onToast(item.pinned ? '已取消永久保留（7 天后自动过期）' : '已设为永久保留');
+      onToast(item.pinned ? t('drop.unpinnedToast') : t('drop.pinnedToast'));
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '更新保留状态失败');
+      onToast(err instanceof Error ? err.message : t('drop.pinUpdateFailed'));
     }
   };
 
@@ -382,10 +390,10 @@ export function DropView({
     const nextVis = item.visibility === 'family' ? 'private' : 'family';
     try {
       await api.updateDrop(item.id, { visibility: nextVis });
-      onToast(nextVis === 'family' ? '已共享给家庭成员可见' : '已设为仅自己可见');
+      onToast(nextVis === 'family' ? t('drop.sharedFamilyToast') : t('drop.setPrivateToast'));
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '更新可见范围失败');
+      onToast(err instanceof Error ? err.message : t('drop.visUpdateFailed'));
     }
   };
 
@@ -395,27 +403,27 @@ export function DropView({
       setEditingNoteId(null);
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '保存备注失败');
+      onToast(err instanceof Error ? err.message : t('drop.noteSaveFailed'));
     }
   };
 
   const handleDelete = async (item: DropFile) => {
     try {
       await api.deleteDrop(item.id);
-      onToast(`已删除：${item.orig_name}`);
+      onToast(t('drop.deletedToast', { name: item.orig_name }));
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '删除失败');
+      onToast(err instanceof Error ? err.message : t('drop.deleteFailed'));
     }
   };
 
   const handlePurgeExpired = async () => {
     try {
       const res = await api.purgeExpiredDrop();
-      onToast(res.purged > 0 ? `已清理 ${res.purged} 个过期文件` : '暂无可清理的过期文件');
+      onToast(res.purged > 0 ? t('drop.purgedToast', { count: res.purged }) : t('drop.noExpiredToast'));
       await loadList(true);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '清理失败');
+      onToast(err instanceof Error ? err.message : t('drop.purgeFailed'));
     }
   };
 
@@ -445,9 +453,9 @@ export function DropView({
         max_downloads: maxDlNum,
       });
       setShareInfo(created);
-      onToast('已生成临时提取链接');
+      onToast(t('drop.shareCreatedToast'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '生成分享链接失败');
+      onToast(err instanceof Error ? err.message : t('drop.shareCreateFailed'));
     } finally {
       setShareLoading(false);
     }
@@ -459,9 +467,9 @@ export function DropView({
     try {
       await api.revokeDropShare(shareTarget.id);
       setShareInfo(null);
-      onToast('已撤销临时外链');
+      onToast(t('drop.shareRevokedToast'));
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '撤销失败');
+      onToast(err instanceof Error ? err.message : t('drop.shareRevokeFailed'));
     } finally {
       setShareLoading(false);
     }
@@ -516,44 +524,44 @@ export function DropView({
         <div className="drop-head-left">
           <div>
             <div className="k-label">// FILE DROP · END-TO-END SHA-256 VERIFIED</div>
-            <h2>文件中转站</h2>
+            <h2>{t('drop.title')}</h2>
           </div>
         </div>
         <div className="drop-head-right">
           <div className="drop-stats mono">
-            <span>{stats.total_count} 项</span>
+            <span>{t('drop.statsCount', { count: stats.total_count })}</span>
             <span>·</span>
             <span>{formatBytes(stats.total_bytes)}</span>
-            {stats.pinned_count > 0 && <span>· {stats.pinned_count} 永久</span>}
+            {stats.pinned_count > 0 && <span>{t('drop.statsPinned', { count: stats.pinned_count })}</span>}
           </div>
           {familyEnabled && (
-            <div className="seg" title="选择新上传文件的可见范围">
+            <div className="seg" title={t('drop.visPickerTitle')}>
               <button
                 type="button"
                 className={uploadVisibility === 'private' ? 'on' : ''}
                 onClick={() => setUploadVisibility('private')}
               >
-                存为私密
+                {t('drop.visPrivate')}
               </button>
               <button
                 type="button"
                 className={uploadVisibility === 'family' ? 'on' : ''}
                 onClick={() => setUploadVisibility('family')}
               >
-                共享给家庭
+                {t('drop.visFamily')}
               </button>
             </div>
           )}
           {isOwner && (
-            <button type="button" className="btn-ghost" onClick={handlePurgeExpired} title="立即清理已过期文件">
-              <Trash2 size={14} /> 清理过期
+            <button type="button" className="btn-ghost" onClick={handlePurgeExpired} title={t('drop.purgeBtnTitle')}>
+              <Trash2 size={14} /> {t('drop.purgeBtn')}
             </button>
           )}
-          <button type="button" className="btn-ghost" onClick={() => void loadList()} title="刷新列表">
+          <button type="button" className="btn-ghost" onClick={() => void loadList()} title={t('drop.refreshTitle')}>
             <RefreshCw size={14} />
           </button>
           <button type="button" className="btn-red" onClick={() => void handlePickUpload()}>
-            <Upload size={14} /> 存入文件
+            <Upload size={14} /> {t('drop.uploadBtn')}
           </button>
         </div>
       </header>
@@ -564,32 +572,32 @@ export function DropView({
       >
         <ShieldCheck size={18} style={{ color: 'var(--red)', flex: 'none' }} />
         <div className="drop-zone-text">
-          <b>拖拽文件到此处、点击选取，或直接按 <code>{isDesktop ? '⌘V / Ctrl+V' : 'Ctrl+V'}</code> 粘贴文件</b>
+          <b>{t('drop.dropzoneLine1')}<code>{isDesktop ? '⌘V / Ctrl+V' : 'Ctrl+V'}</code>{t('drop.dropzoneLine2')}</b>
           <span>
-            大文件自动走 2 MiB 分片断点续传，上传与取回全程逐块比对 SHA-256（单文件上限 {formatBytes(maxBytes)}）
+            {t('drop.dropzoneDesc', { limit: formatBytes(maxBytes) })}
           </span>
         </div>
       </div>
 
       {activeTransfers.length > 0 && (
         <div className="drop-transfers">
-          {activeTransfers.map((t) => (
-            <div key={t.id} className="drop-transfer-row">
+          {activeTransfers.map((tr) => (
+            <div key={tr.id} className="drop-transfer-row">
               <span className="mono" style={{ fontSize: 11, color: 'var(--red)' }}>
-                {t.direction === 'upload' ? '↑ 上传' : '↓ 下载'}
+                {tr.direction === 'upload' ? t('drop.dirUpload') : t('drop.dirDownload')}
               </span>
-              <span className="drop-transfer-name">{t.fileName}</span>
+              <span className="drop-transfer-name">{tr.fileName}</span>
               <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
-                {t.stage === 'hashing'
-                  ? '计算校验中…'
-                  : t.stage === 'verifying'
-                    ? '校验完整性…'
-                    : t.stage === 'done'
-                      ? '校验通过 ✓'
-                      : `${t.percent}% (${formatBytes(t.doneBytes)} / ${formatBytes(t.totalBytes)})`}
+                {tr.stage === 'hashing'
+                  ? t('drop.stageHashing')
+                  : tr.stage === 'verifying'
+                    ? t('drop.stageVerifying')
+                    : tr.stage === 'done'
+                      ? t('drop.stageDone')
+                      : `${tr.percent}% (${formatBytes(tr.doneBytes)} / ${formatBytes(tr.totalBytes)})`}
               </span>
               <div className="drop-progress-track">
-                <div className="drop-progress-bar" style={{ width: `${t.percent}%` }} />
+                <div className="drop-progress-bar" style={{ width: `${tr.percent}%` }} />
               </div>
             </div>
           ))}
@@ -600,7 +608,7 @@ export function DropView({
         <div className="drop-search">
           <Search size={14} style={{ color: 'var(--faint)' }} />
           <input
-            placeholder="搜索文件名、备注、来源设备或 SHA-256…"
+            placeholder={t('drop.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -615,9 +623,9 @@ export function DropView({
             <div className="seg" style={{ marginRight: 6 }}>
               {(
                 [
-                  ['all', '全部'],
-                  ['mine', '仅自己'],
-                  ['family', '家庭共享'],
+                  ['all', t('drop.scopeAll')],
+                  ['mine', t('drop.scopeMine')],
+                  ['family', t('drop.scopeFamily')],
                 ] as const
               ).map(([s, lbl]) => (
                 <button
@@ -631,14 +639,14 @@ export function DropView({
               ))}
             </div>
           )}
-          {KIND_TABS.map((t) => (
+          {kindTabs.map((kt) => (
             <button
-              key={t.id}
+              key={kt.id}
               type="button"
-              className={`drop-tab${kind === t.id ? ' on' : ''}`}
-              onClick={() => setKind(t.id)}
+              className={`drop-tab${kind === kt.id ? ' on' : ''}`}
+              onClick={() => setKind(kt.id)}
             >
-              {t.label}
+              {kt.label}
             </button>
           ))}
         </div>
@@ -647,12 +655,12 @@ export function DropView({
       <div className="drop-list">
         {loading ? (
           <div className="drop-empty">
-            <Loader2 size={20} className="spin" /> 正在加载中转站文件…
+            <Loader2 size={20} className="spin" /> {t('drop.loading')}
           </div>
         ) : items.length === 0 ? (
           <div className="drop-empty">
             <Paperclip size={26} style={{ opacity: 0.4 }} />
-            <div>{query || kind !== 'all' ? '没有匹配的文件' : '中转站还是空的 — 在任意设备拷贝一个文件上来试试'}</div>
+            <div>{query || kind !== 'all' ? t('drop.emptyFiltered') : t('drop.emptyAll')}</div>
           </div>
         ) : (
           items.map((item) => {
@@ -702,42 +710,42 @@ export function DropView({
                           type="button"
                           className={`fam-pill ${item.visibility === 'family' ? 'edit' : 'private'}`}
                           onClick={() => void handleToggleVisibility(item)}
-                          title="点击切换私密 / 家庭共享"
+                          title={t('drop.toggleVisTitle')}
                         >
                           <Users size={11} />
-                          {item.visibility === 'family' ? '家庭共享' : '仅自己'}
+                          {item.visibility === 'family' ? t('drop.pillFamily') : t('drop.pillPrivate')}
                         </button>
                       ) : item.visibility === 'family' ? (
                         <span className="fam-pill edit">
                           <Users size={11} />
-                          家庭共享 · 来自 {item.owner_name || '成员'}
+                          {t('drop.pillFamilyFrom', { name: item.owner_name || t('drop.defaultMember') })}
                         </span>
                       ) : null
                     )}
                     <span className={`drop-badge${item.pinned ? ' is-pin' : ''}`}>
-                      {formatExpiry(item.expires_at, item.pinned)}
+                      {formatExpiry(item.expires_at, item.pinned, t)}
                     </span>
                   </div>
 
                   <div className="drop-meta mono">
                     <span>{formatBytes(item.size)}</span>
                     <span>·</span>
-                    <span>{item.source_device || '未知设备'}</span>
+                    <span>{item.source_device || t('drop.unknownDevice')}</span>
                     <span>·</span>
                     <span>{formatTimeShort(item.created_at)}</span>
                     <span>·</span>
                     <button
                       type="button"
                       className="drop-sha-btn"
-                      title={`点击复制完整 SHA-256：${item.sha256}`}
+                      title={t('drop.copyShaTitle', { sha: item.sha256 })}
                       onClick={() => {
                         void copyTextSafely(item.sha256);
-                        onToast('已复制完整 SHA-256 指纹');
+                        onToast(t('drop.copiedShaToast'));
                       }}
                     >
                       sha256:{item.sha256.slice(0, 10)}
                     </button>
-                    {item.download_count > 0 && <span>· 下载 {item.download_count} 次</span>}
+                    {item.download_count > 0 && <span>{t('drop.downloadCount', { count: item.download_count })}</span>}
                   </div>
 
                   {editingNoteId === item.id ? (
@@ -745,7 +753,7 @@ export function DropView({
                       <input
                         autoFocus
                         value={editingNoteText}
-                        placeholder="添加一句备注（如用途或接收设备）"
+                        placeholder={t('drop.notePlaceholder')}
                         onChange={(e) => setEditingNoteText(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') void handleSaveNote(item);
@@ -753,10 +761,10 @@ export function DropView({
                         }}
                       />
                       <button type="button" className="btn-ghost" onClick={() => void handleSaveNote(item)}>
-                        <Check size={13} /> 保存
+                        <Check size={13} /> {t('drop.saveBtn')}
                       </button>
                       <button type="button" className="btn-ghost" onClick={() => setEditingNoteId(null)}>
-                        取消
+                        {t('drop.cancelBtn')}
                       </button>
                     </div>
                   ) : canModify ? (
@@ -766,9 +774,9 @@ export function DropView({
                         setEditingNoteId(item.id);
                         setEditingNoteText(item.note || '');
                       }}
-                      title="点击编辑备注"
+                      title={t('drop.editNoteTitle')}
                     >
-                      {item.note ? item.note : <span style={{ color: 'var(--faint)' }}>+ 添加备注…</span>}
+                      {item.note ? item.note : <span style={{ color: 'var(--faint)' }}>{t('drop.addNotePlaceholder')}</span>}
                     </div>
                   ) : item.note ? (
                     <div className="drop-note" style={{ cursor: 'default' }}>
@@ -784,10 +792,10 @@ export function DropView({
                       className="btn-red"
                       disabled={isBusy}
                       onClick={() => void handleCopyFileToClipboard(item)}
-                      title="校验下载后直接写入系统剪贴板，可在 Finder/资源管理器粘贴"
+                      title={t('drop.copyClipboardTitle')}
                     >
                       {isBusy ? <Loader2 size={13} className="spin" /> : <ClipboardCopy size={13} />}
-                      复制文件
+                      {t('drop.copyFileBtn')}
                     </button>
                   )}
                   <button
@@ -795,20 +803,20 @@ export function DropView({
                     className={isDesktop ? 'btn-ghost' : 'btn-red'}
                     disabled={isBusy}
                     onClick={() => void handleDownloadSave(item)}
-                    title="校验字节长度与 SHA-256 后保存"
+                    title={t('drop.downloadTitle')}
                   >
                     {isBusy && !isDesktop ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
-                    {isDesktop ? '另存为' : '校验下载'}
+                    {isDesktop ? t('drop.saveAsBtn') : t('drop.verifiedDownloadBtn')}
                   </button>
                   <button
                     type="button"
                     className="btn-ghost"
                     disabled={isBusy}
                     onClick={() => onSendToNote(item)}
-                    title="快捷发送到笔记（图片与普通文件均支持）"
+                    title={t('drop.sendToNoteTitle')}
                   >
                     <FilePlus2 size={13} />
-                    发到笔记
+                    {t('drop.sendToNoteBtn')}
                   </button>
                   {canModify && (
                     <>
@@ -816,7 +824,7 @@ export function DropView({
                         type="button"
                         className="icon-btn"
                         onClick={() => void handleTogglePin(item)}
-                        title={item.pinned ? '改为 7 天后过期' : '设为永久保留'}
+                        title={item.pinned ? t('drop.pinTitleUnpin') : t('drop.pinTitlePin')}
                       >
                         {item.pinned ? <PinOff size={15} /> : <Pin size={15} />}
                       </button>
@@ -824,7 +832,7 @@ export function DropView({
                         type="button"
                         className="icon-btn"
                         onClick={() => void openShareModal(item)}
-                        title="生成临时外链 / 阅后即焚链接"
+                        title={t('drop.shareBtnTitle')}
                       >
                         <Share2 size={15} />
                       </button>
@@ -832,7 +840,7 @@ export function DropView({
                         type="button"
                         className="icon-btn"
                         onClick={() => void handleDelete(item)}
-                        title="从服务器删除"
+                        title={t('drop.deleteTitle')}
                       >
                         <Trash2 size={15} />
                       </button>
@@ -854,14 +862,14 @@ export function DropView({
                 <X size={16} />
               </button>
             </div>
-            <h3 style={{ marginTop: 6, wordBreak: 'break-all' }}>分享：{shareTarget.orig_name}</h3>
+            <h3 style={{ marginTop: 6, wordBreak: 'break-all' }}>{t('drop.shareTitle', { name: shareTarget.orig_name })}</h3>
             <p className="modal-sub">
-              生成无需登录的临时取件链接（支持 1 次下载即焚、到期自动失效与浏览器端 SHA-256 核对）。
+              {t('drop.shareDesc')}
             </p>
 
             {shareLoading ? (
               <div style={{ padding: '18px 0', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--muted)' }}>
-                <Loader2 size={15} className="spin" /> 正在处理…
+                <Loader2 size={15} className="spin" /> {t('drop.shareBusy')}
               </div>
             ) : shareInfo ? (
               <div style={{ marginTop: 14, display: 'grid', gap: 10 }}>
@@ -874,40 +882,40 @@ export function DropView({
                       onClick={() => {
                         if (!resolvedShareUrl) return;
                         void copyTextSafely(resolvedShareUrl);
-                        onToast('已复制临时取件链接');
+                        onToast(t('drop.copiedShareUrlToast'));
                       }}
                     >
-                      <Link2 size={13} /> 复制链接
+                      <Link2 size={13} /> {t('drop.copyLinkBtn')}
                     </button>
                     <button
                       type="button"
                       className="btn-ghost"
-                      title="在浏览器打开取件页"
+                      title={t('drop.previewTitle')}
                       onClick={async () => {
                         if (!resolvedShareUrl) return;
                         try {
                           await openExternalUrl(resolvedShareUrl);
                         } catch (e) {
-                          onToast(e instanceof Error ? e.message : '打开预览链接失败');
+                          onToast(e instanceof Error ? e.message : t('drop.previewFailed'));
                         }
                       }}
                     >
-                      <ExternalLink size={13} /> 预览
+                      <ExternalLink size={13} /> {t('drop.previewBtn')}
                     </button>
                   </div>
                 ) : (
                   <div className="drop-share-box" style={{ fontSize: 12, color: 'var(--muted)' }}>
-                    当前已存在有效外链（出于安全考虑，完整提取链接仅在创建时显示一次；如需新链接可撤销后重生成）。
+                    {t('drop.shareAlreadyExists')}
                   </div>
                 )}
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                  已下载 {shareInfo.download_count} 次
-                  {shareInfo.max_downloads !== null ? ` / 上限 ${shareInfo.max_downloads} 次` : '（不限次数）'}
-                  {shareInfo.expires_at ? ` · 有效期至 ${new Date(shareInfo.expires_at).toLocaleString()}` : ''}
+                  {t('drop.shareDownloaded', { count: shareInfo.download_count })}
+                  {shareInfo.max_downloads !== null ? t('drop.shareMaxCap', { max: shareInfo.max_downloads }) : t('drop.shareUnlimited')}
+                  {shareInfo.expires_at ? t('drop.shareExpiresAt', { time: formatDateTime(shareInfo.expires_at) }) : ''}
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="btn-ghost" onClick={() => void handleRevokeShare()}>
-                    撤销链接
+                    {t('drop.revokeLinkBtn')}
                   </button>
                 </div>
               </div>
@@ -915,38 +923,38 @@ export function DropView({
               <div style={{ marginTop: 14, display: 'grid', gap: 12 }}>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <label style={{ flex: 1, minWidth: 160, display: 'grid', gap: 4, fontSize: 12 }}>
-                    <span>有效期</span>
+                    <span>{t('drop.ttlLabel')}</span>
                     <select
                       className="st-input"
                       value={shareTtlHours}
                       onChange={(e) => setShareTtlHours(Number(e.target.value))}
                     >
-                      <option value={1}>1 小时</option>
-                      <option value={24}>24 小时</option>
-                      <option value={72}>3 天</option>
-                      <option value={168}>7 天</option>
+                      <option value={1}>{t('drop.ttl1h')}</option>
+                      <option value={24}>{t('drop.ttl24h')}</option>
+                      <option value={72}>{t('drop.ttl72h')}</option>
+                      <option value={168}>{t('drop.ttl168h')}</option>
                     </select>
                   </label>
                   <label style={{ flex: 1, minWidth: 160, display: 'grid', gap: 4, fontSize: 12 }}>
-                    <span>下载次数限制</span>
+                    <span>{t('drop.maxDlLabel')}</span>
                     <select
                       className="st-input"
                       value={shareMaxDownloads}
                       onChange={(e) => setShareMaxDownloads(e.target.value)}
                     >
-                      <option value="1">1 次（下载后即焚）</option>
-                      <option value="5">5 次</option>
-                      <option value="20">20 次</option>
-                      <option value="unlimited">不限次数</option>
+                      <option value="1">{t('drop.maxDl1')}</option>
+                      <option value="5">{t('drop.maxDl5')}</option>
+                      <option value="20">{t('drop.maxDl20')}</option>
+                      <option value="unlimited">{t('drop.maxDlUnlimited')}</option>
                     </select>
                   </label>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                   <button type="button" className="btn-ghost" onClick={() => setShareTarget(null)}>
-                    取消
+                    {t('drop.cancelBtn')}
                   </button>
                   <button type="button" className="btn-red" onClick={() => void handleCreateShare()}>
-                    <Share2 size={13} /> 生成取件链接
+                    <Share2 size={13} /> {t('drop.createShareBtn')}
                   </button>
                 </div>
               </div>

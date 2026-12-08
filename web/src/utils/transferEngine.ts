@@ -1,3 +1,4 @@
+import { tGlobal } from '../i18n';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -75,13 +76,13 @@ function xhrSend(opts: {
       resolve({ status: xhr.status, responseText: xhr.responseText || '' });
     };
     xhr.onerror = () => {
-      reject(new Error('网络请求连接中断'));
+      reject(new Error(tGlobal('upload.netInterrupted')));
     };
     xhr.onabort = () => {
-      reject(new Error('上传已取消'));
+      reject(new Error(tGlobal('upload.aborted')));
     };
     xhr.ontimeout = () => {
-      reject(new Error('上传请求超时'));
+      reject(new Error(tGlobal('upload.timeout')));
     };
     xhr.send(opts.body);
   });
@@ -261,14 +262,14 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
       stage,
     });
     if (stage === 'hashing') {
-      emitGlobal('hashing', 0, 0, '正在计算 SHA-256 校验指纹…');
+      emitGlobal('hashing', 0, 0, tGlobal('upload.hashing'));
     } else if (stage === 'transferring') {
       const capped = Math.min(99, pct);
-      emitGlobal('uploading', doneBytes, capped, '正在上传文件数据…');
+      emitGlobal('uploading', doneBytes, capped, tGlobal('upload.sendingData'));
     } else if (stage === 'verifying') {
-      emitGlobal('saving', totalBytes, 99, '服务端校验并加密保存中…');
+      emitGlobal('saving', totalBytes, 99, tGlobal('upload.saving'));
     } else if (stage === 'done') {
-      emitGlobal('done', totalBytes, 100, '校验通过，上传完成');
+      emitGlobal('done', totalBytes, 100, tGlobal('upload.doneMsg'));
     }
   };
 
@@ -488,7 +489,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
     }
     return completeResp.attachment as T;
   } catch (err) {
-    emitGlobal('error', 0, 0, err instanceof Error ? err.message : '上传失败', false);
+    emitGlobal('error', 0, 0, err instanceof Error ? err.message : tGlobal('upload.failed'), false);
     throw err;
   }
 }
@@ -542,7 +543,7 @@ export async function downloadVerifiedBytes(
         const part = new Uint8Array(ab);
         const expectedPartLen = end - offset + 1;
         if (res.status === 206 && part.byteLength !== expectedPartLen) {
-          throw new Error(`分片长度异常：预期 ${expectedPartLen} 字节，实际 ${part.byteLength} 字节`);
+          throw new Error(tGlobal('upload.partLengthMismatch', { expected: expectedPartLen, actual: part.byteLength }));
         }
         return { status: res.status, part };
       }, 4, 1000);
@@ -569,13 +570,13 @@ export async function downloadVerifiedBytes(
       if (hdrSize) {
         const n = Number(hdrSize.trim());
         if (Number.isFinite(n) && buf.byteLength !== n) {
-          throw new Error(`下载大小校验失败：预期 ${n} 字节，实际 ${buf.byteLength} 字节`);
+          throw new Error(tGlobal('upload.downloadSizeMismatch', { expected: n, actual: buf.byteLength }));
         }
       }
       if (hdrSha && /^[0-9a-f]{64}$/.test(hdrSha)) {
         const actual = await sha256Hex(buf);
         if (actual !== hdrSha) {
-          throw new Error('下载内容 SHA-256 与响应头不一致，可能发生网络损坏');
+          throw new Error(tGlobal('upload.downloadShaMismatch'));
         }
       }
       return buf;
@@ -584,13 +585,16 @@ export async function downloadVerifiedBytes(
 
   emit(bytes.byteLength, 'verifying');
   if (expectedSize !== undefined && expectedSize > 0 && bytes.byteLength !== expectedSize) {
-    throw new Error(`文件字节数校验失败：预期 ${expectedSize} 字节，实际 ${bytes.byteLength} 字节`);
+    throw new Error(tGlobal('upload.fileSizeMismatch', { expected: expectedSize, actual: bytes.byteLength }));
   }
   if (expectedSha256 && /^[0-9a-f]{64}$/i.test(expectedSha256)) {
     const actualSha = await sha256Hex(bytes);
     if (actualSha !== expectedSha256.toLowerCase()) {
       throw new Error(
-        `文件 SHA-256 校验失败（预期 ${expectedSha256.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`,
+        tGlobal('upload.fileShaMismatch', {
+          expected: expectedSha256.slice(0, 12),
+          actual: actualSha.slice(0, 12),
+        }),
       );
     }
   }

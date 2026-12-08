@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { Check, Copy, Download, File as FileIcon, Inbox, KeyRound, Loader2, Lock, RefreshCw, Shield } from 'lucide-react';
 import { api, AttachmentMeta, DecryptedVaultItem } from '../api/client';
 import { decryptBinary } from '../crypto/vaultCrypto';
+import { tGlobal, useI18n } from '../i18n';
 import {
   isNativeApp,
   nativeDownloadAndSave,
@@ -92,13 +93,14 @@ function SaveToDropButton({
   meta: AttachmentMeta;
   onSave: (sha256: string, meta: AttachmentMeta) => Promise<'saved' | 'exists' | 'cancelled' | void>;
 }) {
+  const { t } = useI18n();
   const [state, setState] = useState<'idle' | 'saving' | 'done'>('idle');
   return (
     <button
       type="button"
       className="f-dl f-drop-btn"
       disabled={state === 'saving'}
-      title="保存到文件中转站（默认保留 7 天）"
+      title={t('md.saveToDropTitle')}
       onClick={async (e) => {
         e.stopPropagation();
         if (state === 'saving') return;
@@ -123,7 +125,7 @@ function SaveToDropButton({
       ) : (
         <Inbox size={13} />
       )}
-      {state === 'saving' ? '转存中…' : state === 'done' ? '已存中转站' : '存中转站'}
+      {state === 'saving' ? t('md.savingToDrop') : state === 'done' ? t('md.savedToDrop') : t('md.saveToDropShort')}
     </button>
   );
 }
@@ -141,6 +143,7 @@ function SmartImage({
   height?: number;
   onClick: () => void;
 }) {
+  const { t } = useI18n();
   const alreadyLoaded = isNormalImageLoaded(src);
   const [loaded, setLoaded] = useState(alreadyLoaded);
   const [failed, setFailed] = useState(false);
@@ -172,10 +175,10 @@ function SmartImage({
       className={`img-stage${loaded ? ' is-loaded' : ''}${failed ? ' is-error' : ''}`}
       style={aspectStyle}
     >
-      {!loaded && !failed && <ImageBreathingLoader label="正在显影图片…" />}
+      {!loaded && !failed && <ImageBreathingLoader label={t('ed.developingImg')} />}
       {failed && (
         <div className="img-error">
-          <span>图片加载失败</span>
+          <span>{t('ed.imgLoadFailed')}</span>
           <button
             type="button"
             className="btn-ghost"
@@ -186,7 +189,7 @@ function SmartImage({
               setRetrySeq((v) => v + 1);
             }}
           >
-            <RefreshCw size={12} /> 重新加载
+            <RefreshCw size={12} /> {t('ed.reload')}
           </button>
         </div>
       )}
@@ -236,6 +239,7 @@ function E2eeAttachmentView({
   ) => Promise<'saved' | 'exists' | 'cancelled' | void>;
   onRequestVaultUnlock?: () => void;
 }) {
+  const { t } = useI18n();
   const [blobUrl, setBlobUrl] = useState<string | null>(() => getCachedE2eeImageUrl(sha));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -269,7 +273,7 @@ function E2eeAttachmentView({
         if (alive) setBlobUrl(url);
       })
       .catch((e) => {
-        if (alive) setErr(e instanceof Error ? e.message : '附件解密失败');
+        if (alive) setErr(e instanceof Error ? e.message : t('md.attDecryptFailed'));
       })
       .finally(() => {
         if (alive) setBusy(false);
@@ -278,7 +282,7 @@ function E2eeAttachmentView({
     return () => {
       alive = false;
     };
-  }, [sha, meta.e2ee, meta.is_image, meta.enc_nonce, meta.mime, vaultKey, retrySeq]);
+  }, [sha, meta.e2ee, meta.is_image, meta.enc_nonce, meta.mime, vaultKey, retrySeq, t]);
 
   const handleDownloadDecrypted = async () => {
     if (!vaultKey) {
@@ -294,7 +298,7 @@ function E2eeAttachmentView({
       copy.set(plain);
       await saveFile(new Blob([copy.buffer], { type: meta.mime }), meta.orig_name);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '附件解密下载失败');
+      setErr(e instanceof Error ? e.message : t('md.attDecryptDownloadFailed'));
     } finally {
       setBusy(false);
     }
@@ -306,10 +310,10 @@ function E2eeAttachmentView({
         <span className="f-ico"><Lock size={16} /></span>
         <div className="f-meta">
           <div className="f-name">{meta.orig_name}</div>
-          <div className="f-sub">E2EE 加密附件 · 解锁保险库后可解密{meta.is_image ? '预览' : '下载'}</div>
+          <div className="f-sub">{meta.is_image ? t('md.e2eeLockedPreview') : t('md.e2eeLockedDownload')}</div>
         </div>
         <button type="button" className="btn-ghost" onClick={onRequestVaultUnlock}>
-          解锁查看
+          {t('md.unlockToView')}
         </button>
       </div>
     );
@@ -327,7 +331,7 @@ function E2eeAttachmentView({
                 className="btn-ghost"
                 onClick={() => setRetrySeq((v) => v + 1)}
               >
-                <RefreshCw size={12} /> 重新解密
+                <RefreshCw size={12} /> {t('ed.retryDecrypt')}
               </button>
             </div>
           </div>
@@ -342,7 +346,7 @@ function E2eeAttachmentView({
       return (
         <figure>
           <div className="img-stage">
-            <ImageBreathingLoader label={busy ? '正在解密私密图片…' : '准备解密…'} />
+            <ImageBreathingLoader label={busy ? t('ed.decryptingImg') : t('ed.preparingDecrypt')} />
           </div>
           <figcaption>
             <span>{alt || meta.orig_name} · E2EE</span>
@@ -397,7 +401,7 @@ function E2eeAttachmentView({
         )}
         <button type="button" className="f-dl" disabled={busy} onClick={() => void handleDownloadDecrypted()}>
           <Download size={13} />
-          {busy ? '解密中…' : '解密下载'}
+          {busy ? t('md.decryptingAction') : t('md.decryptDownload')}
         </button>
       </div>
     </div>
@@ -421,16 +425,17 @@ function SecretRefCard({
   onOpenVaultItem?: (id: string) => void;
   onCopySecret?: (value: string, label: string) => void;
 }) {
+  const { t } = useI18n();
   if (!vaultKey) {
     return (
       <div className="secret-card locked" data-line={lineNo}>
         <span className="sc-ico"><Lock size={16} /></span>
         <div className="sc-main">
-          <div className="sc-title">已加密引用 · secret:{itemId.slice(0, 8)}</div>
-          <div className="sc-sub">正文仅保存条目 ID，解锁保险库后在本地解密字段</div>
+          <div className="sc-title">{t('md.secretEncryptedTitle', { id: itemId.slice(0, 8) })}</div>
+          <div className="sc-sub">{t('md.secretEncryptedSub')}</div>
         </div>
         <button type="button" className="btn-red" style={{ height: 30 }} onClick={onRequestVaultUnlock}>
-          <Shield size={13} /> 解锁保险库
+          <Shield size={13} /> {t('md.unlockVault')}
         </button>
       </div>
     );
@@ -442,8 +447,8 @@ function SecretRefCard({
       <div className="secret-card locked" data-line={lineNo}>
         <span className="sc-ico"><KeyRound size={16} /></span>
         <div className="sc-main">
-          <div className="sc-title">未找到引用条目 ({itemId})</div>
-          <div className="sc-sub">该条目可能已移入保险库回收站或被删除</div>
+          <div className="sc-title">{t('md.secretNotFoundTitle', { id: itemId })}</div>
+          <div className="sc-sub">{t('md.secretNotFoundSub')}</div>
         </div>
       </div>
     );
@@ -478,7 +483,7 @@ function SecretRefCard({
             className="sc-btn"
             onClick={() => onCopySecret?.(secretField.v, `${item.payload.title} · ${secretField.k}`)}
           >
-            <Copy size={12} /> 复制{secretField.k}
+            <Copy size={12} /> {t('md.copyField', { field: secretField.k })}
           </button>
         )}
         <button
@@ -486,7 +491,7 @@ function SecretRefCard({
           className="btn-ghost"
           onClick={() => onOpenVaultItem?.(item.id)}
         >
-          打开保险库
+          {t('md.openVault')}
         </button>
       </div>
     </div>
@@ -552,12 +557,12 @@ function renderInlineParagraphWithFiles(
               onClick={() => void nativeDownloadAndSave(`/a/${sha}`, name)}
             >
               <Download size={13} />
-              下载
+              {tGlobal('md.download')}
             </button>
           ) : (
             <a className="f-dl" href={dlUrl} download={name}>
               <Download size={13} />
-              下载
+              {tGlobal('md.download')}
             </a>
           )}
         </div>
@@ -587,6 +592,7 @@ export function MarkdownPreview({
   onRequestVaultUnlock,
   onOpenVaultItem,
 }: Props) {
+  const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -650,7 +656,7 @@ export function MarkdownPreview({
           <pre key={`pre-${startLine}`} data-line={startLine}>
             <span className="pre-head">
               {lang && <span>{lang}</span>}
-              <button type="button" onClick={() => onCopy(code)} title="复制代码">
+              <button type="button" onClick={() => onCopy(code)} title={t('md.copyCode')}>
                 <Copy size={12} />
               </button>
             </span>
@@ -726,12 +732,12 @@ export function MarkdownPreview({
                     onClick={() => void nativeDownloadAndSave(`/a/${sha}`, meta.orig_name)}
                   >
                     <Download size={13} />
-                    下载
+                    {t('md.download')}
                   </button>
                 ) : (
                   <a className="f-dl" href={dlUrl} download={meta.orig_name}>
                     <Download size={13} />
-                    下载
+                    {t('md.download')}
                   </a>
                 )}
               </div>
@@ -791,7 +797,7 @@ export function MarkdownPreview({
               onClick={() =>
                 onOpenLightbox({
                   url: src,
-                  alt: alt || '外链图片',
+                  alt: alt || t('ed.externalImageFallback'),
                   source: { kind: 'external' },
                 })
               }
@@ -978,7 +984,7 @@ export function MarkdownPreview({
         }
       }}
     >
-      {bodyMd.trim() ? nodes : <p style={{ color: 'var(--faint)' }}>{readOnly ? '该笔记暂无正文内容。' : '空白笔记 —— 双击或按 ⌘/ 开始书写。'}</p>}
+      {bodyMd.trim() ? nodes : <p style={{ color: 'var(--faint)' }}>{readOnly ? t('md.emptyReadOnly') : t('md.emptyEditable')}</p>}
     </div>
   );
 }

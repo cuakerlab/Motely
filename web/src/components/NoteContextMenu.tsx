@@ -20,6 +20,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { Notebook, NoteSummary } from '../api/client';
+import { useI18n } from '../i18n';
 
 interface Props {
   x: number;
@@ -76,6 +77,7 @@ export function NoteContextMenu({
   onRevokeAiGrants,
   onDelete,
 }: Props) {
+  const { t, notebookLabel } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y, openLeft: false });
   const [subOpen, setSubOpen] = useState(false);
@@ -133,13 +135,13 @@ export function NoteContextMenu({
     >
       <div className="ctx-head mono">
         {note.is_locked ? '🔒 ' : ''}
-        {(note.title || '无标题').slice(0, 26)}
+        {(note.title || t('note.untitled')).slice(0, 26)}
       </div>
 
       {isActive && mode === 'edit' ? (
         <button type="button" className="ctx-item" onClick={() => run(onTogglePreview)}>
           <Eye size={14} />
-          <span>切换到预览</span>
+          <span>{t('ctx.switchToPreview')}</span>
           <span className="ctx-kbd">⌘/</span>
         </button>
       ) : (
@@ -148,10 +150,10 @@ export function NoteContextMenu({
           className="ctx-item"
           disabled={!online || !canEdit}
           onClick={() => run(onOpenEdit)}
-          title={!canEdit ? '只读共享笔记，仅作者可编辑' : undefined}
+          title={!canEdit ? t('ctx.readOnlyTip') : undefined}
         >
           <Edit3 size={14} />
-          <span>{isActive ? '进入编辑' : canEdit ? '打开并编辑' : '查看（只读）'}</span>
+          <span>{isActive ? t('ctx.enterEdit') : canEdit ? t('ctx.openAndEdit') : t('ctx.viewReadOnly')}</span>
           {isActive && canEdit && <span className="ctx-kbd">⌘/</span>}
         </button>
       )}
@@ -163,7 +165,7 @@ export function NoteContextMenu({
         onClick={() => run(onNewNote)}
       >
         <FilePlus2 size={14} />
-        <span>新建笔记</span>
+        <span>{t('ctx.newNote')}</span>
         <span className="ctx-kbd">⌘N</span>
       </button>
 
@@ -176,7 +178,7 @@ export function NoteContextMenu({
         onClick={() => run(onTogglePin)}
       >
         <Pin size={14} />
-        <span>{note.pinned ? '取消置顶' : '置顶笔记'}</span>
+        <span>{note.pinned ? t('ctx.unpin') : t('ctx.pin')}</span>
       </button>
 
       <div
@@ -191,7 +193,7 @@ export function NoteContextMenu({
           onClick={() => setSubOpen((v) => !v)}
         >
           <Book size={14} />
-          <span>移动到笔记本</span>
+          <span>{t('ctx.moveToNotebook')}</span>
           <ChevronRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
         </button>
         {subOpen && online && isOwnerNote && (
@@ -206,7 +208,7 @@ export function NoteContextMenu({
                   onClick={() => run(() => onMoveNotebook(nb.id))}
                 >
                   <Check size={13} style={{ opacity: current ? 1 : 0, color: 'var(--red)' }} />
-                  <span>{nb.name}</span>
+                  <span>{notebookLabel(nb)}</span>
                 </button>
               );
             })}
@@ -221,7 +223,7 @@ export function NoteContextMenu({
         onClick={() => run(onDuplicate)}
       >
         <Files size={14} />
-        <span>创建笔记副本</span>
+        <span>{t('ctx.duplicateNote')}</span>
       </button>
 
       <div className="ctx-sep" />
@@ -231,10 +233,10 @@ export function NoteContextMenu({
         className="ctx-item"
         disabled={!online || !isOwnerNote}
         onClick={() => run(onToggleLock)}
-        title={!isOwnerNote ? '仅作者本人可上锁为私密笔记' : undefined}
+        title={!isOwnerNote ? t('ctx.ownerLockTip') : undefined}
       >
         {note.is_locked ? <Unlock size={14} /> : <Lock size={14} />}
-        <span>{note.is_locked ? '解除 E2EE 上锁' : '上锁为私密笔记 (E2EE)'}</span>
+        <span>{note.is_locked ? t('ctx.unlockE2ee') : t('ctx.lockE2ee')}</span>
       </button>
 
       <button
@@ -242,32 +244,32 @@ export function NoteContextMenu({
         className="ctx-item"
         disabled={!online || note.is_locked}
         onClick={() => run(onOpenHistory)}
-        title={note.is_locked ? '私密笔记不保留明文历史' : undefined}
+        title={note.is_locked ? t('ctx.lockedHistoryTip') : undefined}
       >
         <Clock size={14} />
-        <span>查看版本历史</span>
+        <span>{t('ctx.viewHistory')}</span>
       </button>
 
       <div className="ctx-sep" />
 
       <button type="button" className="ctx-item" onClick={() => run(onCopyTitle)}>
         <Copy size={14} />
-        <span>复制标题</span>
+        <span>{t('ctx.copyTitle')}</span>
       </button>
 
       <button type="button" className="ctx-item" onClick={() => run(onCopyMarkdown)}>
         <Copy size={14} />
-        <span>复制 Markdown</span>
+        <span>{t('ctx.copyMarkdown')}</span>
       </button>
 
       <button type="button" className="ctx-item" onClick={() => run(onExportMarkdown)}>
         <Download size={14} />
-        <span>导出为 .md 文件</span>
+        <span>{t('ctx.exportMd')}</span>
       </button>
 
       <button type="button" className="ctx-item" onClick={() => run(onShareNote)}>
         <Share2 size={14} />
-        <span>分享笔记…</span>
+        <span>{t('ctx.shareNote')}</span>
       </button>
 
       <div className="ctx-sep" />
@@ -277,10 +279,10 @@ export function NoteContextMenu({
         className="ctx-item"
         disabled={!online || note.is_locked || (!isOwnerNote && !canEdit)}
         onClick={() => run(onCopyAiCollaboratePrompt)}
-        title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '生成专属链接与 AI 协作提示词'}
+        title={note.is_locked ? t('ctx.lockedAiTip') : t('ctx.aiPromptTip')}
       >
         <Sparkles size={14} />
-        <span>复制 AI 协作提示词（含链接）</span>
+        <span>{t('ctx.copyAiPrompt')}</span>
       </button>
 
       <button
@@ -288,10 +290,10 @@ export function NoteContextMenu({
         className="ctx-item"
         disabled={!online || note.is_locked || (!isOwnerNote && !canEdit)}
         onClick={() => run(onCopyAiCollaborateLink)}
-        title={note.is_locked ? '已上锁私密笔记禁止 AI 访问' : '仅复制含单篇授权码的协作链接'}
+        title={note.is_locked ? t('ctx.lockedAiTip') : t('ctx.aiLinkTip')}
       >
         <Link2 size={14} />
-        <span>复制 AI 协作链接</span>
+        <span>{t('ctx.copyAiLink')}</span>
       </button>
 
       <button
@@ -301,7 +303,7 @@ export function NoteContextMenu({
         onClick={() => run(onRevokeAiGrants)}
       >
         <ShieldOff size={14} />
-        <span>撤销本文 AI 协作授权</span>
+        <span>{t('ctx.revokeAiGrants')}</span>
       </button>
 
       <div className="ctx-sep" />
@@ -311,10 +313,10 @@ export function NoteContextMenu({
         className="ctx-item danger"
         disabled={!online || !canDelete}
         onClick={() => run(onDelete)}
-        title={!canDelete ? '仅笔记作者或家庭管理员可删除' : undefined}
+        title={!canDelete ? t('ctx.deletePermTip') : undefined}
       >
         <Trash2 size={14} />
-        <span>移入回收站</span>
+        <span>{t('ctx.moveToTrash')}</span>
       </button>
     </div>
   );

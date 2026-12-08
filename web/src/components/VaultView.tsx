@@ -33,6 +33,7 @@ import {
   generatePassword,
 } from '../crypto/vaultCrypto';
 import { TotpLiveRow } from './TotpLiveRow';
+import { useI18n } from '../i18n';
 
 interface Props {
   vaultMeta: VaultKeysResponse | null;
@@ -46,16 +47,6 @@ interface Props {
   onCopySecret: (value: string, label: string) => void;
   onToast: (msg: string) => void;
 }
-
-const CATS: Array<[VaultItemType | 'all', string]> = [
-  ['all', '全部'],
-  ['login', '登录'],
-  ['card', '银行卡'],
-  ['wifi', 'Wi‑Fi'],
-  ['key', '服务器'],
-  ['apikey', 'API Key'],
-  ['note', '安全笔记'],
-];
 
 const TYPE_EN: Record<VaultItemType, string> = {
   login: 'LOGIN',
@@ -92,6 +83,19 @@ export function VaultView({
   onCopySecret,
   onToast,
 }: Props) {
+  const { t, formatDateTime } = useI18n();
+  const cats: Array<[VaultItemType | 'all', string]> = useMemo(
+    () => [
+      ['all', t('vault.cat.all')],
+      ['login', t('vault.cat.login')],
+      ['card', t('vault.cat.card')],
+      ['wifi', t('vault.cat.wifi')],
+      ['key', t('vault.cat.key')],
+      ['apikey', t('vault.cat.apikey')],
+      ['note', t('vault.cat.note')],
+    ],
+    [t],
+  );
   const [cat, setCat] = useState<VaultItemType | 'all'>('all');
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(focusItemId);
@@ -101,18 +105,18 @@ export function VaultView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | 'new' | null>(null);
-  const [draft, setDraft] = useState<VaultItemPayload>({
+  const [draft, setDraft] = useState<VaultItemPayload>(() => ({
     type: 'login',
     title: '',
     sub: '',
     url: '',
     fields: [
-      { k: '用户名', v: '', secret: false },
-      { k: '密码', v: '', secret: true },
+      { k: t('vault.field.username'), v: '', secret: false },
+      { k: t('vault.field.password'), v: '', secret: true },
     ],
     totp_secret: '',
     notes: '',
-  });
+  }));
   const [saving, setSaving] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
@@ -211,8 +215,8 @@ export function VaultView({
       sub: '',
       url: '',
       fields: [
-        { k: '账号', v: '', secret: false },
-        { k: '密码', v: '', secret: true },
+        { k: t('vault.field.account'), v: '', secret: false },
+        { k: t('vault.field.password'), v: '', secret: true },
       ],
       totp_secret: '',
       notes: '',
@@ -237,7 +241,7 @@ export function VaultView({
   const handleSaveDraft = async () => {
     if (!vaultKey) return;
     if (!draft.title.trim()) {
-      onToast('请填写条目标题');
+      onToast(t('vault.titleRequired'));
       return;
     }
     setSaving(true);
@@ -270,7 +274,7 @@ export function VaultView({
         onItemsChanged([created, ...items]);
         setSelectedId(created.id);
         setEditingId(null);
-        onToast('条目已加密保存');
+        onToast(t('vault.savedToast'));
       } else if (editingId) {
         const cur = items.find((i) => i.id === editingId);
         if (!cur) return;
@@ -286,10 +290,10 @@ export function VaultView({
         };
         onItemsChanged(items.map((i) => (i.id === cur.id ? updated : i)));
         setEditingId(null);
-        onToast(`已更新至 v${updated.version}`);
+        onToast(t('vault.updatedVerToast', { ver: updated.version }));
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '保存失败');
+      onToast(e instanceof Error ? e.message : t('vault.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -336,7 +340,7 @@ export function VaultView({
           </div>
           <button className="btn-red" style={{ height: 44, padding: '0 26px', marginTop: 20 }} onClick={onOpenUnlockModal}>
             <Shield size={16} />
-            {initialized ? '解锁密码保险库' : '初始化密码保险库'}
+            {initialized ? t('vault.unlockAction') : t('vault.initAction')}
           </button>
           <div className="vl-meta mono">
             PBKDF2-SHA256 · EXTRACTABLE=FALSE · AUTO-LOCK 5 MIN
@@ -356,13 +360,13 @@ export function VaultView({
         <div className="vh">
           <div className="vh-top" data-tauri-drag-region>
             <span className="vh-title">VAULT</span>
-            <span className="autolock mono" title="无操作自动锁定">
+            <span className="autolock mono" title={t('vault.autoLockTitle')}>
               <i className="lock-dot" />
               {fmtMMSS(idleLeftSec)}
             </span>
             <button
               className="icon-btn"
-              title="强密码生成器"
+              title={t('vault.genToolTitle')}
               onClick={() => {
                 setGenValue(generatePassword(genOpts));
                 setGenOpen(true);
@@ -372,7 +376,7 @@ export function VaultView({
             </button>
             <button
               className={`icon-btn${showTrash ? ' active' : ''}`}
-              title="保险库回收站"
+              title={t('vault.trashToolTitle')}
               onClick={() => {
                 const next = !showTrash;
                 setShowTrash(next);
@@ -385,23 +389,23 @@ export function VaultView({
             >
               <Trash2 size={15} />
             </button>
-            <button className="icon-btn" title="立即锁定 ⌘⇧L" onClick={onLock}>
+            <button className="icon-btn" title={t('vault.lockNowTitle')} onClick={onLock}>
               <Lock size={15} />
             </button>
-            <button className="icon-btn red" title="新建加密条目" onClick={startNew}>
+            <button className="icon-btn red" title={t('vault.newItemTitle')} onClick={startNew}>
               <Plus size={15} />
             </button>
           </div>
           <div className="vsearch">
             <Search size={14} />
             <input
-              placeholder="检索条目（仅在本地内存）"
+              placeholder={t('vault.searchPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
           <div className="cats">
-            {CATS.map(([k, lbl]) => (
+            {cats.map(([k, lbl]) => (
               <button
                 key={k}
                 className={`cat${cat === k ? ' on' : ''}`}
@@ -416,7 +420,7 @@ export function VaultView({
         <div className="v-items">
           {filtered.length === 0 ? (
             <div className="nl-empty">
-              {items.length === 0 ? '保险库还是空的，点击右上角 + 新建' : '没有匹配的条目'}
+              {items.length === 0 ? t('vault.emptyListHint') : t('vault.emptyFiltered')}
             </div>
           ) : (
             filtered.map((it) => (
@@ -456,55 +460,55 @@ export function VaultView({
               setEditingId(null);
             }}
           >
-            <ArrowLeft size={14} /> 返回列表
+            <ArrowLeft size={14} /> {t('vault.backToList')}
           </button>
         </div>
         {showTrash ? (
           <div className="vd-inner">
             <div className="k-label">// VAULT TRASH</div>
-            <h2 style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>保险库回收站</h2>
+            <h2 style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>{t('vault.trashTitle')}</h2>
             <p style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
-              删除条目仍以密文保留，可恢复或彻底清除（连同密文历史一并销毁）。
+              {t('vault.trashSubtitle')}
             </p>
             <div style={{ marginTop: 18, display: 'grid', gap: 10 }}>
               {trashItems.length === 0 ? (
-                <div className="nl-empty">回收站为空</div>
+                <div className="nl-empty">{t('vault.trashEmpty')}</div>
               ) : (
-                trashItems.map((t) => (
-                  <div key={t.id} className="trash-row">
+                trashItems.map((tItem) => (
+                  <div key={tItem.id} className="trash-row">
                     <div style={{ flex: 1 }}>
-                      <b>{t.payload.title}</b>
+                      <b>{tItem.payload.title}</b>
                       <div className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
-                        {TYPE_EN[t.payload.type]} · v{t.version}
+                        {TYPE_EN[tItem.payload.type]} · v{tItem.version}
                       </div>
                     </div>
                     <button
                       className="btn-ghost"
                       onClick={async () => {
-                        const rec = await api.restoreVaultItem(t.id);
+                        const rec = await api.restoreVaultItem(tItem.id);
                         const restored: DecryptedVaultItem = {
                           id: rec.id,
                           version: rec.version,
                           updated_at: rec.updated_at,
                           deleted_at: null,
-                          payload: t.payload,
+                          payload: tItem.payload,
                         };
                         onItemsChanged([restored, ...items]);
-                        setTrashItems((prev) => prev.filter((x) => x.id !== t.id));
-                        onToast('已恢复条目');
+                        setTrashItems((prev) => prev.filter((x) => x.id !== tItem.id));
+                        onToast(t('vault.restoredToast'));
                       }}
                     >
-                      <RotateCcw size={13} /> 恢复
+                      <RotateCcw size={13} /> {t('vault.restoreBtn')}
                     </button>
                     <button
                       className="btn-ghost danger"
                       onClick={async () => {
-                        await api.purgeVaultItem(t.id);
-                        setTrashItems((prev) => prev.filter((x) => x.id !== t.id));
-                        onToast('已彻底销毁密文');
+                        await api.purgeVaultItem(tItem.id);
+                        setTrashItems((prev) => prev.filter((x) => x.id !== tItem.id));
+                        onToast(t('vault.purgedCipherToast'));
                       }}
                     >
-                      彻底销毁
+                      {t('vault.purgeDestroyBtn')}
                     </button>
                   </div>
                 ))
@@ -515,25 +519,25 @@ export function VaultView({
           <div className="vd-inner">
             <div className="k-label">{editingId === 'new' ? '// NEW ITEM' : '// EDIT ITEM'}</div>
             <h2 style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>
-              {editingId === 'new' ? '新建加密条目' : '编辑加密条目'}
+              {editingId === 'new' ? t('vault.editHeaderNew') : t('vault.editHeaderEdit')}
             </h2>
             <div className="vf-form">
               <div className="vf-grid">
                 <label className="vf-field">
-                  <span>标题 *</span>
+                  <span>{t('vault.formTitle')}</span>
                   <input
                     value={draft.title}
                     onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                    placeholder="如：GitHub / 阿里云 Root"
+                    placeholder={t('vault.formTitlePh')}
                   />
                 </label>
                 <label className="vf-field">
-                  <span>类型</span>
+                  <span>{t('vault.formType')}</span>
                   <select
                     value={draft.type}
                     onChange={(e) => setDraft({ ...draft, type: e.target.value as VaultItemType })}
                   >
-                    {CATS.filter(([k]) => k !== 'all').map(([k, lbl]) => (
+                    {cats.filter(([k]) => k !== 'all').map(([k, lbl]) => (
                       <option key={k} value={k}>{lbl}</option>
                     ))}
                   </select>
@@ -541,15 +545,15 @@ export function VaultView({
               </div>
               <div className="vf-grid">
                 <label className="vf-field">
-                  <span>摘要 / 用户名（列表副标题）</span>
+                  <span>{t('vault.formSub')}</span>
                   <input
                     value={draft.sub || ''}
                     onChange={(e) => setDraft({ ...draft, sub: e.target.value })}
-                    placeholder="如：me@example.com"
+                    placeholder={t('vault.formSubPh')}
                   />
                 </label>
                 <label className="vf-field">
-                  <span>关联网址（可选）</span>
+                  <span>{t('vault.formUrl')}</span>
                   <input
                     value={draft.url || ''}
                     onChange={(e) => setDraft({ ...draft, url: e.target.value })}
@@ -559,18 +563,18 @@ export function VaultView({
               </div>
 
               <div className="vf-sec-head">
-                <span>自定义字段</span>
+                <span>{t('vault.formFields')}</span>
                 <button
                   type="button"
                   className="btn-ghost"
                   onClick={() =>
                     setDraft({
                       ...draft,
-                      fields: [...draft.fields, { k: '新字段', v: '', secret: false }],
+                      fields: [...draft.fields, { k: t('vault.field.newField'), v: '', secret: false }],
                     })
                   }
                 >
-                  <Plus size={12} /> 添加字段
+                  <Plus size={12} /> {t('vault.addField')}
                 </button>
               </div>
 
@@ -580,7 +584,7 @@ export function VaultView({
                     <input
                       style={{ width: 130 }}
                       value={f.k}
-                      placeholder="字段名"
+                      placeholder={t('vault.fieldNamePh')}
                       onChange={(e) => {
                         const next = [...draft.fields];
                         next[idx] = { ...f, k: e.target.value };
@@ -590,7 +594,7 @@ export function VaultView({
                     <input
                       style={{ flex: 1 }}
                       value={f.v}
-                      placeholder="字段值"
+                      placeholder={t('vault.fieldValuePh')}
                       onChange={(e) => {
                         const next = [...draft.fields];
                         next[idx] = { ...f, v: e.target.value };
@@ -601,14 +605,14 @@ export function VaultView({
                       <button
                         type="button"
                         className="btn-ghost"
-                        title="生成随机强密码填入"
+                        title={t('vault.fillRandomPwdTitle')}
                         onClick={() => {
                           const next = [...draft.fields];
                           next[idx] = { ...f, v: generatePassword(genOpts) };
                           setDraft({ ...draft, fields: next });
                         }}
                       >
-                        <RefreshCw size={12} /> 生成
+                        <RefreshCw size={12} /> {t('vault.generateBtn')}
                       </button>
                     )}
                     <label className="chk-mini">
@@ -621,7 +625,7 @@ export function VaultView({
                           setDraft({ ...draft, fields: next });
                         }}
                       />
-                      掩码
+                      {t('vault.maskLabel')}
                     </label>
                     <button
                       type="button"
@@ -637,7 +641,7 @@ export function VaultView({
               </div>
 
               <label className="vf-field">
-                <span>TOTP 种子密钥（Base32，可选）</span>
+                <span>{t('vault.totpLabel')}</span>
                 <input
                   value={draft.totp_secret || ''}
                   onChange={(e) => setDraft({ ...draft, totp_secret: e.target.value })}
@@ -647,26 +651,26 @@ export function VaultView({
               </label>
 
               <label className="vf-field">
-                <span>安全备注（可选）</span>
+                <span>{t('vault.notesLabel')}</span>
                 <textarea
                   rows={3}
                   value={draft.notes || ''}
                   onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                  placeholder="备份说明、SSH 指纹等"
+                  placeholder={t('vault.notesPh')}
                 />
               </label>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
-                <button className="btn-ghost" onClick={() => setEditingId(null)}>取消</button>
+                <button className="btn-ghost" onClick={() => setEditingId(null)}>{t('vault.cancelBtn')}</button>
                 <button className="btn-red" disabled={saving} onClick={() => void handleSaveDraft()}>
-                  {saving ? '客户端加密保存中…' : '本地加密并保存'}
+                  {saving ? t('vault.savingBtn') : t('vault.saveBtn')}
                 </button>
               </div>
             </div>
           </div>
         ) : !activeItem ? (
           <div className="nl-empty" style={{ marginTop: 120 }}>
-            选择一个保险库条目查看详情，或点击左侧 + 新建
+            {t('vault.emptyWorkspaceHint')}
           </div>
         ) : (
           <div className="vd-inner">
@@ -685,10 +689,10 @@ export function VaultView({
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button className="btn-ghost" onClick={() => startEdit(activeItem)}>
-                  <Edit3 size={13} /> 编辑
+                  <Edit3 size={13} /> {t('vault.editBtn')}
                 </button>
                 <button className="btn-ghost" onClick={() => void handleLoadRevisions(activeItem)}>
-                  <History size={13} /> 历史
+                  <History size={13} /> {t('vault.historyBtn')}
                 </button>
                 <button
                   className="btn-ghost danger"
@@ -697,10 +701,10 @@ export function VaultView({
                     const next = items.filter((i) => i.id !== activeItem.id);
                     onItemsChanged(next);
                     setSelectedId(next[0]?.id || null);
-                    onToast('条目已移入保险库回收站');
+                    onToast(t('vault.movedToTrashToast'));
                   }}
                 >
-                  <Trash2 size={13} /> 删除
+                  <Trash2 size={13} /> {t('vault.deleteBtn')}
                 </button>
               </div>
             </div>
@@ -717,13 +721,13 @@ export function VaultView({
                     </span>
                     <div className="vf-acts">
                       {f.secret && (
-                        <button className="icon-btn" title="显示 / 隐藏（15秒后自动隐藏）" onClick={() => revealField(key)}>
+                        <button className="icon-btn" title={t('vault.revealTitle')} onClick={() => revealField(key)}>
                           {shown ? <EyeOff size={14} /> : <Eye size={14} />}
                         </button>
                       )}
                       <button
                         className="icon-btn"
-                        title="复制（30秒后自动清空剪贴板）"
+                        title={t('vault.copyTitle')}
                         onClick={() => handleCopy(key, f.v, f.k)}
                       >
                         {copiedKey === key ? <Check size={14} color="var(--green)" /> : <Copy size={14} />}
@@ -736,34 +740,34 @@ export function VaultView({
               {activeItem.payload.totp_secret && (
                 <TotpLiveRow
                   secret={activeItem.payload.totp_secret}
-                  onCopy={(code) => handleCopy(`${activeItem.id}|totp`, code, 'TOTP 验证码')}
+                  onCopy={(code) => handleCopy(`${activeItem.id}|totp`, code, t('vault.totpCardLabel'))}
                 />
               )}
             </div>
 
             {pwStrength && secretPw && (
               <div className="vd-sec">
-                <h5>// 密码健康</h5>
+                <h5>{t('vault.pwHealthHeading')}</h5>
                 <div className="str-bar-row">
                   <div className="sbar">
                     {[1, 2, 3, 4].map((i) => (
                       <i key={i} className={i <= pwStrength.score ? 'on' : ''} />
                     ))}
                   </div>
-                  <span className="mono">{pwStrength.label} · {secretPw.v.length} 位</span>
+                  <span className="mono">{t('vault.pwStrengthBits', { label: pwStrength.label, len: secretPw.v.length })}</span>
                 </div>
               </div>
             )}
 
             {activeItem.payload.notes && (
               <div className="vd-sec">
-                <h5>// 安全备注</h5>
+                <h5>{t('vault.secNotesHeading')}</h5>
                 <div className="vd-notes">{activeItem.payload.notes}</div>
               </div>
             )}
 
             <div className="vd-sec">
-              <h5>// 笔记加密引用（正文永不存明文）</h5>
+              <h5>{t('vault.noteRefHeading')}</h5>
               <div className="vd-ref-bar">
                 <code className="mono">```secret:{activeItem.id}```</code>
                 <button
@@ -771,19 +775,19 @@ export function VaultView({
                   onClick={() => {
                     const snippet = `\`\`\`secret:${activeItem.id}\n\`\`\``;
                     void navigator.clipboard?.writeText(snippet).catch(() => {});
-                    onToast('已复制 secret 引用块，可直接粘贴进笔记');
+                    onToast(t('vault.copiedRefToast'));
                   }}
                 >
-                  <KeyRound size={12} /> 复制引用代码
+                  <KeyRound size={12} /> {t('vault.copyRefBtn')}
                 </button>
               </div>
             </div>
 
             {revOpen && (
               <div className="vd-sec">
-                <h5>// 历史密文版本（最多保留 5 次）</h5>
+                <h5>{t('vault.revHeading')}</h5>
                 {revisions.length === 0 ? (
-                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>暂无历史修改记录</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>{t('vault.noRev')}</div>
                 ) : (
                   <div style={{ display: 'grid', gap: 8 }}>
                     {revisions.map((r) => (
@@ -791,7 +795,7 @@ export function VaultView({
                         <span className="mono">v{r.version}</span>
                         <span style={{ flex: 1 }}>{r.payload.title}</span>
                         <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
-                          {new Date(r.created_at).toLocaleString()}
+                          {formatDateTime(r.created_at)}
                         </span>
                         <button
                           className="btn-ghost"
@@ -799,10 +803,10 @@ export function VaultView({
                             setEditingId(activeItem.id);
                             setDraft({ ...r.payload });
                             setRevOpen(false);
-                            onToast(`已加载 v${r.version} 到编辑器，请确认保存`);
+                            onToast(t('vault.loadedRevToast', { ver: r.version }));
                           }}
                         >
-                          载入恢复
+                          {t('vault.loadRevBtn')}
                         </button>
                       </div>
                     ))}
@@ -812,7 +816,7 @@ export function VaultView({
             )}
 
             <div className="vd-foot mono">
-              <span>UPDATED {new Date(activeItem.updated_at).toLocaleString()}</span>
+              <span>{t('vault.updatedFoot', { time: formatDateTime(activeItem.updated_at) })}</span>
               <span>VERSION v{activeItem.version}</span>
               <span>CLIENT DECRYPTED · AES-256-GCM</span>
             </div>
@@ -827,11 +831,11 @@ export function VaultView({
               <div className="k-label">// PASSWORD GENERATOR</div>
               <button className="icon-btn" onClick={() => setGenOpen(false)}><X size={16} /></button>
             </div>
-            <h3 style={{ marginTop: 6 }}>生成强密码</h3>
-            <p className="modal-sub">使用浏览器 crypto.getRandomValues 在本地生成。</p>
+            <h3 style={{ marginTop: 6 }}>{t('vault.genModalTitle')}</h3>
+            <p className="modal-sub">{t('vault.genModalDesc')}</p>
             <div className="gen-out mono">{genValue}</div>
             <div className="gen-row">
-              <span>长度 <b>{genOpts.length}</b></span>
+              <span>{t('vault.genLength')} <b>{genOpts.length}</b></span>
               <input
                 type="range"
                 min={8}
@@ -845,7 +849,7 @@ export function VaultView({
               />
             </div>
             <label className="gen-row">
-              <span>包含数字</span>
+              <span>{t('vault.genDigits')}</span>
               <input
                 type="checkbox"
                 checked={genOpts.digits}
@@ -857,7 +861,7 @@ export function VaultView({
               />
             </label>
             <label className="gen-row">
-              <span>包含符号</span>
+              <span>{t('vault.genSymbols')}</span>
               <input
                 type="checkbox"
                 checked={genOpts.symbols}
@@ -869,7 +873,7 @@ export function VaultView({
               />
             </label>
             <label className="gen-row">
-              <span>易记单词模式</span>
+              <span>{t('vault.genWords')}</span>
               <input
                 type="checkbox"
                 checked={genOpts.words}
@@ -882,13 +886,13 @@ export function VaultView({
             </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
               <button className="btn-ghost" onClick={() => setGenValue(generatePassword(genOpts))}>
-                <RefreshCw size={13} /> 重新生成
+                <RefreshCw size={13} /> {t('vault.regenBtn')}
               </button>
               <button
                 className="btn-red"
-                onClick={() => onCopySecret(genValue, '生成的密码')}
+                onClick={() => onCopySecret(genValue, t('vault.genPwdLabel'))}
               >
-                <Copy size={13} /> 复制（30s 清空）
+                <Copy size={13} /> {t('vault.copyClear30s')}
               </button>
             </div>
           </div>

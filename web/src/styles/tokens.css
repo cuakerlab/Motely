@@ -3641,3 +3641,32 @@ html[data-theme="dark"] .sk-line {
   border-color: #4ade8044;
   background: #4ade8012;
 }
+
+.lang-toggle-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nav-lang-btn {
+  height: 30px;
+  min-width: 40px;
+  padding: 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  color: var(--muted);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.nav-lang-btn:hover {
+  border-color: var(--text);
+  color: var(--text);
+  background: var(--hover);
+}

@@ -8,6 +8,7 @@ import {
   unwrapVaultKey,
 } from '../crypto/vaultCrypto';
 import { isNativeApp, keychainGet, keychainSet } from '../platform/bridge';
+import { useI18n } from '../i18n';
 
 const KEYCHAIN_ACCOUNT = 'vault-master';
 const VAULT_KEYCHAIN_FLAG = 'motely_vault_keychain_enrolled';
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast }: Props) {
+  const { t } = useI18n();
   const [masterPass, setMasterPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [recoveryInput, setRecoveryInput] = useState('');
@@ -66,11 +68,11 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
   const handleInitVault = async () => {
     setErr(null);
     if (masterPass.length < 8) {
-      setErr('保险库主密语至少需要 8 位');
+      setErr(t('vunlock.passMinLen'));
       return;
     }
     if (masterPass !== confirmPass) {
-      setErr('两次输入的主密语不一致');
+      setErr(t('vunlock.passMismatch'));
       return;
     }
     setBusy(true);
@@ -83,7 +85,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
       });
       setRecoveryKeyShown(bundle.recoveryKey);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '初始化保险库失败');
+      setErr(e instanceof Error ? e.message : t('vunlock.initFailed'));
     } finally {
       setBusy(false);
     }
@@ -98,12 +100,12 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
       ? explicitPass.trim()
       : (useRecovery ? recoveryInput : masterPass).trim();
     if (!secret) {
-      setErr(useRecovery ? '请输入恢复密钥' : '请输入保险库主密语');
+      setErr(useRecovery ? t('vunlock.enterRecovery') : t('vunlock.enterMasterPass'));
       return;
     }
     const wrapped = vaultMeta.keys.find((k) => k.method === method);
     if (!wrapped) {
-      setErr(`未找到对应的${useRecovery ? '恢复密钥' : '主密语'}封装`);
+      setErr(t(useRecovery ? 'vunlock.missingEnvelopeRecovery' : 'vunlock.missingEnvelopePass'));
       return;
     }
     setBusy(true);
@@ -135,7 +137,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
             version: rec.version,
             updated_at: rec.updated_at,
             deleted_at: rec.deleted_at,
-            payload: { type: 'note', title: '无法解密的条目', fields: [], notes: '' },
+            payload: { type: 'note', title: t('vunlock.undecryptableItem'), fields: [], notes: '' },
           });
         }
       }
@@ -143,7 +145,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
       setRecoveryInput('');
       onUnlocked(vk, decrypted, { ...vaultMeta, item_count: decrypted.length });
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '解锁失败');
+      setErr(e instanceof Error ? e.message : t('vunlock.unlockFailed'));
     } finally {
       setBusy(false);
     }
@@ -154,7 +156,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
     const saved = await keychainGet(KEYCHAIN_ACCOUNT);
     if (!saved) {
       localStorage.removeItem(VAULT_KEYCHAIN_FLAG);
-      setErr('系统钥匙串中未找到已保存的保险库主密语');
+      setErr(t('vunlock.keychainMissing'));
       setHasKeychainSecret(false);
       return;
     }
@@ -177,9 +179,9 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
 
         {recoveryKeyShown && pendingState ? (
           <>
-            <h3 style={{ marginTop: 6 }}>保存你的保险库恢复密钥</h3>
+            <h3 style={{ marginTop: 6 }}>{t('vunlock.saveRecoveryTitle')}</h3>
             <p className="modal-sub">
-              这是唯一能独立解开保险库与已上锁私密笔记的恢复密钥，服务端永远不存明文。请立即抄录或安全存放。
+              {t('vunlock.saveRecoveryDesc')}
             </p>
             <div className="rk-box mono">
               <span>{recoveryKeyShown}</span>
@@ -188,12 +190,12 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                 onClick={() => {
                   void navigator.clipboard?.writeText(recoveryKeyShown).catch(() => {});
                   setCopied(true);
-                  onToast('已复制恢复密钥');
+                  onToast(t('vunlock.copiedRecoveryToast'));
                   setTimeout(() => setCopied(false), 1800);
                 }}
               >
                 {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? '已复制' : '复制'}
+                {copied ? t('vunlock.copiedBtn') : t('vunlock.copyBtn')}
               </button>
             </div>
             <label className="chk-row" style={{ marginTop: 12 }}>
@@ -202,7 +204,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                 checked={savedConfirmed}
                 onChange={(e) => setSavedConfirmed(e.target.checked)}
               />
-              <span>我已妥善保存这组恢复密钥</span>
+              <span>{t('vunlock.savedRecoveryCheck')}</span>
             </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16 }}>
               <button
@@ -216,23 +218,23 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                   onUnlocked(st.vk, [], st.meta);
                 }}
               >
-                <ShieldCheck size={14} /> 完成并解锁
+                <ShieldCheck size={14} /> {t('vunlock.finishAndUnlock')}
               </button>
             </div>
           </>
         ) : !initialized ? (
           <>
-            <h3 style={{ marginTop: 6 }}>设置保险库主密语</h3>
+            <h3 style={{ marginTop: 6 }}>{t('vunlock.setMasterTitle')}</h3>
             <p className="modal-sub">
-              主密语只在当前浏览器内通过 PBKDF2-SHA256 派生密钥并包裹 256-bit Vault Key，绝不发送到服务器。建议与登录访问口令不同。
+              {t('vunlock.setMasterDesc')}
             </p>
             <label className="modal-field">
-              <span>主密语（至少 8 位）</span>
+              <span>{t('vunlock.masterLabel')}</span>
               <input
                 type="password"
                 value={masterPass}
                 onChange={(e) => setMasterPass(e.target.value)}
-                placeholder="输入高强度主密语"
+                placeholder={t('vunlock.masterPlaceholder')}
                 autoFocus
               />
             </label>
@@ -242,35 +244,35 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                   <i key={i} className={masterPass && i <= str.score ? 'on' : ''} />
                 ))}
               </div>
-              <span className="mono">{masterPass ? `${str.label} · ${masterPass.length} 位` : 'AES-256-GCM'}</span>
+              <span className="mono">{masterPass ? t('vunlock.strengthMeta', { label: str.label, len: masterPass.length }) : 'AES-256-GCM'}</span>
             </div>
             <label className="modal-field">
-              <span>再次确认主密语</span>
+              <span>{t('vunlock.confirmLabel')}</span>
               <input
                 type="password"
                 value={confirmPass}
                 onChange={(e) => setConfirmPass(e.target.value)}
-                placeholder="重复输入主密语"
+                placeholder={t('vunlock.confirmPlaceholder')}
                 onKeyDown={(e) => { if (e.key === 'Enter') void handleInitVault(); }}
               />
             </label>
             {err && <div className="auth-err" style={{ marginTop: 10 }}>{err}</div>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
-              <button className="btn-ghost" onClick={resetAndClose}>取消</button>
+              <button className="btn-ghost" onClick={resetAndClose}>{t('vunlock.cancel')}</button>
               <button className="btn-red" disabled={busy} onClick={() => void handleInitVault()}>
-                <Lock size={14} /> {busy ? '派生加密中…' : '创建保险库'}
+                <Lock size={14} /> {busy ? t('vunlock.deriving') : t('vunlock.createVault')}
               </button>
             </div>
           </>
         ) : (
           <>
-            <h3 style={{ marginTop: 6 }}>{useRecovery ? '使用恢复密钥解锁' : '解锁密码保险库'}</h3>
+            <h3 style={{ marginTop: 6 }}>{useRecovery ? t('vunlock.unlockWithRecoveryTitle') : t('vunlock.unlockTitle')}</h3>
             <p className="modal-sub">
-              解锁后 Vault Key 以不可导出状态暂存内存，5 分钟无操作自动清空。
+              {t('vunlock.unlockDesc')}
             </p>
             {useRecovery ? (
               <label className="modal-field">
-                <span>保险库恢复密钥</span>
+                <span>{t('vunlock.recoveryLabel')}</span>
                 <input
                   value={recoveryInput}
                   onChange={(e) => setRecoveryInput(e.target.value)}
@@ -282,12 +284,12 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
               </label>
             ) : (
               <label className="modal-field">
-                <span>保险库主密语</span>
+                <span>{t('vunlock.masterFieldLabel')}</span>
                 <input
                   type="password"
                   value={masterPass}
                   onChange={(e) => setMasterPass(e.target.value)}
-                  placeholder="输入保险库主密语"
+                  placeholder={t('vunlock.masterFieldPlaceholder')}
                   autoFocus
                   onKeyDown={(e) => { if (e.key === 'Enter') void handleUnlock(); }}
                 />
@@ -302,7 +304,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                     checked={saveKeychain}
                     onChange={(e) => setSaveKeychain(e.target.checked)}
                   />
-                  <span>保存主密语到系统钥匙串</span>
+                  <span>{t('vunlock.saveKeychain')}</span>
                 </label>
                 {hasKeychainSecret && (
                   <button
@@ -311,7 +313,7 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                     disabled={busy}
                     onClick={() => void handleKeychainUnlock()}
                   >
-                    <ShieldCheck size={13} /> 钥匙串快速解锁
+                    <ShieldCheck size={13} /> {t('vunlock.keychainQuickUnlock')}
                   </button>
                 )}
               </div>
@@ -326,12 +328,12 @@ export function VaultUnlockModal({ open, vaultMeta, onClose, onUnlocked, onToast
                 }}
               >
                 <KeyRound size={13} />
-                {useRecovery ? '改用主密语解锁' : '改用恢复密钥'}
+                {useRecovery ? t('vunlock.switchToPass') : t('vunlock.switchToRecovery')}
               </button>
               <div style={{ display: 'flex', gap: 8 }}>
-                <button className="btn-ghost" onClick={resetAndClose}>取消</button>
+                <button className="btn-ghost" onClick={resetAndClose}>{t('vunlock.cancel')}</button>
                 <button className="btn-red" disabled={busy} onClick={() => void handleUnlock()}>
-                  {busy ? '解包中…' : '解锁'}
+                  {busy ? t('vunlock.unwrapping') : t('vunlock.unlock')}
                 </button>
               </div>
             </div>

@@ -3,13 +3,14 @@ import type {
   VaultItemRecord,
   VaultWrappedKey,
 } from '../api/client';
+import { tGlobal } from '../i18n';
 
 const PBKDF2_ITERATIONS = 600_000;
 
 function requireSubtle(): SubtleCrypto {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
-    throw new Error('当前环境不支持 WebCrypto（请使用 HTTPS 或 localhost 访问以启用保险库加密）');
+    throw new Error(tGlobal('crypto.webcryptoUnsupported'));
   }
   return subtle;
 }
@@ -25,7 +26,7 @@ export function bytesToHex(bytes: Uint8Array): string {
 export function hexToBytes(hex: string): Uint8Array {
   const clean = hex.trim();
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
-    throw new Error('无效的十六进制数据');
+    throw new Error(tGlobal('crypto.invalidHex'));
   }
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
@@ -149,7 +150,7 @@ export async function createInitialVaultBundle(masterPassphrase: string): Promis
 export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): Promise<CryptoKey> {
   const subtle = requireSubtle();
   if (!wrapped.salt_hex) {
-    throw new Error('密钥封装缺少 salt');
+    throw new Error(tGlobal('crypto.missingSalt'));
   }
   let iterations = PBKDF2_ITERATIONS;
   if (wrapped.kdf_params) {
@@ -163,7 +164,7 @@ export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): 
   const salt = hexToBytes(wrapped.salt_hex);
   const combined = hexToBytes(wrapped.wrapped_key_hex);
   if (combined.length <= 12) {
-    throw new Error('密钥封装格式损坏');
+    throw new Error(tGlobal('crypto.corruptEnvelope'));
   }
   const iv = combined.slice(0, 12);
   const ct = combined.slice(12);
@@ -177,7 +178,7 @@ export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): 
       toArrayBuffer(ct),
     );
   } catch {
-    throw new Error('主密语或恢复密钥不正确');
+    throw new Error(tGlobal('crypto.wrongPassphraseOrRecovery'));
   }
 
   const rawVk = new Uint8Array(plainBuf);
@@ -340,7 +341,7 @@ export async function generateTotpCode(
   const subtle = requireSubtle();
   const secretBytes = decodeBase32(secretBase32);
   if (secretBytes.length === 0) {
-    throw new Error('无效的 TOTP 密钥');
+    throw new Error(tGlobal('crypto.invalidTotpSecret'));
   }
   const nowSec = Math.floor(Date.now() / 1000);
   const counter = Math.floor(nowSec / 30);
@@ -398,13 +399,19 @@ export function generatePassword(opts: {
 }
 
 export function calcPasswordStrength(pw: string): { score: number; label: string } {
-  if (!pw) return { score: 0, label: '空' };
+  if (!pw) return { score: 0, label: tGlobal('crypto.strengthEmpty') };
   let score = 0;
   if (pw.length >= 10) score++;
   if (pw.length >= 16) score++;
   if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
   if (/\d/.test(pw) && /[^a-zA-Z0-9]/.test(pw)) score++;
   const finalScore = Math.max(1, Math.min(4, score));
-  const labels = ['弱', '一般', '较强', '强', '极强'];
+  const labels = [
+    tGlobal('crypto.strengthWeak'),
+    tGlobal('crypto.strengthFair'),
+    tGlobal('crypto.strengthGood'),
+    tGlobal('crypto.strengthStrong'),
+    tGlobal('crypto.strengthVeryStrong'),
+  ];
   return { score: finalScore, label: labels[finalScore] };
 }

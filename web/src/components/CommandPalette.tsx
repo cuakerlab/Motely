@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, KeyRound, Lock, Moon, PanelLeft, Plus, Search, Send, Shield, Sun, Trash2 } from 'lucide-react';
 import { api, Notebook, SearchHit } from '../api/client';
+import { useI18n } from '../i18n';
 
 interface CommandItem {
   id: string;
@@ -56,6 +57,7 @@ export function CommandPalette({
   onOpenSettings,
   onQuickCapture,
 }: Props) {
+  const { t, notebookLabel } = useI18n();
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [sel, setSel] = useState(0);
@@ -64,28 +66,28 @@ export function CommandPalette({
 
   const commands: CommandItem[] = useMemo(() => {
     const base: CommandItem[] = [
-      { id: 'cmd-new', label: '新建笔记', kbd: '⌘N', icon: <Plus size={15} />, run: onNewNote },
+      { id: 'cmd-new', label: t('cmd.newNote'), kbd: '⌘N', icon: <Plus size={15} />, run: onNewNote },
     ];
     if (onQuickCapture) {
-      base.push({ id: 'cmd-capture', label: '快速速记（支持离线队列）', kbd: '⌥Space', icon: <Send size={15} />, run: onQuickCapture });
+      base.push({ id: 'cmd-capture', label: t('cmd.quickCapture'), kbd: '⌥Space', icon: <Send size={15} />, run: onQuickCapture });
     }
     base.push(
-      { id: 'cmd-mode', label: '切换预览 / 编辑模式', kbd: '⌘/', icon: <FileText size={15} />, run: onToggleMode },
-      { id: 'cmd-zen', label: '切换专注模式', kbd: '⌘\\', icon: <PanelLeft size={15} />, run: onToggleZen },
-      { id: 'cmd-theme', label: dark ? '切换到浅色模式' : '切换到深色模式', icon: dark ? <Sun size={15} /> : <Moon size={15} />, run: onToggleTheme },
+      { id: 'cmd-mode', label: t('cmd.toggleMode'), kbd: '⌘/', icon: <FileText size={15} />, run: onToggleMode },
+      { id: 'cmd-zen', label: t('cmd.toggleZen'), kbd: '⌘\\', icon: <PanelLeft size={15} />, run: onToggleZen },
+      { id: 'cmd-theme', label: dark ? t('cmd.switchToLight') : t('cmd.switchToDark'), icon: dark ? <Sun size={15} /> : <Moon size={15} />, run: onToggleTheme },
     );
     if (onOpenVault) {
-      base.push({ id: 'cmd-vault', label: '打开密码保险库', icon: <KeyRound size={15} />, run: onOpenVault });
+      base.push({ id: 'cmd-vault', label: t('cmd.openVault'), icon: <KeyRound size={15} />, run: onOpenVault });
     }
     if (vaultUnlocked && onLockVault) {
-      base.push({ id: 'cmd-lock-vault', label: '立即锁定密码保险库', kbd: '⌘⇧L', icon: <Lock size={15} />, run: onLockVault });
+      base.push({ id: 'cmd-lock-vault', label: t('cmd.lockVault'), kbd: '⌘⇧L', icon: <Lock size={15} />, run: onLockVault });
     }
     if (onOpenSettings) {
-      base.push({ id: 'cmd-settings', label: '打开设置与安全', icon: <Shield size={15} />, run: onOpenSettings });
+      base.push({ id: 'cmd-settings', label: t('cmd.openSettings'), icon: <Shield size={15} />, run: onOpenSettings });
     }
-    base.push({ id: 'cmd-trash', label: '打开回收站', icon: <Trash2 size={15} />, run: onOpenTrash });
+    base.push({ id: 'cmd-trash', label: t('cmd.openTrash'), icon: <Trash2 size={15} />, run: onOpenTrash });
     return base;
-  }, [dark, vaultUnlocked, onNewNote, onQuickCapture, onToggleMode, onToggleZen, onToggleTheme, onOpenVault, onLockVault, onOpenSettings, onOpenTrash]);
+  }, [t, dark, vaultUnlocked, onNewNote, onQuickCapture, onToggleMode, onToggleZen, onToggleTheme, onOpenVault, onLockVault, onOpenSettings, onOpenTrash]);
 
   const isCommandMode = query.trim().startsWith('>');
   const filteredCommands = useMemo(() => {
@@ -128,7 +130,10 @@ export function CommandPalette({
   if (!open) return null;
 
   const totalItems = (isCommandMode ? 0 : hits.length) + filteredCommands.length;
-  const nbName = (id: string) => notebooks.find((b) => b.id === id)?.name || id;
+  const nbName = (id: string) => {
+    const found = notebooks.find((b) => b.id === id);
+    return found ? notebookLabel(found) : id;
+  };
 
   const execSelected = (idx: number) => {
     const hitCount = isCommandMode ? 0 : hits.length;
@@ -159,7 +164,7 @@ export function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="检索笔记（支持 1~N 字中文 / 过滤语法），或输入 > 执行命令…"
+            placeholder={t('cmd.placeholder')}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown' && totalItems > 0) {
                 e.preventDefault();
@@ -180,7 +185,7 @@ export function CommandPalette({
         </div>
         <div className="ck-filters">
           <span className="lbl">FILTER</span>
-          {['#', 'in:工作 ', 'has:image ', 'has:file ', 'is:pinned ', '> '].map((chip) => (
+          {['#', t('cmd.chipInWork'), 'has:image ', 'has:file ', 'is:pinned ', '> '].map((chip) => (
             <button
               key={chip}
               type="button"
@@ -190,14 +195,14 @@ export function CommandPalette({
                 inputRef.current?.focus();
               }}
             >
-              {chip.trim() === '#' ? '#标签' : chip.trim()}
+              {chip.trim() === '#' ? t('cmd.chipTag') : chip.trim()}
             </button>
           ))}
         </div>
         <div className="ck-list">
           {!isCommandMode && hits.length > 0 && (
             <>
-              <div className="ck-group">// 笔记 · {hits.length}</div>
+              <div className="ck-group">{t('cmd.groupNotes', { count: hits.length })}</div>
               {hits.map((h, i) => (
                 <div
                   key={h.note_id}
@@ -208,7 +213,7 @@ export function CommandPalette({
                   <span className="ic-wrap"><FileText size={15} /></span>
                   <div className="ck-main">
                     <div className="ck-title">
-                      {h.title || '无标题'}
+                      {h.title || t('note.untitled')}
                       <span className="ck-crumb">{nbName(h.notebook_id)}</span>
                     </div>
                     <div className="ck-snip">{renderSnippet(h.snippet)}</div>
@@ -220,7 +225,7 @@ export function CommandPalette({
           )}
           {filteredCommands.length > 0 && (
             <>
-              <div className="ck-group">// 命令</div>
+              <div className="ck-group">{t('cmd.groupCommands')}</div>
               {filteredCommands.map((c, idx) => {
                 const absIdx = (isCommandMode ? 0 : hits.length) + idx;
                 return (
@@ -241,11 +246,11 @@ export function CommandPalette({
             </>
           )}
           {totalItems === 0 && (
-            <div className="nl-empty">没有匹配结果 · 试试关键词、#标签、in:笔记本</div>
+            <div className="nl-empty">{t('cmd.noMatch')}</div>
           )}
         </div>
         <div className="ck-foot">
-          <span>↑↓ 选择 · ↵ 打开并定位到行 · ESC 关闭</span>
+          <span>{t('cmd.footerHint')}</span>
           <span>{latency != null ? `${hits.length} RESULTS · ${latency}MS · FTS5` : 'MOTELY ⌘K'}</span>
         </div>
       </div>

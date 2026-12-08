@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Key, Loader2, QrCode } from 'lucide-react';
 import { api, PairStartInfo, TotpRequiredError } from '../api/client';
+import { LanguageToggle, useI18n } from '../i18n';
 import { BrandLogo } from './BrandLogo';
 
 interface Props {
@@ -39,6 +40,7 @@ export function LoginView({
   onSwitchServer,
   onSuccess,
 }: Props) {
+  const { locale, t } = useI18n();
   const showUsernameField = Boolean(familyEnabled || hasMultipleUsers);
   const domain = formatServerHost(serverUrl, publicDomain);
   const [mode, setMode] = useState<'passphrase' | 'pair' | 'recovery'>('passphrase');
@@ -85,7 +87,7 @@ export function LoginView({
               if (timer) window.clearInterval(timer);
               onSuccess();
             } else if (res.status === 'expired') {
-              setErr('配对码已过期，请重新发起');
+              setErr(t('auth.pairExpired'));
               if (timer) window.clearInterval(timer);
             }
           } catch {
@@ -93,13 +95,13 @@ export function LoginView({
           }
         }, 2000);
       })
-      .catch((e) => setErr(e instanceof Error ? e.message : '发起配对失败'));
+      .catch((e) => setErr(e instanceof Error ? e.message : t('auth.pairStartFailed')));
 
     return () => {
       active = false;
       if (timer) window.clearInterval(timer);
     };
-  }, [mode, onSuccess]);
+  }, [mode, onSuccess, t]);
 
   const handlePassphraseLogin = async () => {
     setErr(null);
@@ -119,7 +121,7 @@ export function LoginView({
       if (e instanceof TotpRequiredError) {
         setShowTotp(true);
       }
-      setErr(e instanceof Error ? e.message : '登录失败');
+      setErr(e instanceof Error ? e.message : t('auth.loginFailed'));
     } finally {
       setBusy(false);
     }
@@ -140,7 +142,7 @@ export function LoginView({
       }
       onSuccess();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '恢复码无效');
+      setErr(e instanceof Error ? e.message : t('auth.recoveryInvalid'));
     } finally {
       setBusy(false);
     }
@@ -153,13 +155,14 @@ export function LoginView({
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">私笺</span>
+          {locale === 'zh-CN' && <span className="brand-cn">{t('common.brandCn')}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="server-pill"><i className="d" />{domain}</span>
+          <LanguageToggle className="btn-ghost dark" />
           {onSwitchServer && (
             <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
-              切换服务器
+              {t('common.switchServer')}
             </button>
           )}
         </div>
@@ -174,20 +177,22 @@ export function LoginView({
             <div className="k-label">
               {showUsernameField ? '// FAMILY & PRIVATE BESPOKE VAULT' : '// PRIVATE BESPOKE VAULT · SINGLE OWNER'}
             </div>
-            <h1>{showUsernameField ? `进入 ${familyName || '家庭空间'}` : '进入你的私笺'}</h1>
-            <p className="auth-sub">
+            <h1>
               {showUsernameField
-                ? '每位成员拥有完全独立的私密笔记与金库，并可在「家庭共享」中协作记录。'
-                : '专为你一人定制的私有加密笺簿与金库，数据留于内网，验证口令即刻归位。'}
+                ? t('auth.enterFamilyTitle', { name: familyName || t('auth.defaultFamilyName') })
+                : t('auth.enterSoloTitle')}
+            </h1>
+            <p className="auth-sub">
+              {showUsernameField ? t('auth.familySub') : t('auth.soloSub')}
             </p>
             {showUsernameField && (
               <label className="auth-field">
-                <span className="auth-field-lbl"><span>成员账号名</span></span>
+                <span className="auth-field-lbl"><span>{t('auth.memberUsername')}</span></span>
                 <input
                   className="auth-input"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="管理员填 owner，或输入你的成员账号"
+                  placeholder={t('auth.memberUsernamePlaceholder')}
                   spellCheck={false}
                   autoCapitalize="none"
                   autoFocus={!username}
@@ -195,25 +200,25 @@ export function LoginView({
               </label>
             )}
             <label className="auth-field">
-              <span className="auth-field-lbl"><span>实例访问口令</span></span>
+              <span className="auth-field-lbl"><span>{t('auth.passphrase')}</span></span>
               <input
                 className="auth-input"
                 type="password"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="输入访问口令"
+                placeholder={t('auth.passphrasePlaceholder')}
                 autoFocus={!showUsernameField || Boolean(username)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void handlePassphraseLogin(); }}
               />
             </label>
             {showTotp && (
               <label className="auth-field">
-                <span className="auth-field-lbl"><span>动态验证码（TOTP）</span><span>6 DIGITS</span></span>
+                <span className="auth-field-lbl"><span>{t('auth.totp')}</span><span>6 DIGITS</span></span>
                 <input
                   className="auth-input"
                   value={totpCode}
                   onChange={(e) => setTotpCode(e.target.value)}
-                  placeholder="6 位数字"
+                  placeholder={t('auth.totpPlaceholder')}
                   inputMode="numeric"
                   maxLength={7}
                   onKeyDown={(e) => { if (e.key === 'Enter') void handlePassphraseLogin(); }}
@@ -227,14 +232,14 @@ export function LoginView({
               onClick={() => void handlePassphraseLogin()}
             >
               {busy ? <Loader2 size={16} className="spin" /> : <Key size={16} />}
-              {busy ? '验证中…' : '验证并进入'}
+              {busy ? t('auth.verifying') : t('auth.verifyAndEnter')}
             </button>
             <div className="auth-links">
               <button type="button" onClick={() => { setErr(null); setMode('pair'); }}>
-                <QrCode size={13} /> 用已登录设备配对
+                <QrCode size={13} /> {t('auth.pairWithDevice')}
               </button>
               <button type="button" onClick={() => { setErr(null); setMode('recovery'); }}>
-                使用一次性恢复码
+                {t('auth.useRecoveryCode')}
               </button>
             </div>
           </>
@@ -243,8 +248,12 @@ export function LoginView({
         {mode === 'pair' && (
           <>
             <div className="k-label">// PAIR THIS DEVICE</div>
-            <h1>配对此设备</h1>
-            <p className="auth-sub">在已登录设备的 <b>设置与安全 → 配对新设备</b> 中输入以下 6 位配对码，并核对 4 个校验图案。</p>
+            <h1>{t('auth.pairDeviceTitle')}</h1>
+            <p className="auth-sub">
+              {t('auth.pairDevicePrefix')}
+              <b>{t('auth.pairDevicePath')}</b>
+              {t('auth.pairDeviceSuffix')}
+            </p>
             {pairInfo && (
               <>
                 <div className="pair-code-big">{pairInfo.code.slice(0, 3)} {pairInfo.code.slice(3)}</div>
@@ -253,13 +262,13 @@ export function LoginView({
                     <span key={i}>{em}</span>
                   ))}
                 </div>
-                <div className="pair-wait">等待已信任设备批准中…</div>
+                <div className="pair-wait">{t('auth.pairWaiting')}</div>
               </>
             )}
             {err && <div className="auth-err">{err}</div>}
             <div className="auth-links">
-              <button type="button" onClick={() => setMode('passphrase')}>← 返回口令登录</button>
-              <button type="button" onClick={() => setMode('recovery')}>使用恢复码</button>
+              <button type="button" onClick={() => setMode('passphrase')}>{t('auth.backToPassphrase')}</button>
+              <button type="button" onClick={() => setMode('recovery')}>{t('auth.useRecoveryCode')}</button>
             </div>
           </>
         )}
@@ -267,23 +276,23 @@ export function LoginView({
         {mode === 'recovery' && (
           <>
             <div className="k-label">// RECOVERY</div>
-            <h1>使用一次性恢复码</h1>
-            <p className="auth-sub">每个恢复码只能使用一次。登录后建议修改访问口令并检查已信任设备。</p>
+            <h1>{t('auth.useRecoveryCode')}</h1>
+            <p className="auth-sub">{t('auth.recoveryDesc')}</p>
             {showUsernameField && (
               <label className="auth-field">
-                <span className="auth-field-lbl"><span>成员账号名</span></span>
+                <span className="auth-field-lbl"><span>{t('auth.memberUsername')}</span></span>
                 <input
                   className="auth-input"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="管理员填 owner，或输入你的成员账号"
+                  placeholder={t('auth.memberUsernamePlaceholder')}
                   spellCheck={false}
                   autoCapitalize="none"
                 />
               </label>
             )}
             <label className="auth-field">
-              <span className="auth-field-lbl"><span>恢复码</span><span>XXXX-XXXX</span></span>
+              <span className="auth-field-lbl"><span>{t('auth.recoveryCode')}</span><span>XXXX-XXXX</span></span>
               <input
                 className="auth-input"
                 value={recCode}
@@ -301,23 +310,23 @@ export function LoginView({
             >
               {busy ? (
                 <>
-                  <Loader2 size={16} className="spin" /> 验证中…
+                  <Loader2 size={16} className="spin" /> {t('auth.verifying')}
                 </>
               ) : (
                 <>
-                  验证恢复码 <ArrowRight size={16} />
+                  {t('auth.verifyRecoveryCode')} <ArrowRight size={16} />
                 </>
               )}
             </button>
             <div className="auth-links">
-              <button type="button" onClick={() => setMode('passphrase')}>← 返回口令登录</button>
+              <button type="button" onClick={() => setMode('passphrase')}>{t('auth.backToPassphrase')}</button>
             </div>
           </>
         )}
       </div>
 
       <div className="auth-foot">
-        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <span>{t('common.brandFooter')}</span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

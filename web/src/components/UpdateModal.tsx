@@ -9,6 +9,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
 import { UpdateCheckResult, UpdateProgressEvent } from '../platform/bridge';
 
 interface Props {
@@ -29,26 +30,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function sourceLabel(source?: string | null): string {
-  switch (source) {
-    case 'server':
-      return '自托管服务器分发';
-    case 'github':
-      return 'GitHub Releases';
-    case 'custom':
-      return '自定义更新源';
-    default:
-      return '官方更新通道';
-  }
-}
-
-function formatPubDate(raw?: string | null): string | null {
-  if (!raw) return null;
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw;
-  return d.toLocaleString('zh-CN', { hour12: false });
-}
-
 export function UpdateModal({
   open,
   info,
@@ -60,6 +41,8 @@ export function UpdateModal({
   onSkipVersion,
   onClose,
 }: Props) {
+  const { t, formatDateTime } = useI18n();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -78,16 +61,35 @@ export function UpdateModal({
       ? Math.max(0, Math.min(100, progress.percent))
       : null;
 
-  const stageText = (() => {
-    if (!progress) return installing ? '正在准备下载升级包…' : '';
-    if (progress.stage === 'installing') return '签名校验通过，正在替换并安装新版本…';
-    if (progress.stage === 'restarting') return '安装完成，正在重启 Motely…';
-    const loaded = formatBytes(progress.downloaded);
-    const total = progress.total ? ` / ${formatBytes(progress.total)}` : '';
-    return `正在下载升级包：${loaded}${total}${pct !== null ? ` (${pct}%)` : ''}`;
+  const sourceText = (() => {
+    switch (info.source_used) {
+      case 'server':
+        return t('update.sourceServer');
+      case 'github':
+        return t('update.sourceGithub');
+      case 'custom':
+        return t('update.sourceCustom');
+      default:
+        return t('update.sourceOfficial');
+    }
   })();
 
-  const pubDate = formatPubDate(info.pub_date);
+  const stageText = (() => {
+    if (!progress) return installing ? t('update.preparing') : '';
+    if (progress.stage === 'installing') return t('update.installing');
+    if (progress.stage === 'restarting') return t('update.restarting');
+    const loaded = formatBytes(progress.downloaded);
+    const total = progress.total ? ` / ${formatBytes(progress.total)}` : '';
+    const pctStr = pct !== null ? ` (${pct}%)` : '';
+    return t('update.downloading', { loaded, total, pct: pctStr });
+  })();
+
+  const pubDate = info.pub_date
+    ? (() => {
+        const d = new Date(info.pub_date);
+        return Number.isNaN(d.getTime()) ? info.pub_date : formatDateTime(d);
+      })()
+    : null;
 
   return (
     <div
@@ -98,7 +100,7 @@ export function UpdateModal({
     >
       <div className="modal update-modal" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
         {!installing && (
-          <button type="button" className="icon-btn modal-x" onClick={onClose} aria-label="关闭">
+          <button type="button" className="icon-btn modal-x" onClick={onClose} aria-label={t('common.close')}>
             <X size={16} />
           </button>
         )}
@@ -108,14 +110,14 @@ export function UpdateModal({
         </div>
         <h3 id="update-modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Sparkles size={17} style={{ color: 'var(--red)' }} />
-          <span>发现 Motely 新版本</span>
+          <span>{t('update.foundNew')}</span>
         </h3>
 
         <div className="update-ver-row">
           <span className="update-ver-pill mono">v{info.current_version}</span>
           <ArrowRight size={14} style={{ color: 'var(--faint)' }} />
           <span className="update-ver-pill is-new mono">v{latest}</span>
-          <span className="st-badge">{sourceLabel(info.source_used)}</span>
+          <span className="st-badge">{sourceText}</span>
           {pubDate && (
             <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>
               {pubDate}
@@ -130,9 +132,9 @@ export function UpdateModal({
           </div>
         )}
 
-        <div className="update-notes-label mono">更新说明</div>
+        <div className="update-notes-label mono">{t('update.notesLabel')}</div>
         <div className="update-notes">
-          {info.notes?.trim() ? info.notes.trim() : '包含常规稳定性改进与安全增强。'}
+          {info.notes?.trim() ? info.notes.trim() : t('update.defaultNotes')}
         </div>
 
         {(installing || progress) && (
@@ -162,7 +164,7 @@ export function UpdateModal({
                   style={{ marginTop: 8 }}
                   onClick={() => onOpenDownload(dlTarget)}
                 >
-                  改为手动下载新版安装包 <ExternalLink size={12} />
+                  {t('update.manualDownload')} <ExternalLink size={12} />
                 </button>
               )}
             </div>
@@ -178,7 +180,7 @@ export function UpdateModal({
               onClick={onInstall}
             >
               {installing ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-              <span>{installing ? '正在升级…' : '立即升级并重启'}</span>
+              <span>{installing ? t('update.upgrading') : t('update.upgradeNow')}</span>
             </button>
           ) : (
             dlTarget && (
@@ -188,7 +190,7 @@ export function UpdateModal({
                 onClick={() => onOpenDownload(dlTarget)}
               >
                 <Download size={14} />
-                <span>前往下载新版本</span>
+                <span>{t('update.goDownload')}</span>
               </button>
             )
           )}
@@ -196,7 +198,7 @@ export function UpdateModal({
           {!installing && (
             <>
               <button type="button" className="btn-ghost" onClick={onClose}>
-                稍后提醒
+                {t('update.remindLater')}
               </button>
               <button
                 type="button"
@@ -204,7 +206,7 @@ export function UpdateModal({
                 style={{ marginLeft: 'auto', color: 'var(--faint)' }}
                 onClick={() => onSkipVersion(latest)}
               >
-                跳过此版本
+                {t('update.skipVersion')}
               </button>
             </>
           )}

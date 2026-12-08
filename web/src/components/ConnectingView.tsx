@@ -1,4 +1,5 @@
 import { RefreshCw, Server, Wifi, WifiOff } from 'lucide-react';
+import { LanguageToggle, useI18n } from '../i18n';
 import { BrandLogo } from './BrandLogo';
 
 interface Props {
@@ -48,14 +49,15 @@ export function ConnectingView({
   onSwitchServer,
   onOfflineEnter,
 }: Props) {
+  const { locale, t } = useI18n();
   const host = extractHost(serverUrl);
   const isError = phase === 'error';
 
   const statusText = isError
-    ? '连接服务器失败'
+    ? t('connect.failed')
     : phase === 'initializing'
-      ? '正在初始化…'
-      : '正在连接…';
+      ? t('connect.initializing')
+      : t('connect.connecting');
 
   return (
     <div className={`auth-shell connect-shell${isError ? ' is-error' : ''}`}>
@@ -65,13 +67,16 @@ export function ConnectingView({
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">私笺</span>
+          {locale === 'zh-CN' && <span className="brand-cn">{t('common.brandCn')}</span>}
         </div>
-        {onSwitchServer && (
-          <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
-            <Server size={13} /> 切换服务器
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <LanguageToggle className="btn-ghost dark" />
+          {onSwitchServer && (
+            <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
+              <Server size={13} /> {t('common.switchServer')}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="connect-stage">
@@ -119,17 +124,17 @@ export function ConnectingView({
             <div className="connect-err-acts">
               {onRetry && (
                 <button type="button" className="btn-red" onClick={onRetry}>
-                  <RefreshCw size={14} /> 重试连接
+                  <RefreshCw size={14} /> {t('connect.retry')}
                 </button>
               )}
               {onSwitchServer && (
                 <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
-                  <Server size={14} /> 切换服务器
+                  <Server size={14} /> {t('common.switchServer')}
                 </button>
               )}
               {hasOfflineCache && onOfflineEnter && (
                 <button type="button" className="btn-ghost dark" onClick={onOfflineEnter}>
-                  <WifiOff size={14} /> 离线只读进入
+                  <WifiOff size={14} /> {t('connect.offlineReadonly')}
                 </button>
               )}
             </div>
@@ -138,7 +143,7 @@ export function ConnectingView({
       </div>
 
       <div className="auth-foot">
-        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <span>{t('common.brandFooter')}</span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Send, WifiOff, X } from 'lucide-react';
+import { useI18n } from '../i18n';
 
 interface Props {
   open: boolean;
@@ -18,6 +19,7 @@ export function QuickCaptureModal({
   onSubmit,
   onFlushOutbox,
 }: Props) {
+  const { t } = useI18n();
   const [title, setTitle] = useState('');
   const [bodyMd, setBodyMd] = useState('');
   const [busy, setBusy] = useState(false);
@@ -57,25 +59,23 @@ export function QuickCaptureModal({
           <button className="icon-btn" onClick={onClose}><X size={16} /></button>
         </div>
 
-        <h3 style={{ marginTop: 6 }}>快速速记（收件箱）</h3>
+        <h3 style={{ marginTop: 6 }}>{t('qc.title')}</h3>
         <p className="modal-sub">
-          {online
-            ? '立即写入收件箱；按 ⌘Enter / Ctrl+Enter 快速发送。'
-            : '当前处于断网状态：速记会暂存本地离线队列，恢复连接后自动同步。'}
+          {online ? t('qc.onlineDesc') : t('qc.offlineDesc')}
         </p>
 
         {!online && (
           <div className="qc-offline-pill">
-            <WifiOff size={13} /> 离线模式：提交将进入待发队列
+            <WifiOff size={13} /> {t('qc.offlinePill')}
           </div>
         )}
 
         <label className="modal-field">
-          <span>标题（可选，留空自动按时间命名）</span>
+          <span>{t('qc.titleLabel')}</span>
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：临时灵感 / 会议纪要"
+            placeholder={t('qc.titlePlaceholder')}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -86,14 +86,14 @@ export function QuickCaptureModal({
         </label>
 
         <label className="modal-field">
-          <span>速记正文（Markdown）</span>
+          <span>{t('qc.bodyLabel')}</span>
           <textarea
             ref={bodyRef}
             className="qc-textarea"
             rows={5}
             value={bodyMd}
             onChange={(e) => setBodyMd(e.target.value)}
-            placeholder="输入任何想法、链接或 #标签…"
+            placeholder={t('qc.bodyPlaceholder')}
             autoFocus
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -111,14 +111,14 @@ export function QuickCaptureModal({
                 type="button"
                 className="btn-ghost"
                 onClick={() => void onFlushOutbox()}
-                title="尝试立即同步待发队列"
+                title={t('qc.flushTitle')}
               >
-                <RefreshCw size={12} /> 待同步 {outboxCount} 条 · 立即同步
+                <RefreshCw size={12} /> {t('qc.pendingSync', { count: outboxCount })}
               </button>
             )}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn-ghost" onClick={onClose}>取消</button>
+            <button type="button" className="btn-ghost" onClick={onClose}>{t('common.cancel')}</button>
             <button
               type="button"
               className={`btn-red${busy ? ' is-busy' : ''}`}
@@ -126,7 +126,7 @@ export function QuickCaptureModal({
               onClick={() => void handleSave()}
             >
               {busy ? <Loader2 size={13} className="spin" /> : <Send size={13} />}
-              {busy ? '提交中…' : online ? '写入收件箱' : '加入待发队列'}
+              {busy ? t('qc.submitting') : online ? t('qc.writeToInbox') : t('qc.enqueueOffline')}
             </button>
           </div>
         </div>

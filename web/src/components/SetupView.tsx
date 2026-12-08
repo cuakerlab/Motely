@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Check, Copy, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
+import { LanguageToggle, useI18n } from '../i18n';
 import { BrandLogo } from './BrandLogo';
 
 interface Props {
@@ -22,6 +23,7 @@ function formatServerHost(serverUrl?: string | null, publicDomain?: string | nul
 }
 
 export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: Props) {
+  const { locale, t } = useI18n();
   const domain = formatServerHost(serverUrl, publicDomain);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [token, setToken] = useState('');
@@ -40,7 +42,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
       setPassphrase(res.suggested_passphrase);
       setStep(2);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '令牌验证失败');
+      setErr(e instanceof Error ? e.message : t('setup.verifyFailed'));
     } finally {
       setBusy(false);
     }
@@ -49,7 +51,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
   const handleFinishPassphrase = async () => {
     setErr(null);
     if (passphrase.trim().length < 8) {
-      setErr('访问口令至少需要 8 位');
+      setErr(t('setup.passphraseTooShort'));
       return;
     }
     setBusy(true);
@@ -58,7 +60,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
       setCodes(res.recovery_codes);
       setStep(3);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '初始化失败');
+      setErr(e instanceof Error ? e.message : t('setup.initFailed'));
     } finally {
       setBusy(false);
     }
@@ -71,13 +73,14 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">私笺</span>
+          {locale === 'zh-CN' && <span className="brand-cn">{t('common.brandCn')}</span>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <span className="server-pill"><i className="d" />{domain} · ZERO-HARDWARE AUTH</span>
+          <LanguageToggle className="btn-ghost dark" />
           {onSwitchServer && (
             <button type="button" className="btn-ghost dark" onClick={onSwitchServer}>
-              切换服务器
+              {t('common.switchServer')}
             </button>
           )}
         </div>
@@ -88,7 +91,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         <span className="cross br" />
 
         <div className="stepper">
-          {['01 · 令牌', '02 · 访问口令', '03 · 恢复码'].map((lbl, idx) => (
+          {[t('setup.stepToken'), t('setup.stepPassphrase'), t('setup.stepRecovery')].map((lbl, idx) => (
             <div key={lbl} className={`step${idx + 1 < step ? ' done' : idx + 1 === step ? ' on' : ''}`}>
               {lbl}
             </div>
@@ -98,12 +101,14 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         {step === 1 && (
           <>
             <div className="k-label">// PRIVATE BESPOKE EDITION · FIRST RUN</div>
-            <h1>启封你的专属私笺</h1>
+            <h1>{t('setup.unsealTitle')}</h1>
             <p className="auth-sub">
-              一库仅侍一主。首次启动时，服务器终端会打印一次性 <b>SETUP TOKEN</b>（15 分钟有效），唯有持钥主人可完成启封。
+              {t('setup.unsealDescPrefix')}
+              <b>SETUP TOKEN</b>
+              {t('setup.unsealDescSuffix')}
             </p>
             <label className="auth-field">
-              <span className="auth-field-lbl"><span>初始化令牌</span><span>MTLY-XXXX-XXXX-XXXX</span></span>
+              <span className="auth-field-lbl"><span>{t('setup.initTokenLabel')}</span><span>MTLY-XXXX-XXXX-XXXX</span></span>
               <input
                 className="auth-input"
                 value={token}
@@ -121,11 +126,11 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
             >
               {busy ? (
                 <>
-                  <Loader2 size={16} className="spin" /> 验证令牌中…
+                  <Loader2 size={16} className="spin" /> {t('setup.verifyingToken')}
                 </>
               ) : (
                 <>
-                  验证令牌 <ArrowRight size={16} />
+                  {t('setup.verifyToken')} <ArrowRight size={16} />
                 </>
               )}
             </button>
@@ -135,15 +140,13 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         {step === 2 && (
           <>
             <div className="k-label">// ACCESS PASSPHRASE</div>
-            <h1>设置实例访问口令</h1>
-            <p className="auth-sub">
-              单用户系统，无需账号。系统已生成高熵短语（Argon2id 存储），任何内网 IP、手机或电脑都可直接使用。进入系统后可在设置页叠加 TOTP 两步验证。
-            </p>
+            <h1>{t('setup.setPassphraseTitle')}</h1>
+            <p className="auth-sub">{t('setup.setPassphraseDesc')}</p>
             <label className="auth-field">
               <span className="auth-field-lbl">
-                <span>实例访问口令（至少 8 位）</span>
+                <span>{t('setup.passphraseMinLabel')}</span>
                 <button type="button" style={{ color: 'var(--red)' }} onClick={() => void handleVerifyToken()}>
-                  重新生成
+                  {t('setup.regenerate')}
                 </button>
               </span>
               <input
@@ -163,11 +166,11 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
             >
               {busy ? (
                 <>
-                  <Loader2 size={16} className="spin" /> 初始化中…
+                  <Loader2 size={16} className="spin" /> {t('setup.initializing')}
                 </>
               ) : (
                 <>
-                  确认并生成恢复码 <ArrowRight size={16} />
+                  {t('setup.confirmAndGenCodes')} <ArrowRight size={16} />
                 </>
               )}
             </button>
@@ -177,9 +180,13 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
         {step === 3 && (
           <>
             <div className="k-label">// RECOVERY CODES</div>
-            <h1>保存一次性恢复码</h1>
+            <h1>{t('setup.saveRecoveryTitle')}</h1>
             <p className="auth-sub">
-              忘记访问口令时，这是除服务器命令行 <code>motely auth reset</code> 外唯一的登录方式。每个只能用一次，<b>仅显示这一次</b>。
+              {t('setup.saveRecoveryPrefix')}
+              <code>motely auth reset</code>
+              {t('setup.saveRecoveryMid')}
+              <b>{t('setup.saveRecoveryOnlyOnce')}</b>
+              {t('setup.saveRecoverySuffix')}
             </p>
             <div className="codes-grid">
               {codes.map((c, i) => (
@@ -199,7 +206,7 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
                 }}
               >
                 {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? '已复制全部恢复码' : '复制恢复码'}
+                {copied ? t('setup.copiedAllCodes') : t('setup.copyCodes')}
               </button>
             </div>
             <label className="auth-check">
@@ -208,17 +215,17 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
                 checked={savedConfirmed}
                 onChange={(e) => setSavedConfirmed(e.target.checked)}
               />
-              我已将恢复码妥善保存在安全位置
+              {t('setup.savedCheck')}
             </label>
             <button className="btn-red auth-btn" disabled={!savedConfirmed} onClick={onDone}>
-              进入我的私笺 <ArrowRight size={16} />
+              {t('setup.enterSanctuary')} <ArrowRight size={16} />
             </button>
           </>
         )}
       </div>
 
       <div className="auth-foot">
-        <span>STEP 0{step} / 03 · CuakerLab（歘客实验室）出品</span>
+        <span>{t('setup.footerStep', { step })}</span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

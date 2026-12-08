@@ -11,6 +11,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { api, type PublicDropShare } from '../api/client';
+import { LanguageToggle, useI18n } from '../i18n';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { downloadVerifiedBytes } from '../utils/transferEngine';
 import { BrandLogo } from './BrandLogo';
@@ -32,6 +33,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function SharedDropView({ token }: Props) {
+  const { t, formatDateTime } = useI18n();
   const [dark, setDark] = useState(() => localStorage.getItem('motely-theme') === 'dark');
   const [loading, setLoading] = useState(true);
   const [info, setInfo] = useState<PublicDropShare | null>(null);
@@ -52,9 +54,9 @@ export function SharedDropView({ token }: Props) {
     try {
       const res = await api.getPublicDropShare(token);
       setInfo(res);
-      document.title = `${res.file.orig_name} — Motely · 文件取件`;
+      document.title = t('shareDrop.docTitle', { name: res.file.orig_name });
     } catch (e) {
-      setError(e instanceof Error ? e.message : '取件链接不存在、已过期或已达到下载次数上限');
+      setError(e instanceof Error ? e.message : t('shareDrop.notFound'));
     } finally {
       setLoading(false);
     }
@@ -63,6 +65,12 @@ export function SharedDropView({ token }: Props) {
   useEffect(() => {
     void loadInfo();
   }, [token]);
+
+  useEffect(() => {
+    if (info) {
+      document.title = t('shareDrop.docTitle', { name: info.file.orig_name });
+    }
+  }, [info, t]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -94,10 +102,10 @@ export function SharedDropView({ token }: Props) {
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1500);
       setVerifiedOk(true);
-      setToastMsg('SHA-256 校验通过，已开始保存文件');
+      setToastMsg(t('shareDrop.shaPassed'));
       void api.getPublicDropShare(token).then(setInfo).catch(() => {});
     } catch (e) {
-      setToastMsg(e instanceof Error ? e.message : '下载校验失败，请重试');
+      setToastMsg(e instanceof Error ? e.message : t('shareDrop.downloadFailed'));
     } finally {
       setDownloading(false);
     }
@@ -111,18 +119,19 @@ export function SharedDropView({ token }: Props) {
   return (
     <div className="share-page drop-share-page">
       <header className="share-topbar">
-        <a href="/" className="share-brand" title="Motely · 私笺">
+        <a href="/" className="share-brand" title={t('common.brandTitle')}>
           <BrandLogo size={24} />
           <span className="brand-word" style={{ fontSize: 18 }}>MOTELY</span>
-          <span className="brand-cn">文件中转站取件</span>
+          <span className="brand-cn">{t('shareDrop.topbarBadge')}</span>
         </a>
         <div className="share-topbar-acts">
+          <LanguageToggle />
           <button
             type="button"
             className="icon-btn"
             onClick={() => setDark((d) => !d)}
-            title={dark ? '浅色模式' : '深色模式'}
-            aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
+            title={dark ? t('common.lightMode') : t('common.darkMode')}
+            aria-label={dark ? t('common.switchToLight') : t('common.switchToDark')}
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}
           </button>
@@ -133,13 +142,13 @@ export function SharedDropView({ token }: Props) {
         {loading ? (
           <div className="drop-share-card">
             <Loader2 size={20} className="spin" />
-            <span>正在核对取件信息…</span>
+            <span>{t('shareDrop.loading')}</span>
           </div>
         ) : error || !info ? (
           <div className="drop-share-card is-error">
             <AlertTriangle size={28} style={{ color: 'var(--red)' }} />
-            <h2>无法提取文件</h2>
-            <p>{error || '链接已失效或已阅后即焚'}</p>
+            <h2>{t('shareDrop.errorTitle')}</h2>
+            <p>{error || t('shareDrop.errorFallback')}</p>
           </div>
         ) : (
           <div className="drop-share-card">
@@ -148,19 +157,19 @@ export function SharedDropView({ token }: Props) {
             <div className="drop-share-meta mono">
               <span>{formatBytes(info.file.size)}</span>
               <span>·</span>
-              <span>来自 {info.file.source_device || 'Motely 设备'}</span>
+              <span>{t('shareDrop.fromDevice', { device: info.file.source_device || t('shareDrop.defaultDevice') })}</span>
               {remaining !== null && (
                 <>
                   <span>·</span>
                   <span style={{ color: remaining <= 1 ? 'var(--red)' : undefined }}>
-                    剩余 {remaining} 次可下载
+                    {t('shareDrop.remainingDownloads', { count: remaining })}
                   </span>
                 </>
               )}
               {info.expires_at && (
                 <>
                   <span>·</span>
-                  <span>过期时间 {new Date(info.expires_at).toLocaleString()}</span>
+                  <span>{t('shareDrop.expiresAt', { time: formatDateTime(info.expires_at) })}</span>
                 </>
               )}
             </div>
@@ -170,7 +179,7 @@ export function SharedDropView({ token }: Props) {
             <div className="drop-share-sha">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--muted)' }}>
                 <ShieldCheck size={14} style={{ color: 'var(--red)' }} />
-                <span>SHA-256 完整性指纹</span>
+                <span>{t('shareDrop.shaLabel')}</span>
               </div>
               <div className="drop-share-sha-row">
                 <code className="mono">{info.file.sha256}</code>
@@ -179,7 +188,7 @@ export function SharedDropView({ token }: Props) {
                   className="icon-btn"
                   onClick={() => {
                     void copyTextSafely(info.file.sha256);
-                    setToastMsg('已复制 SHA-256');
+                    setToastMsg(t('shareDrop.copiedSha'));
                   }}
                 >
                   <Copy size={13} />
@@ -196,7 +205,7 @@ export function SharedDropView({ token }: Props) {
             {verifiedOk && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#1b8a4b', fontSize: 12.5 }}>
                 <CheckCircle2 size={15} />
-                <span>字节长度与 SHA-256 已完整匹配，未发生丢包。</span>
+                <span>{t('shareDrop.verifiedOk')}</span>
               </div>
             )}
 
@@ -208,14 +217,14 @@ export function SharedDropView({ token }: Props) {
                 onClick={() => void handleVerifiedDownload()}
               >
                 {downloading ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-                {downloading ? `下载校验中 ${percent}%` : '校验并下载文件'}
+                {downloading ? t('shareDrop.verifyingPct', { pct: percent }) : t('shareDrop.verifyAndDownload')}
               </button>
               <a
                 className="btn-ghost"
                 href={`/api/drop-share/${encodeURIComponent(token)}/download`}
                 download={info.file.orig_name}
               >
-                <ExternalLink size={14} /> 浏览器直链下载
+                <ExternalLink size={14} /> {t('shareDrop.directDownload')}
               </a>
             </div>
           </div>

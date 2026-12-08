@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ArrowRight, Globe, Loader2, Server, WifiOff } from 'lucide-react';
+import { LanguageToggle, useI18n } from '../i18n';
 import { probeServer, setServerUrl } from '../platform/bridge';
 import { BrandLogo } from './BrandLogo';
 
@@ -34,6 +35,7 @@ export function ServerConnectView({
   onOfflineEnter,
   onCancel,
 }: Props) {
+  const { locale, t } = useI18n();
   const [urlInput, setUrlInput] = useState(() => draftServerUrl(initialUrl, isMobile));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export function ServerConnectView({
     setErr(null);
     const trimmed = urlInput.trim();
     if (!trimmed) {
-      setErr('请输入你的 Motely 服务器地址');
+      setErr(t('server.emptyUrl'));
       return;
     }
     setBusy(true);
@@ -51,7 +53,7 @@ export function ServerConnectView({
       const saved = await setServerUrl(probe.normalized_url);
       onConnected(saved);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '连接服务器失败');
+      setErr(e instanceof Error ? e.message : t('server.connectFailed'));
     } finally {
       setBusy(false);
     }
@@ -64,12 +66,15 @@ export function ServerConnectView({
         <div className="brand">
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">私笺</span>
+          {locale === 'zh-CN' && <span className="brand-cn">{t('common.brandCn')}</span>}
         </div>
-        <span className="server-pill">
-          <i className="d" />
-          NATIVE CLIENT · SERVER SETUP
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="server-pill">
+            <i className="d" />
+            NATIVE CLIENT · SERVER SETUP
+          </span>
+          <LanguageToggle className="btn-ghost dark" />
+        </div>
       </div>
 
       <div className="auth-card">
@@ -77,24 +82,19 @@ export function ServerConnectView({
         <span className="cross br" />
 
         <div className="k-label">// CONNECT PRIVATE SANCTUARY</div>
-        <h1>连接你的私笺领地</h1>
-        <p className="auth-sub">
-          Motely 私笺是专为你一人定制的私有加密笔记。这个客户端不自带云端，请填写你自己部署的服务器地址。
-          {isMobile
-            ? ' 手机上的 127.0.0.1 是手机自己，不是家里的服务器。可以只填域名，会自动补上 https://。'
-            : ' 可以填写内网穿透域名或局域网地址。'}
-        </p>
+        <h1>{t('server.title')}</h1>
+        <p className="auth-sub">{isMobile ? t('server.subMobile') : t('server.sub')}</p>
 
         <label className="auth-field">
           <span className="auth-field-lbl">
-            <span>服务器地址</span>
+            <span>{t('server.addressLabel')}</span>
             <span>HTTP / HTTPS</span>
           </span>
           <input
             className="auth-input"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
-            placeholder={isMobile ? 'notes.example.com' : 'https://notes.example.com 或 http://127.0.0.1:8080'}
+            placeholder={isMobile ? 'notes.example.com' : t('server.addressPlaceholder')}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
@@ -114,14 +114,14 @@ export function ServerConnectView({
             className="btn-ghost dark"
             onClick={() => setUrlInput('http://127.0.0.1:8080')}
           >
-            <Server size={12} /> {isMobile ? '本机回环（仅模拟器）' : '本机调试 127.0.0.1:8080'}
+            <Server size={12} /> {isMobile ? t('server.localDebugMobile') : t('server.localDebug')}
           </button>
           <button
             type="button"
             className="btn-ghost dark"
             onClick={() => setUrlInput('https://')}
           >
-            <Globe size={12} /> 自定义 HTTPS 域名
+            <Globe size={12} /> {t('server.customHttps')}
           </button>
         </div>
 
@@ -133,26 +133,26 @@ export function ServerConnectView({
           onClick={() => void handleConnect()}
         >
           {busy ? <Loader2 size={16} className="spin" /> : null}
-          {busy ? '正在检测服务器…' : '测试并连接'}
+          {busy ? t('server.testing') : t('server.testAndConnect')}
           {!busy ? <ArrowRight size={16} /> : null}
         </button>
 
         <div className="auth-links">
           {hasOfflineCache && onOfflineEnter && (
             <button type="button" onClick={onOfflineEnter}>
-              <WifiOff size={13} /> 暂不联网，进入本地缓存
+              <WifiOff size={13} /> {t('server.enterOffline')}
             </button>
           )}
           {canCancel && onCancel && (
             <button type="button" onClick={onCancel}>
-              ← 返回
+              ← {t('common.back')}
             </button>
           )}
         </div>
       </div>
 
       <div className="auth-foot">
-        <span>MOTELY · 私笺 · CuakerLab（歘客实验室）出品</span>
+        <span>{t('common.brandFooter')}</span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

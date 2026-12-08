@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, NoteShareInfo } from '../api/client';
+import { useI18n } from '../i18n';
 import { openExternalUrl } from '../platform/bridge';
 import { isDraftNoteId } from '../utils/noteSaveEngine';
 import { copyTextSafely } from '../utils/mcpPrompt';
@@ -40,18 +41,19 @@ interface Props {
 
 type TtlOption = 1 | 7 | 30 | null;
 
-const TTL_OPTIONS: Array<{ value: TtlOption; label: string }> = [
-  { value: 1, label: '1 天' },
-  { value: 7, label: '7 天' },
-  { value: 30, label: '30 天' },
-  { value: null, label: '永久' },
-];
-
 export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Props) {
+  const { t, formatDateTime } = useI18n();
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [share, setShare] = useState<NoteShareInfo | null>(null);
   const [ttlDays, setTtlDays] = useState<TtlOption>(7);
+
+  const ttlOptions: Array<{ value: TtlOption; label: string }> = [
+    { value: 1, label: t('share.ttl1d') },
+    { value: 7, label: t('share.ttl7d') },
+    { value: 30, label: t('share.ttl30d') },
+    { value: null, label: t('share.ttlForever') },
+  ];
 
   useEffect(() => {
     if (!open || !note) return;
@@ -94,7 +96,7 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
   const copyPlainText = async () => {
     const txt = formatSharePlainText(note.title, note.body_md);
     const ok = await copyTextSafely(txt);
-    onToast(ok ? '已复制纯文本到剪贴板，可直接粘贴到微信 / IM' : '复制失败，请检查剪贴板权限');
+    onToast(ok ? t('share.copiedPlain') : t('share.copyPermFailed'));
   };
 
   const copyMarkdown = async () => {
@@ -108,17 +110,17 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
     onToast(
       ok
         ? share
-          ? '已复制 Markdown（已替换公开图片链接并隐藏私密引用）'
-          : '已复制 Markdown（已隐藏私密引用）'
-        : '复制失败，请检查剪贴板权限',
+          ? t('share.copiedMdWithAssets')
+          : t('share.copiedMdSanitized')
+        : t('share.copyPermFailed'),
     );
   };
 
   const copyTitleAndLink = async () => {
     if (!publicUrl) return;
-    const title = note.title.trim() || '无标题';
+    const title = note.title.trim() || t('note.untitled');
     const ok = await copyTextSafely(`《${title}》\n${publicUrl}`);
-    onToast(ok ? '已复制标题与免鉴权分享链接' : '复制失败，请检查剪贴板权限');
+    onToast(ok ? t('share.copiedTitleAndLink') : t('share.copyPermFailed'));
   };
 
   const handleUpsertShare = async (rotate = false) => {
@@ -133,15 +135,15 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
         const url = buildPublicShareUrl(baseUrl, nextShare.token);
         const copied = await copyTextSafely(url);
         if (rotate) {
-          onToast(copied ? '已重置公开链接并复制到剪贴板（旧链接已失效）' : '已重置公开链接');
+          onToast(copied ? t('share.rotatedAndCopied') : t('share.rotated'));
         } else if (actionKey === 'create') {
-          onToast(copied ? '已创建免鉴权分享链接并复制到剪贴板' : '已创建公开分享链接');
+          onToast(copied ? t('share.createdAndCopied') : t('share.created'));
         } else {
-          onToast('已更新分享有效期');
+          onToast(t('share.ttlUpdated'));
         }
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '操作分享链接失败');
+      onToast(e instanceof Error ? e.message : t('share.upsertFailed'));
     } finally {
       setBusy(null);
     }
@@ -153,9 +155,9 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
     try {
       await api.revokeNoteShare(note.id);
       setShare(null);
-      onToast('已停止公开分享，原链接已立即失效');
+      onToast(t('share.revoked'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '停止分享失败');
+      onToast(e instanceof Error ? e.message : t('share.revokeFailed'));
     } finally {
       setBusy(null);
     }
@@ -169,39 +171,37 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
       }}
     >
       <div className="modal share-modal">
-        <button type="button" className="icon-btn modal-x" onClick={onClose} aria-label="关闭">
+        <button type="button" className="icon-btn modal-x" onClick={onClose} aria-label={t('common.close')}>
           <X size={16} />
         </button>
 
         <div className="mono" style={{ fontSize: 11, color: 'var(--red)', letterSpacing: '.12em' }}>
           // SHARE NOTE
         </div>
-        <h3>分享《{note.title.trim() || '无标题'}》</h3>
-        <p className="modal-sub">
-          可一键复制到剪贴板快速粘贴，或生成免鉴权只读网页链接分享给他人。
-        </p>
+        <h3>{t('share.titlePrefix', { title: note.title.trim() || t('note.untitled') })}</h3>
+        <p className="modal-sub">{t('share.sub')}</p>
 
         {/* 模块 A：分享到剪贴板 */}
         <div className="share-sec">
           <div className="share-sec-head">
             <Clipboard size={14} />
-            <span>分享到剪贴板</span>
+            <span>{t('share.sectionClipboard')}</span>
           </div>
           <div className="share-acts">
             <button type="button" className="btn-red" onClick={() => void copyPlainText()}>
-              <Copy size={13} /> 复制纯文本（微信 / IM）
+              <Copy size={13} /> {t('share.copyPlainBtn')}
             </button>
             <button type="button" className="btn-ghost" onClick={() => void copyMarkdown()}>
-              <Copy size={13} /> 复制 Markdown
+              <Copy size={13} /> {t('ctx.copyMarkdown')}
             </button>
             {share && (
               <button type="button" className="btn-ghost" onClick={() => void copyTitleAndLink()}>
-                <Share2 size={13} /> 复制标题 + 链接
+                <Share2 size={13} /> {t('share.copyTitleLinkBtn')}
               </button>
             )}
           </div>
           <p className="share-hint">
-            自动脱敏所有 <code>secret://</code> 保险库引用；若已开启公开链接，复制 Markdown 时会自动转为免鉴权图片地址。
+            {t('share.clipboardHintPrefix')}<code>secret://</code>{t('share.clipboardHintSuffix')}
           </p>
         </div>
 
@@ -209,32 +209,32 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
         <div className="share-sec">
           <div className="share-sec-head">
             <Globe size={14} />
-            <span>免鉴权公开分享链接</span>
+            <span>{t('share.sectionPublicLink')}</span>
           </div>
 
           {note.is_locked ? (
             <div className="share-lock-tip">
               <Lock size={14} />
-              <span>已上锁的 E2EE 私密笔记禁止创建免鉴权公开链接；本地解锁后仍可复制正文到剪贴板。</span>
+              <span>{t('share.lockedTip')}</span>
             </div>
           ) : isDraft ? (
             <div className="share-lock-tip">
               <Loader2 size={14} className="spin" />
-              <span>笔记正在后台同步保存中，稍等片刻即可创建公开链接。</span>
+              <span>{t('share.draftTip')}</span>
             </div>
           ) : !online ? (
             <div className="share-lock-tip">
               <Shield size={14} />
-              <span>当前处于离线模式，联网后可创建或管理免鉴权公开分享链接。</span>
+              <span>{t('share.offlineTip')}</span>
             </div>
           ) : (
             <>
               <div className="share-ttl-row">
                 <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                  有效期：
+                  {t('share.ttlLabel')}
                 </span>
-                <div className="seg" role="group" aria-label="公开分享有效期">
-                  {TTL_OPTIONS.map((opt) => (
+                <div className="seg" role="group" aria-label={t('share.ttlAria')}>
+                  {ttlOptions.map((opt) => (
                     <button
                       key={String(opt.value)}
                       type="button"
@@ -250,7 +250,7 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
               {loading ? (
                 <div className="share-lock-tip">
                   <Loader2 size={14} className="spin" />
-                  <span>正在检查当前分享状态…</span>
+                  <span>{t('share.checkingStatus')}</span>
                 </div>
               ) : share ? (
                 <div className="share-link-box">
@@ -267,10 +267,10 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                       className="btn-red"
                       onClick={async () => {
                         const ok = await copyTextSafely(publicUrl);
-                        onToast(ok ? '已复制公开分享链接' : '复制失败，请检查剪贴板权限');
+                        onToast(ok ? t('share.copiedLink') : t('share.copyPermFailed'));
                       }}
                     >
-                      <Copy size={13} /> 复制链接
+                      <Copy size={13} /> {t('share.copyLinkBtn')}
                     </button>
                     <button
                       type="button"
@@ -280,18 +280,18 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                         try {
                           await openExternalUrl(publicUrl);
                         } catch (e) {
-                          onToast(e instanceof Error ? e.message : '打开预览链接失败');
+                          onToast(e instanceof Error ? e.message : t('share.openPreviewFailed'));
                         }
                       }}
                     >
-                      <ExternalLink size={13} /> 预览
+                      <ExternalLink size={13} /> {t('share.previewBtn')}
                     </button>
                   </div>
 
                   <div className="share-meta mono">
                     {share.expires_at
-                      ? `过期时间：${new Date(share.expires_at).toLocaleString()}`
-                      : '当前设为永久有效（可随时停止分享）'}
+                      ? t('share.expiresAt', { time: formatDateTime(share.expires_at) })
+                      : t('share.permanentHint')}
                   </div>
 
                   <div className="share-acts" style={{ marginTop: 10 }}>
@@ -302,7 +302,7 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                       onClick={() => void handleUpsertShare(false)}
                     >
                       {busy === 'update' ? <Loader2 size={13} className="spin" /> : null}
-                      更新有效期
+                      {t('share.updateTtlBtn')}
                     </button>
                     <button
                       type="button"
@@ -315,7 +315,7 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                       ) : (
                         <RefreshCw size={13} />
                       )}
-                      重置链接
+                      {t('share.resetLinkBtn')}
                     </button>
                     <button
                       type="button"
@@ -328,7 +328,7 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                       ) : (
                         <Trash2 size={13} />
                       )}
-                      停止分享
+                      {t('share.stopShareBtn')}
                     </button>
                   </div>
                 </div>
@@ -345,14 +345,14 @@ export function ShareModal({ open, note, online, baseUrl, onClose, onToast }: Pr
                     ) : (
                       <Share2 size={13} />
                     )}
-                    创建免鉴权公开链接并复制
+                    {t('share.createAndCopyBtn')}
                   </button>
                 </div>
               )}
 
               <p className="share-hint" style={{ marginTop: 10 }}>
                 <Shield size={12} style={{ verticalAlign: '-2px', marginRight: 4 }} />
-                安全隔离：访客仅可访问本篇正文与本篇内的非加密图片/附件，其他未分享笔记与图片始终受登录鉴权保护。
+                {t('share.securityNote')}
               </p>
             </>
           )}

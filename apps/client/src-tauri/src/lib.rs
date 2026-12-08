@@ -294,6 +294,191 @@ fn quit_app(app: AppHandle, state: tauri::State<'_, ClientState>) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn detect_initial_is_en() -> bool {
+    let raw = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_else(|| "zh_CN".to_string())
+        .to_lowercase();
+    !raw.is_empty() && !raw.starts_with("zh") && !raw.starts_with('c')
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn build_desktop_menu(
+    app: &AppHandle,
+    is_en: bool,
+) -> Result<tauri::menu::Menu<tauri::Wry>, Box<dyn std::error::Error>> {
+    let quick_item = MenuItemBuilder::with_id(
+        "quick_capture",
+        if is_en { "Quick Capture" } else { "快速速记" },
+    )
+    .accelerator("Alt+Space")
+    .build(app)?;
+    let switch_srv = MenuItemBuilder::with_id(
+        "switch_server",
+        if is_en { "Switch Server…" } else { "切换服务器…" },
+    )
+    .build(app)?;
+    let check_upd = MenuItemBuilder::with_id(
+        "check_update",
+        if is_en { "Check for Updates…" } else { "检查更新…" },
+    )
+    .build(app)?;
+    let quit_item = MenuItemBuilder::with_id(
+        "quit",
+        if is_en { "Quit Motely" } else { "退出 Motely" },
+    )
+    .accelerator("CmdOrCtrl+Q")
+    .build(app)?;
+
+    #[cfg(target_os = "macos")]
+    let app_submenu = SubmenuBuilder::new(app, "Motely")
+        .item(&PredefinedMenuItem::about(
+            app,
+            Some(if is_en { "About Motely" } else { "关于 Motely · 私笺" }),
+            None,
+        )?)
+        .item(&check_upd)
+        .separator()
+        .item(&PredefinedMenuItem::hide(
+            app,
+            Some(if is_en { "Hide Motely" } else { "隐藏 Motely" }),
+        )?)
+        .item(&PredefinedMenuItem::hide_others(
+            app,
+            Some(if is_en { "Hide Others" } else { "隐藏其他" }),
+        )?)
+        .item(&PredefinedMenuItem::show_all(
+            app,
+            Some(if is_en { "Show All" } else { "显示全部" }),
+        )?)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+
+    let file_title = if is_en { "File" } else { "文件" };
+    let close_title = if is_en { "Close Window" } else { "关闭窗口" };
+
+    #[cfg(not(target_os = "macos"))]
+    let file_submenu = SubmenuBuilder::new(app, file_title)
+        .item(&quick_item)
+        .item(&switch_srv)
+        .item(&check_upd)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some(close_title))?)
+        .build()?;
+
+    #[cfg(target_os = "macos")]
+    let file_submenu = SubmenuBuilder::new(app, file_title)
+        .item(&quick_item)
+        .item(&switch_srv)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some(close_title))?)
+        .build()?;
+
+    // macOS WKWebView 必须注册原生 Edit 菜单，否则 ⌘C/⌘V/⌘X/⌘A/⌘Z 快捷键不生效
+    let edit_submenu = SubmenuBuilder::new(app, if is_en { "Edit" } else { "编辑" })
+        .item(&PredefinedMenuItem::undo(app, Some(if is_en { "Undo" } else { "撤销" }))?)
+        .item(&PredefinedMenuItem::redo(app, Some(if is_en { "Redo" } else { "重做" }))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some(if is_en { "Cut" } else { "剪切" }))?)
+        .item(&PredefinedMenuItem::copy(app, Some(if is_en { "Copy" } else { "复制" }))?)
+        .item(&PredefinedMenuItem::paste(app, Some(if is_en { "Paste" } else { "粘贴" }))?)
+        .item(&PredefinedMenuItem::select_all(
+            app,
+            Some(if is_en { "Select All" } else { "全选" }),
+        )?)
+        .build()?;
+
+    let window_submenu = SubmenuBuilder::new(app, if is_en { "Window" } else { "窗口" })
+        .item(&PredefinedMenuItem::minimize(
+            app,
+            Some(if is_en { "Minimize" } else { "最小化" }),
+        )?)
+        .item(&PredefinedMenuItem::maximize(
+            app,
+            Some(if is_en { "Zoom" } else { "缩放" }),
+        )?)
+        .separator()
+        .item(&PredefinedMenuItem::fullscreen(
+            app,
+            Some(if is_en { "Enter Full Screen" } else { "全屏" }),
+        )?)
+        .build()?;
+
+    let mut menu_builder = MenuBuilder::new(app);
+    #[cfg(target_os = "macos")]
+    {
+        menu_builder = menu_builder.item(&app_submenu);
+    }
+    Ok(menu_builder
+        .item(&file_submenu)
+        .item(&edit_submenu)
+        .item(&window_submenu)
+        .build()?)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn build_tray_menu(
+    app: &AppHandle,
+    is_en: bool,
+) -> Result<tauri::menu::Menu<tauri::Wry>, Box<dyn std::error::Error>> {
+    let tray_show = MenuItemBuilder::with_id(
+        "tray_show",
+        if is_en { "Show Main Window" } else { "显示主窗口" },
+    )
+    .build(app)?;
+    let tray_quick = MenuItemBuilder::with_id(
+        "tray_quick",
+        if is_en { "Quick Capture (⌥Space)" } else { "快速速记 (⌥Space)" },
+    )
+    .build(app)?;
+    let tray_lock = MenuItemBuilder::with_id(
+        "tray_lock",
+        if is_en { "Lock Password Vault" } else { "锁定密码保险库" },
+    )
+    .build(app)?;
+    let tray_check_upd = MenuItemBuilder::with_id(
+        "tray_check_update",
+        if is_en { "Check for Updates…" } else { "检查更新…" },
+    )
+    .build(app)?;
+    let tray_quit = MenuItemBuilder::with_id(
+        "tray_quit",
+        if is_en { "Quit Motely" } else { "退出 Motely" },
+    )
+    .build(app)?;
+
+    Ok(MenuBuilder::new(app)
+        .items(&[&tray_show, &tray_quick, &tray_lock, &tray_check_upd])
+        .separator()
+        .item(&tray_quit)
+        .build()?)
+}
+
+#[tauri::command]
+fn set_app_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let is_en = !locale.to_lowercase().starts_with("zh");
+        let menu = build_desktop_menu(&app, is_en).map_err(|e| e.to_string())?;
+        app.set_menu(menu).map_err(|e| e.to_string())?;
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            let tray_menu = build_tray_menu(&app, is_en).map_err(|e| e.to_string())?;
+            tray.set_menu(Some(tray_menu)).map_err(|e| e.to_string())?;
+            let _ = tray.set_tooltip(Some(if is_en { "Motely" } else { "Motely · 私笺" }));
+        }
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_title(if is_en { "Motely" } else { "Motely · 私笺" });
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (app, locale);
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -313,88 +498,14 @@ fn dispatch_frontend_event(app: &AppHandle, event_name: &str) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn setup_desktop_menu_and_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let quick_item = MenuItemBuilder::with_id("quick_capture", "快速速记")
-        .accelerator("Alt+Space")
-        .build(app)?;
-    let switch_srv = MenuItemBuilder::with_id("switch_server", "切换服务器…").build(app)?;
-    let check_upd = MenuItemBuilder::with_id("check_update", "检查更新…").build(app)?;
-    let quit_item = MenuItemBuilder::with_id("quit", "退出 Motely")
-        .accelerator("CmdOrCtrl+Q")
-        .build(app)?;
-
-    #[cfg(target_os = "macos")]
-    let app_submenu = SubmenuBuilder::new(app, "Motely")
-        .item(&PredefinedMenuItem::about(app, Some("关于 Motely · 私笺"), None)?)
-        .item(&check_upd)
-        .separator()
-        .item(&PredefinedMenuItem::hide(app, Some("隐藏 Motely"))?)
-        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
-        .item(&PredefinedMenuItem::show_all(app, Some("显示全部"))?)
-        .separator()
-        .item(&quit_item)
-        .build()?;
-
-    #[cfg(not(target_os = "macos"))]
-    let file_submenu = SubmenuBuilder::new(app, "文件")
-        .item(&quick_item)
-        .item(&switch_srv)
-        .item(&check_upd)
-        .separator()
-        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
-        .build()?;
-
-    #[cfg(target_os = "macos")]
-    let file_submenu = SubmenuBuilder::new(app, "文件")
-        .item(&quick_item)
-        .item(&switch_srv)
-        .separator()
-        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
-        .build()?;
-
-    // macOS WKWebView 必须注册原生 Edit 菜单，否则 ⌘C/⌘V/⌘X/⌘A/⌘Z 快捷键不生效
-    let edit_submenu = SubmenuBuilder::new(app, "编辑")
-        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
-        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
-        .separator()
-        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
-        .item(&PredefinedMenuItem::copy(app, Some("复制"))?)
-        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
-        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
-        .build()?;
-
-    let window_submenu = SubmenuBuilder::new(app, "窗口")
-        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
-        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
-        .separator()
-        .item(&PredefinedMenuItem::fullscreen(app, Some("全屏"))?)
-        .build()?;
-
-    let mut menu_builder = MenuBuilder::new(app);
-    #[cfg(target_os = "macos")]
-    {
-        menu_builder = menu_builder.item(&app_submenu);
-    }
-    let menu = menu_builder
-        .item(&file_submenu)
-        .item(&edit_submenu)
-        .item(&window_submenu)
-        .build()?;
+    let is_en = detect_initial_is_en();
+    let menu = build_desktop_menu(app, is_en)?;
     app.set_menu(menu)?;
 
-    let tray_show = MenuItemBuilder::with_id("tray_show", "显示主窗口").build(app)?;
-    let tray_quick = MenuItemBuilder::with_id("tray_quick", "快速速记 (⌥Space)").build(app)?;
-    let tray_lock = MenuItemBuilder::with_id("tray_lock", "锁定密码保险库").build(app)?;
-    let tray_check_upd = MenuItemBuilder::with_id("tray_check_update", "检查更新…").build(app)?;
-    let tray_quit = MenuItemBuilder::with_id("tray_quit", "退出 Motely").build(app)?;
-    let tray_menu = MenuBuilder::new(app)
-        .items(&[&tray_show, &tray_quick, &tray_lock, &tray_check_upd])
-        .separator()
-        .item(&tray_quit)
-        .build()?;
-
+    let tray_menu = build_tray_menu(app, is_en)?;
     let mut tray_builder = TrayIconBuilder::with_id("main-tray")
         .menu(&tray_menu)
-        .tooltip("Motely · 私笺")
+        .tooltip(if is_en { "Motely" } else { "Motely · 私笺" })
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -598,6 +709,7 @@ pub fn run() {
             toggle_window_maximize,
             hide_main_window,
             quit_app,
+            set_app_locale,
             net::get_server_url,
             net::set_server_url,
             net::set_close_behavior,

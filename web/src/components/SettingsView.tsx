@@ -63,6 +63,7 @@ import {
   resolvePublicBaseUrl,
 } from '../utils/mcpPrompt';
 import { buildPublicShareUrl } from '../utils/shareUtils';
+import { LocalePreference, useI18n } from '../i18n';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -70,16 +71,19 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function backupKindLabel(kind: string): { text: string; tone?: 'green' | 'red' } {
+function backupKindLabel(
+  kind: string,
+  t: ReturnType<typeof useI18n>['t'],
+): { text: string; tone?: 'green' | 'red' } {
   switch (kind) {
     case 'mbk2':
-      return { text: 'MBK2 全量加密', tone: 'green' };
+      return { text: t('settings.bakKind.mbk2'), tone: 'green' };
     case 'mbk1':
-      return { text: 'MBK1 数据库加密' };
+      return { text: t('settings.bakKind.mbk1') };
     case 'age':
-      return { text: 'AGE 公钥加密' };
+      return { text: t('settings.bakKind.age') };
     case 'db':
-      return { text: 'SQLCipher 快照' };
+      return { text: t('settings.bakKind.db') };
     default:
       return { text: kind.toUpperCase() };
   }
@@ -138,6 +142,7 @@ export function SettingsView({
   onNeedStepUp,
   onToast,
 }: Props) {
+  const { preference, setPreference, t, formatDateTime } = useI18n();
   const native = isNativeApp();
   const isOwner = !currentUser || currentUser.role === 'owner';
   const parsedServerHost = (() => {
@@ -207,7 +212,7 @@ export function SettingsView({
   const [profileDisplayName, setProfileDisplayName] = useState(currentUser?.display_name ?? '');
   const [profileColor, setProfileColor] = useState(currentUser?.avatar_color ?? '#c43b2a');
   const [savingProfile, setSavingProfile] = useState(false);
-  const [familyNameInput, setFamilyNameInput] = useState(familyName ?? '我的家庭空间');
+  const [familyNameInput, setFamilyNameInput] = useState(familyName ?? '');
   const [savingFamilyConfig, setSavingFamilyConfig] = useState(false);
   const [inviteHint, setInviteHint] = useState('');
   const [inviteTtlHours, setInviteTtlHours] = useState(72);
@@ -260,9 +265,9 @@ export function SettingsView({
         setFamilyNameInput(fam.config.family_name);
       }
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '加载设置失败');
+      onToast(e instanceof Error ? e.message : t('settings.loadFailed'));
     }
-  }, [onToast, isOwner, currentUser]);
+  }, [onToast, isOwner, currentUser, t]);
 
   useEffect(() => {
     void loadAll();
@@ -276,11 +281,11 @@ export function SettingsView({
         if (e instanceof StepUpRequiredError) {
           onNeedStepUp(fn);
         } else {
-          onToast(e instanceof Error ? e.message : '操作失败');
+          onToast(e instanceof Error ? e.message : t('settings.actionFailed'));
         }
       }
     },
-    [onNeedStepUp, onToast],
+    [onNeedStepUp, onToast, t],
   );
 
   const handleChangePassphrase = () =>
@@ -288,7 +293,7 @@ export function SettingsView({
       await api.changePassphrase(newPass);
       setNewPass('');
       await loadAll();
-      onToast('访问口令已更新');
+      onToast(t('settings.passUpdated'));
     });
 
   const handleStartTotp = async () => {
@@ -297,7 +302,7 @@ export function SettingsView({
       setTotpDraft(res);
       setTotpConfirmCode('');
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '生成密钥失败');
+      onToast(e instanceof Error ? e.message : t('settings.totpSetupFailed'));
     }
   };
 
@@ -308,9 +313,9 @@ export function SettingsView({
       setTotpConfirmCode('');
       onTotpChanged(true);
       await loadAll();
-      onToast('已启用 TOTP 两步验证');
+      onToast(t('settings.totpEnabledToast'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '验证码无效');
+      onToast(e instanceof Error ? e.message : t('settings.totpInvalidCode'));
     }
   };
 
@@ -319,7 +324,7 @@ export function SettingsView({
       await api.totpDisable();
       onTotpChanged(false);
       await loadAll();
-      onToast('已关闭 TOTP 两步验证');
+      onToast(t('settings.totpDisabledToast'));
     });
 
   const handleLookupPair = async () => {
@@ -327,7 +332,7 @@ export function SettingsView({
       const info = await api.pairLookup(pairCodeInput);
       setPairLookup(info);
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '配对码无效或已过期');
+      onToast(e instanceof Error ? e.message : t('settings.pairInvalid'));
     }
   };
 
@@ -338,7 +343,7 @@ export function SettingsView({
       setPairLookup(null);
       setPairCodeInput('');
       await loadAll();
-      onToast(`已批准设备：${pairLookup.device_name}`);
+      onToast(t('settings.pairApproved', { name: pairLookup.device_name }));
     });
 
   const handleCreateCapture = () => {
@@ -349,7 +354,7 @@ export function SettingsView({
       setCreatedCapPlain(res.token);
       setNewCapName('');
       await loadAll();
-      onToast('速记 Token 已创建（仅显示这一次）');
+      onToast(t('settings.capCreated'));
     });
   };
 
@@ -360,7 +365,7 @@ export function SettingsView({
       setCreatedMcpPlain(res.token);
       setNewMcpName('');
       await loadAll();
-      onToast('MCP Token 已创建（仅显示这一次）');
+      onToast(t('settings.mcpCreated'));
     });
   };
 
@@ -369,15 +374,15 @@ export function SettingsView({
 
   const handleSaveProfile = async () => {
     const name = profileDisplayName.trim();
-    if (!name) return onToast('显示昵称不能为空');
+    if (!name) return onToast(t('settings.profileEmpty'));
     setSavingProfile(true);
     try {
       await api.updateMyProfile({ display_name: name, avatar_color: profileColor });
       await loadAll();
       await onFamilyChanged?.();
-      onToast('个人名片已更新');
+      onToast(t('settings.profileUpdated'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '更新名片失败');
+      onToast(e instanceof Error ? e.message : t('settings.profileUpdateFailed'));
     } finally {
       setSavingProfile(false);
     }
@@ -389,11 +394,11 @@ export function SettingsView({
       try {
         await api.updateFamilyConfig({
           enabled: nextEnabled,
-          family_name: familyNameInput.trim() || '我的家庭空间',
+          family_name: familyNameInput.trim() || t('settings.defaultFamilyName'),
         });
         await loadAll();
         await onFamilyChanged?.();
-        onToast(nextEnabled ? '已开启家庭协作空间' : '已切换回个人独享模式（现有成员账号保留，可随时重新开启）');
+        onToast(nextEnabled ? t('settings.familyEnabledToast') : t('settings.familyDisabledToast'));
       } finally {
         setSavingFamilyConfig(false);
       }
@@ -402,13 +407,13 @@ export function SettingsView({
   const handleSaveFamilyName = () =>
     runSensitive(async () => {
       const name = familyNameInput.trim();
-      if (!name) return onToast('空间名称不能为空');
+      if (!name) return onToast(t('settings.familyNameEmpty'));
       setSavingFamilyConfig(true);
       try {
         await api.updateFamilyConfig({ family_name: name });
         await loadAll();
         await onFamilyChanged?.();
-        onToast('家庭空间名称已保存');
+        onToast(t('settings.familyNameSaved'));
       } finally {
         setSavingFamilyConfig(false);
       }
@@ -426,7 +431,7 @@ export function SettingsView({
         setCreatedInviteUrl(fullUrl);
         setInviteHint('');
         await loadAll();
-        onToast('一次性邀请链接已生成');
+        onToast(t('settings.inviteCreated'));
       } finally {
         setCreatingInvite(false);
       }
@@ -436,9 +441,9 @@ export function SettingsView({
     try {
       await api.revokeFamilyInvite(inviteId);
       await loadAll();
-      onToast('已撤销邀请链接');
+      onToast(t('settings.inviteRevoked'));
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '撤销失败');
+      onToast(e instanceof Error ? e.message : t('settings.revokeFailed'));
     }
   };
 
@@ -447,20 +452,24 @@ export function SettingsView({
       const next = member.status === 'active' ? 'disabled' : 'active';
       await api.updateFamilyMemberStatus(member.id, next);
       await loadAll();
-      onToast(next === 'disabled' ? `已停用 ${member.display_name}` : `已恢复 ${member.display_name}`);
+      onToast(
+        next === 'disabled'
+          ? t('settings.memberDisabled', { name: member.display_name })
+          : t('settings.memberEnabled', { name: member.display_name }),
+      );
     });
 
   const handleResetMemberPassphrase = (member: PublicUserInfo) =>
     runSensitive(async () => {
       if (resetPassInput.trim().length < 8) {
-        return onToast('重置口令至少需要 8 位');
+        return onToast(t('settings.resetPassMinLen'));
       }
       setResettingPass(true);
       try {
         await api.resetFamilyMemberPassphrase(member.id, resetPassInput);
         setResetTargetUserId(null);
         setResetPassInput('');
-        onToast(`已重置 ${member.display_name} 的登录口令`);
+        onToast(t('settings.memberPassReset', { name: member.display_name }));
       } finally {
         setResettingPass(false);
       }
@@ -472,34 +481,75 @@ export function SettingsView({
         <div className="st-title" data-tauri-drag-region>SETTINGS</div>
         <p className="st-lead">
           {famActive
-            ? `Motely · 私笺（${familyOverview?.config.family_name || familyName || '家庭协作空间'}）—— 个人私密笔记严格隔离，协作笔记本与中转站仅在家庭成员间加密流转。`
-            : 'Motely · 私笺 —— 专为你一人定制的私有加密笔记与零知识金库中心。数据留于自有内网，访问口令与加密资产完全受你掌控。'}
+            ? t('settings.leadFamily', {
+                name: familyOverview?.config.family_name || familyName || t('settings.defaultFamilyName'),
+              })
+            : t('settings.leadPersonal')}
         </p>
+
+        {/* 界面偏好与语言（Web 与客户端通用） */}
+        <div className="st-sec">
+          <div className="st-head"><span>// LANG</span> {t('settings.langHead')}</div>
+          <div className="st-card">
+            <div className="st-row">
+              <span className="st-ico"><Globe size={16} /></span>
+              <div className="st-main">
+                <h4>{t('settings.langTitle')}</h4>
+                <p>{t('settings.langDesc')}</p>
+              </div>
+              <div className="st-acts">
+                <div className="seg" role="group" aria-label={t('settings.langAria')}>
+                  {(
+                    [
+                      { id: 'system', label: t('settings.langSystem') },
+                      { id: 'zh-CN', label: t('settings.langZh') },
+                      { id: 'en-US', label: t('settings.langEn') },
+                    ] as Array<{ id: LocalePreference; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={preference === opt.id ? 'on' : ''}
+                      onClick={() => setPreference(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
         {native && (
           <div className="st-sec">
-            <div className="st-head"><span>// 00</span> 客户端与服务器</div>
+            <div className="st-head"><span>// 00</span> {t('settings.s00.head')}</div>
             <div className="st-card">
               <div className="st-row">
                 <span className="st-ico"><Laptop size={16} /></span>
                 <div className="st-main">
                   <h4>
-                    当前连接：{serverUrl || domain}
+                    {t('settings.s00.currentConn', { host: serverUrl || domain })}
                     <span className="st-badge green">
                       {platformInfo ? `${platformInfo.os.toUpperCase()} · ${platformInfo.arch}` : 'NATIVE'}
                     </span>
                   </h4>
                   <p>
-                    客户端 v{platformInfo?.version || '0.2.0'}
+                    {t('settings.s00.clientVer', { ver: platformInfo?.version || '0.2.0' })}
                     {platformInfo?.shortcut
-                      ? ` · 全局速记快捷键 ${platformInfo.shortcut}（${platformInfo.shortcut_registered ? '已启用' : '被系统占用'}）`
+                      ? t('settings.s00.shortcut', {
+                          shortcut: platformInfo.shortcut,
+                          status: platformInfo.shortcut_registered
+                            ? t('settings.s00.shortcutOn')
+                            : t('settings.s00.shortcutConflict'),
+                        })
                       : ''}
                   </p>
                 </div>
                 {onSwitchServer && (
                   <div className="st-acts">
                     <button className="btn-ghost" onClick={onSwitchServer}>
-                      切换服务器
+                      {t('settings.s00.switchServer')}
                     </button>
                   </div>
                 )}
@@ -508,16 +558,16 @@ export function SettingsView({
                 <div className="st-row">
                   <span className="st-ico"><Activity size={16} /></span>
                   <div className="st-main">
-                    <h4>关闭主窗口时</h4>
-                    <p>后台运行可从菜单栏托盘或 Dock 一键唤起，支持 ⌥Space 全局速记。</p>
+                    <h4>{t('settings.s00.closeTitle')}</h4>
+                    <p>{t('settings.s00.closeDesc')}</p>
                   </div>
                   <div className="st-acts">
-                    <div className="seg" role="group" aria-label="关闭主窗口行为">
+                    <div className="seg" role="group" aria-label={t('settings.s00.closeAria')}>
                       {(
                         [
-                          { id: 'ask', label: '每次询问' },
-                          { id: 'background', label: '后台运行' },
-                          { id: 'quit', label: '直接退出' },
+                          { id: 'ask', label: t('settings.s00.closeAsk') },
+                          { id: 'background', label: t('settings.s00.closeBg') },
+                          { id: 'quit', label: t('settings.s00.closeQuit') },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -537,17 +587,17 @@ export function SettingsView({
                 <div className="st-row">
                   <span className="st-ico"><Shield size={16} /></span>
                   <div className="st-main">
-                    <h4>本地会话存储策略</h4>
+                    <h4>{t('settings.s00.sessTitle')}</h4>
                     <p>
-                      默认使用 AES-256-GCM 加密保存在本机（自动清理旧明文文件）；切为「仅驻留内存」可立即擦除磁盘会话文件，防止同机高权限 AI 读取，重启客户端后重新登录即可。
+                      {t('settings.s00.sessDesc')}
                     </p>
                   </div>
                   <div className="st-acts">
-                    <div className="seg" role="group" aria-label="本地会话存储策略">
+                    <div className="seg" role="group" aria-label={t('settings.s00.sessAria')}>
                       {(
                         [
-                          { id: 'encrypted_disk', label: '加密落盘' },
-                          { id: 'memory_only', label: '仅驻留内存' },
+                          { id: 'encrypted_disk', label: t('settings.s00.sessDisk') },
+                          { id: 'memory_only', label: t('settings.s00.sessMem') },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -568,18 +618,18 @@ export function SettingsView({
                   <span className="st-ico"><Download size={16} /></span>
                   <div className="st-main">
                     <h4>
-                      客户端更新
+                      {t('settings.s00.updateTitle')}
                       {updateInfo?.has_update && updateInfo.latest_version ? (
                         <span className="st-badge red">NEW v{updateInfo.latest_version}</span>
                       ) : updateInfo && !updateInfo.has_update ? (
-                        <span className="st-badge green">已是最新</span>
+                        <span className="st-badge green">{t('settings.s00.upToDate')}</span>
                       ) : null}
                     </h4>
                     <p>
-                      当前版本 v{platformInfo?.version || '0.2.0'}
+                      {t('settings.s00.curVer', { ver: platformInfo?.version || '0.2.0' })}
                       {updateSettings?.skipped_version
-                        ? ` · 已跳过 v${updateSettings.skipped_version}`
-                        : ' · 支持 Ed25519 签名校验与桌面端一键升级'}
+                        ? t('settings.s00.skippedVer', { ver: updateSettings.skipped_version })
+                        : t('settings.s00.ed25519Note')}
                     </p>
                   </div>
                   <div className="st-acts">
@@ -589,12 +639,12 @@ export function SettingsView({
                         className="btn-ghost"
                         onClick={() => void onUpdateSettingsChange({ clear_skipped: true })}
                       >
-                        恢复提醒
+                        {t('settings.s00.restoreRemind')}
                       </button>
                     )}
                     {updateInfo?.has_update && onOpenUpdateModal && (
                       <button type="button" className="btn-red" onClick={onOpenUpdateModal}>
-                        查看升级
+                        {t('settings.s00.viewUpdate')}
                       </button>
                     )}
                     <button
@@ -605,11 +655,11 @@ export function SettingsView({
                     >
                       {checkingUpdate ? (
                         <>
-                          <Loader2 size={13} className="spin" /> 检查中…
+                          <Loader2 size={13} className="spin" /> {t('settings.s00.checking')}
                         </>
                       ) : (
                         <>
-                          <RefreshCw size={13} /> 检查更新
+                          <RefreshCw size={13} /> {t('settings.s00.checkUpdate')}
                         </>
                       )}
                     </button>
@@ -621,15 +671,15 @@ export function SettingsView({
                   <div className="st-row">
                     <span className="st-ico"><Sparkles size={16} /></span>
                     <div className="st-main">
-                      <h4>启动时自动检查新版本</h4>
-                      <p>客户端启动并登录后延迟静默检查，仅在发现新版本时于右下角轻提示，不打断写作。</p>
+                      <h4>{t('settings.s00.autoCheckTitle')}</h4>
+                      <p>{t('settings.s00.autoCheckDesc')}</p>
                     </div>
                     <div className="st-acts">
-                      <div className="seg" role="group" aria-label="启动自动检查更新">
+                      <div className="seg" role="group" aria-label={t('settings.s00.autoCheckAria')}>
                         {(
                           [
-                            { id: true, label: '开启' },
-                            { id: false, label: '关闭' },
+                            { id: true, label: t('settings.s00.on') },
+                            { id: false, label: t('settings.s00.off') },
                           ] as const
                         ).map((opt) => (
                           <button
@@ -647,15 +697,15 @@ export function SettingsView({
                   <div className="st-row" style={{ flexWrap: 'wrap' }}>
                     <span className="st-ico"><Globe size={16} /></span>
                     <div className="st-main">
-                      <h4>更新分发源</h4>
+                      <h4>{t('settings.s00.sourceTitle')}</h4>
                       <p>
                         {updateSettings.source === 'server'
-                          ? '从当前已连服务器 /api/updates/latest.json 拉取（可将清单与更新包放于服务端数据目录 updates/ 下）。'
+                          ? t('settings.s00.sourceServerDesc')
                           : updateSettings.source === 'github'
-                            ? '仅从 GitHub Releases 检查最新版与安装包。'
+                            ? t('settings.s00.sourceGithubDesc')
                             : updateSettings.source === 'custom'
-                              ? '从自定义 latest.json 清单地址检查与下载签名包。'
-                              : '优先检查当前服务器自托管更新目录，未配置时自动回退 GitHub Releases。'}
+                              ? t('settings.s00.sourceCustomDesc')
+                              : t('settings.s00.sourceAutoDesc')}
                       </p>
                       {updateSettings.source === 'custom' && (
                         <div className="st-acts" style={{ marginTop: 8 }}>
@@ -675,19 +725,19 @@ export function SettingsView({
                               void onUpdateSettingsChange({ custom_url: customUpdateUrl.trim() })
                             }
                           >
-                            保存地址
+                            {t('settings.s00.saveCustomUrl')}
                           </button>
                         </div>
                       )}
                     </div>
                     <div className="st-acts">
-                      <div className="seg" role="group" aria-label="更新分发源">
+                      <div className="seg" role="group" aria-label={t('settings.s00.sourceAria')}>
                         {(
                           [
-                            { id: 'auto', label: '自动' },
-                            { id: 'server', label: '当前服务器' },
-                            { id: 'github', label: 'GitHub' },
-                            { id: 'custom', label: '自定义' },
+                            { id: 'auto', label: t('settings.s00.srcAuto') },
+                            { id: 'server', label: t('settings.s00.srcServer') },
+                            { id: 'github', label: t('settings.s00.srcGithub') },
+                            { id: 'custom', label: t('settings.s00.srcCustom') },
                           ] as Array<{ id: UpdateSource; label: string }>
                         ).map((opt) => (
                           <button
@@ -710,24 +760,24 @@ export function SettingsView({
 
         {/* 01 登录与身份 */}
         <div className="st-sec">
-          <div className="st-head"><span>// 01</span> 登录与身份</div>
+          <div className="st-head"><span>// 01</span> {t('settings.s01.head')}</div>
           <div className="st-card">
             <div className="st-row">
               <span className="st-ico"><Key size={16} /></span>
               <div className="st-main">
-                <h4>修改实例访问口令 <span className="st-badge green">ARGON2ID</span></h4>
-                <p>用于任意浏览器和内网 IP 登录（至少 8 位）。</p>
+                <h4>{t('settings.s01.changePassTitle')} <span className="st-badge green">ARGON2ID</span></h4>
+                <p>{t('settings.s01.changePassDesc')}</p>
               </div>
               <div className="st-acts">
                 <input
                   type="password"
                   className="st-input"
-                  placeholder="新口令（>= 8 位）"
+                  placeholder={t('settings.s01.newPassPh')}
                   value={newPass}
                   onChange={(e) => setNewPass(e.target.value)}
                 />
                 <button className="btn-ghost" disabled={newPass.trim().length < 8} onClick={() => void handleChangePassphrase()}>
-                  更新
+                  {t('settings.s01.updateBtn')}
                 </button>
               </div>
             </div>
@@ -736,23 +786,23 @@ export function SettingsView({
               <span className="st-ico"><Shield size={16} /></span>
               <div className="st-main">
                 <h4>
-                  TOTP 两步验证
-                  <span className={`st-badge${totpEnabled ? ' green' : ''}`}>{totpEnabled ? '已启用' : '未启用'}</span>
+                  {t('settings.s01.totpTitle')}
+                  <span className={`st-badge${totpEnabled ? ' green' : ''}`}>{totpEnabled ? t('settings.s01.totpOn') : t('settings.s01.totpOff')}</span>
                 </h4>
-                <p>基于 RFC 6238，任意验证器 App 扫描或输入密钥即可使用。</p>
+                <p>{t('settings.s01.totpDesc')}</p>
               </div>
               <div className="st-acts">
                 {totpEnabled ? (
-                  <button className="btn-ghost danger" onClick={() => void handleDisableTotp()}>关闭 TOTP</button>
+                  <button className="btn-ghost danger" onClick={() => void handleDisableTotp()}>{t('settings.s01.disableTotp')}</button>
                 ) : (
-                  <button className="btn-ghost" onClick={() => void handleStartTotp()}>配置 TOTP</button>
+                  <button className="btn-ghost" onClick={() => void handleStartTotp()}>{t('settings.s01.setupTotp')}</button>
                 )}
               </div>
 
               {totpDraft && (
                 <div className="st-subbox">
                   <div className="mono" style={{ fontSize: 12 }}>
-                    密钥（Base32）：<b id="totp-secret">{totpDraft.secret}</b>
+                    {t('settings.s01.totpSecretLabel')}<b id="totp-secret">{totpDraft.secret}</b>
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--faint)', wordBreak: 'break-all', marginTop: 4 }}>
                     {totpDraft.otpauth_uri}
@@ -760,15 +810,15 @@ export function SettingsView({
                   <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                     <input
                       className="st-input"
-                      placeholder="输入 6 位动态码确认"
+                      placeholder={t('settings.s01.totpCodePh')}
                       value={totpConfirmCode}
                       onChange={(e) => setTotpConfirmCode(e.target.value)}
                       maxLength={7}
                     />
                     <button className="btn-red" style={{ height: 32 }} onClick={() => void handleConfirmTotp()}>
-                      确认开启
+                      {t('settings.s01.totpConfirm')}
                     </button>
-                    <button className="btn-ghost" onClick={() => setTotpDraft(null)}>取消</button>
+                    <button className="btn-ghost" onClick={() => setTotpDraft(null)}>{t('drop.cancelBtn')}</button>
                   </div>
                 </div>
               )}
@@ -777,8 +827,8 @@ export function SettingsView({
             <div className="st-row">
               <span className="st-ico"><Laptop size={16} /></span>
               <div className="st-main">
-                <h4>本机 Passkey 快捷登录 <span className="st-badge">HTTPS 后启用</span></h4>
-                <p>当前为基础通道（零硬件口令）；将 <code>https://{rpId}</code> 接入 HTTPS 反代（如 Caddy / Cloudflare Tunnel）后，可在此以 RP ID <code>{rpId}</code> 叠加本机 Touch ID / Face ID / Windows PIN 快捷登录。</p>
+                <h4>{t('settings.s01.passkeyTitle')} <span className="st-badge">{t('settings.s01.passkeyBadge')}</span></h4>
+                <p>{t('settings.s01.passkeyDescPre')}<code>https://{rpId}</code>{t('settings.s01.passkeyDescMid')}<code>{rpId}</code>{t('settings.s01.passkeyDescPost')}</p>
               </div>
             </div>
           </div>
@@ -787,7 +837,7 @@ export function SettingsView({
         {/* 家庭协作空间 */}
         <div className="st-sec">
           <div className="st-head">
-            <span>// F</span> 家庭协作空间（FAMILY EDITION）
+            <span>// F</span> {t('settings.fam.head')}
           </div>
           <div className="st-card">
             {effectiveMe && (
@@ -800,19 +850,19 @@ export function SettingsView({
                 </span>
                 <div className="st-main">
                   <h4>
-                    我的身份名片
-                    <span className="st-badge">{effectiveMe.role === 'owner' ? '空间管理员' : '家庭成员'}</span>
+                    {t('settings.fam.profileTitle')}
+                    <span className="st-badge">{effectiveMe.role === 'owner' ? t('settings.fam.roleOwner') : t('settings.fam.roleMember')}</span>
                     <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)', fontWeight: 400 }}>
                       @{effectiveMe.username}
                     </span>
                   </h4>
-                  <p>用于在家庭协作笔记、版本历史与中转站文件中标识作者身份。</p>
+                  <p>{t('settings.fam.profileDesc')}</p>
                 </div>
                 <div className="st-acts" style={{ flexWrap: 'wrap' }}>
                   <input
                     className="st-input"
                     style={{ width: 140 }}
-                    placeholder="显示昵称"
+                    placeholder={t('settings.fam.displayNamePh')}
                     value={profileDisplayName}
                     onChange={(e) => setProfileDisplayName(e.target.value)}
                   />
@@ -824,7 +874,7 @@ export function SettingsView({
                         className={`avatar-color-dot${profileColor === c ? ' on' : ''}`}
                         style={{ background: c }}
                         onClick={() => setProfileColor(c)}
-                        aria-label={`选择颜色 ${c}`}
+                        aria-label={t('settings.fam.colorAria', { color: c })}
                       />
                     ))}
                   </div>
@@ -833,7 +883,7 @@ export function SettingsView({
                     disabled={savingProfile || !profileDisplayName.trim()}
                     onClick={() => void handleSaveProfile()}
                   >
-                    {savingProfile ? '保存中…' : '保存名片'}
+                    {savingProfile ? t('settings.fam.saving') : t('settings.fam.saveProfile')}
                   </button>
                 </div>
               </div>
@@ -844,13 +894,13 @@ export function SettingsView({
                 <span className="st-ico"><Users size={16} /></span>
                 <div className="st-main">
                   <h4>
-                    家庭协作空间开关
+                    {t('settings.fam.switchTitle')}
                     <span className={`st-badge${famActive ? ' green' : ''}`}>
-                      {famActive ? '已开启' : '个人独享模式'}
+                      {famActive ? t('settings.fam.switchOn') : t('settings.fam.switchOff')}
                     </span>
                   </h4>
                   <p>
-                    开启后，可邀请家人朋友注册独立账号；每个人的「私密笔记 / 保险库 / 速记 Token」严格物理隔离，仅显式设为「家庭可读」或「家庭可协作」的笔记与中转站文件对成员可见。随时可关闭退回个人版。
+                    {t('settings.fam.switchDesc')}
                   </p>
                 </div>
                 <div className="st-acts">
@@ -860,7 +910,7 @@ export function SettingsView({
                       disabled={savingFamilyConfig}
                       onClick={() => void handleToggleFamilyEnabled(false)}
                     >
-                      退回个人模式
+                      {t('settings.fam.disableBtn')}
                     </button>
                   ) : (
                     <button
@@ -868,27 +918,27 @@ export function SettingsView({
                       disabled={savingFamilyConfig}
                       onClick={() => void handleToggleFamilyEnabled(true)}
                     >
-                      开启家庭协作
+                      {t('settings.fam.enableBtn')}
                     </button>
                   )}
                 </div>
 
                 {famActive && (
                   <div className="st-subbox" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <span className="k-label" style={{ marginRight: 4 }}>空间名称</span>
+                    <span className="k-label" style={{ marginRight: 4 }}>{t('settings.fam.spaceNameLabel')}</span>
                     <input
                       className="st-input"
                       style={{ flex: 1, minWidth: 180 }}
                       value={familyNameInput}
                       onChange={(e) => setFamilyNameInput(e.target.value)}
-                      placeholder="例如：张家大院 / 我们的私笺"
+                      placeholder={t('settings.fam.spaceNamePh')}
                     />
                     <button
                       className="btn-ghost"
                       disabled={savingFamilyConfig || !familyNameInput.trim()}
                       onClick={() => void handleSaveFamilyName()}
                     >
-                      保存名称
+                      {t('settings.fam.saveSpaceName')}
                     </button>
                   </div>
                 )}
@@ -899,14 +949,14 @@ export function SettingsView({
               <div className="st-row" style={{ flexWrap: 'wrap' }}>
                 <span className="st-ico"><UserPlus size={16} /></span>
                 <div className="st-main">
-                  <h4>生成成员邀请链接（一次性有效）</h4>
-                  <p>家人打开链接后自行设定用户名与独立登录口令，服务端仅存 Argon2id 哈希与加密邀请凭证。</p>
+                  <h4>{t('settings.fam.inviteTitle')}</h4>
+                  <p>{t('settings.fam.inviteDesc')}</p>
                 </div>
                 <div className="st-acts" style={{ flexWrap: 'wrap' }}>
                   <input
                     className="st-input"
                     style={{ width: 150 }}
-                    placeholder="备注称呼（可选，如 妈妈）"
+                    placeholder={t('settings.fam.inviteHintPh')}
                     value={inviteHint}
                     onChange={(e) => setInviteHint(e.target.value)}
                   />
@@ -916,23 +966,23 @@ export function SettingsView({
                     value={inviteTtlHours}
                     onChange={(e) => setInviteTtlHours(Number(e.target.value))}
                   >
-                    <option value={24}>24 小时</option>
-                    <option value={72}>3 天</option>
-                    <option value={168}>7 天</option>
+                    <option value={24}>{t('drop.ttl24h')}</option>
+                    <option value={72}>{t('drop.ttl72h')}</option>
+                    <option value={168}>{t('drop.ttl168h')}</option>
                   </select>
                   <button
                     className="btn-red"
                     disabled={creatingInvite}
                     onClick={() => void handleCreateInvite()}
                   >
-                    <Plus size={13} /> {creatingInvite ? '生成中…' : '生成邀请'}
+                    <Plus size={13} /> {creatingInvite ? t('settings.fam.creatingInvite') : t('settings.fam.createInvite')}
                   </button>
                 </div>
 
                 {createdInviteUrl && (
                   <div className="st-subbox fam-invite-url-box">
                     <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                      邀请链接已就绪（请发送给受邀家人，使用后立即失效）：
+                      {t('settings.fam.inviteReady')}
                     </div>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                       <code className="mono" style={{ flex: 1, wordBreak: 'break-all', fontSize: 11.5 }}>
@@ -942,13 +992,13 @@ export function SettingsView({
                         className="btn-ghost"
                         onClick={async () => {
                           const ok = await copyTextSafely(createdInviteUrl);
-                          onToast(ok ? '已复制邀请链接' : '复制失败，请手动选中复制');
+                          onToast(ok ? t('settings.fam.copiedInviteToast') : t('settings.fam.copyInviteFail'));
                         }}
                       >
-                        <Copy size={12} /> 复制链接
+                        <Copy size={12} /> {t('drop.copyLinkBtn')}
                       </button>
                       <button className="btn-ghost" onClick={() => setCreatedInviteUrl(null)}>
-                        收起
+                        {t('settings.fam.collapseBtn')}
                       </button>
                     </div>
                   </div>
@@ -957,7 +1007,7 @@ export function SettingsView({
                 {familyOverview && familyOverview.invites.length > 0 && (
                   <div className="st-subbox">
                     <div className="k-label" style={{ marginBottom: 6 }}>
-                      邀请记录（{familyOverview.invites.length}）
+                      {t('settings.fam.inviteHistory', { count: familyOverview.invites.length })}
                     </div>
                     {familyOverview.invites.map((inv) => {
                       const used = Boolean(inv.used_by);
@@ -965,13 +1015,13 @@ export function SettingsView({
                       return (
                         <div key={inv.id} className="fam-invite-row">
                           <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
-                            {inv.display_hint || '家庭成员邀请'}
+                            {inv.display_hint || t('settings.fam.inviteDefaultHint')}
                           </span>
                           <span className={`st-badge${used ? ' green' : expired ? ' red' : ''}`}>
-                            {used ? '已使用' : expired ? '已过期' : '待加入'}
+                            {used ? t('settings.fam.invUsed') : expired ? t('settings.fam.invExpired') : t('settings.fam.invPending')}
                           </span>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', flex: 1 }}>
-                            过期：{new Date(inv.expires_at * 1000).toLocaleString()}
+                            {t('settings.fam.invExpiresAt', { time: formatDateTime(inv.expires_at * 1000) })}
                           </span>
                           {!used && (
                             <button
@@ -979,7 +1029,7 @@ export function SettingsView({
                               style={{ height: 26, fontSize: 11 }}
                               onClick={() => void handleRevokeInvite(inv.id)}
                             >
-                              撤销
+                              {t('settings.s02.revokeBtn')}
                             </button>
                           )}
                         </div>
@@ -994,8 +1044,8 @@ export function SettingsView({
               <div className="st-row" style={{ flexWrap: 'wrap' }}>
                 <span className="st-ico"><User size={16} /></span>
                 <div className="st-main">
-                  <h4>家庭成员列表（{familyOverview.members.length} 人）</h4>
-                  <p>{isOwner ? '管理员可随时停用成员会话或为其重置遗忘的口令。' : '仅列出本空间已加入成员的公开名片信息。'}</p>
+                  <h4>{t('settings.fam.membersTitle', { count: familyOverview.members.length })}</h4>
+                  <p>{isOwner ? t('settings.fam.membersDescOwner') : t('settings.fam.membersDescMember')}</p>
                 </div>
                 <div className="st-subbox">
                   {familyOverview.members.map((m) => (
@@ -1005,9 +1055,9 @@ export function SettingsView({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <b>{m.display_name}</b>
                           <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)' }}>@{m.username}</span>
-                          <span className="st-badge">{m.role === 'owner' ? '管理员' : '成员'}</span>
+                          <span className="st-badge">{m.role === 'owner' ? t('settings.fam.badgeOwner') : t('settings.fam.badgeMember')}</span>
                           {m.totp_enabled && <span className="st-badge green">TOTP</span>}
-                          {m.status !== 'active' && <span className="st-badge red">已停用</span>}
+                          {m.status !== 'active' && <span className="st-badge red">{t('settings.fam.badgeDisabled')}</span>}
                         </div>
                       </div>
                       {isOwner && m.role !== 'owner' && (
@@ -1017,7 +1067,7 @@ export function SettingsView({
                             style={{ height: 28, fontSize: 11.5 }}
                             onClick={() => void handleToggleMemberStatus(m)}
                           >
-                            {m.status === 'active' ? '停用' : '恢复'}
+                            {m.status === 'active' ? t('settings.fam.disableMemberBtn') : t('settings.fam.enableMemberBtn')}
                           </button>
                           <button
                             className="btn-ghost"
@@ -1027,7 +1077,7 @@ export function SettingsView({
                               setResetPassInput('');
                             }}
                           >
-                            重置口令
+                            {t('settings.fam.resetPassBtn')}
                           </button>
                         </div>
                       )}
@@ -1037,7 +1087,7 @@ export function SettingsView({
                             type="password"
                             className="st-input"
                             style={{ flex: 1 }}
-                            placeholder={`为 ${m.display_name} 设置新口令（至少 8 位）`}
+                            placeholder={t('settings.fam.resetPassPh', { name: m.display_name })}
                             value={resetPassInput}
                             onChange={(e) => setResetPassInput(e.target.value)}
                           />
@@ -1047,7 +1097,7 @@ export function SettingsView({
                             disabled={resettingPass || resetPassInput.trim().length < 8}
                             onClick={() => void handleResetMemberPassphrase(m)}
                           >
-                            确认重置
+                            {t('settings.fam.confirmResetBtn')}
                           </button>
                           <button
                             className="btn-ghost"
@@ -1057,7 +1107,7 @@ export function SettingsView({
                               setResetPassInput('');
                             }}
                           >
-                            取消
+                            {t('drop.cancelBtn')}
                           </button>
                         </div>
                       )}
@@ -1071,23 +1121,23 @@ export function SettingsView({
 
         {/* 02 设备与配对 */}
         <div className="st-sec">
-          <div className="st-head"><span>// 02</span> 已信任设备与配对</div>
+          <div className="st-head"><span>// 02</span> {t('settings.s02.head')}</div>
           <div className="st-card">
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><QrCode size={16} /></span>
               <div className="st-main">
-                <h4>批准新设备加入</h4>
-                <p>输入新设备登录页显示的 6 位配对码，核对 4 个校验图案后批准。</p>
+                <h4>{t('settings.s02.approveTitle')}</h4>
+                <p>{t('settings.s02.approveDesc')}</p>
               </div>
               <div className="st-acts">
                 <input
                   className="st-input"
-                  placeholder="6 位配对码"
+                  placeholder={t('settings.s02.codePh')}
                   value={pairCodeInput}
                   onChange={(e) => setPairCodeInput(e.target.value)}
                   maxLength={7}
                 />
-                <button className="btn-ghost" onClick={() => void handleLookupPair()}>查询</button>
+                <button className="btn-ghost" onClick={() => void handleLookupPair()}>{t('settings.s02.lookupBtn')}</button>
               </div>
               {pairLookup && (
                 <div className="st-subbox" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
@@ -1095,7 +1145,7 @@ export function SettingsView({
                     <b>{pairLookup.device_name}</b> <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>({pairLookup.ip})</span>
                     <div style={{ fontSize: 18, marginTop: 4 }}>{pairLookup.emojis.join(' ')}</div>
                   </div>
-                  <button className="btn-red" style={{ height: 32 }} onClick={() => void handleApprovePair()}>批准</button>
+                  <button className="btn-red" style={{ height: 32 }} onClick={() => void handleApprovePair()}>{t('settings.s02.approveBtn')}</button>
                 </div>
               )}
             </div>
@@ -1106,10 +1156,10 @@ export function SettingsView({
                 <div className="st-main">
                   <h4>
                     {d.name}
-                    {d.id === curDevId && <span className="st-badge green">当前</span>}
+                    {d.id === curDevId && <span className="st-badge green">{t('settings.s02.currentBadge')}</span>}
                   </h4>
                   <p className="mono" style={{ fontSize: 11 }}>
-                    {d.kind} · 最近活跃 {new Date(d.last_seen_at).toLocaleString()}
+                    {t('settings.s02.lastSeen', { kind: d.kind, time: formatDateTime(d.last_seen_at) })}
                   </p>
                 </div>
                 <div className="st-acts">
@@ -1121,7 +1171,7 @@ export function SettingsView({
                         onLoggedOut();
                       }}
                     >
-                      <LogOut size={13} /> 退出登录
+                      <LogOut size={13} /> {t('settings.s02.logoutBtn')}
                     </button>
                   ) : (
                     <button
@@ -1130,11 +1180,11 @@ export function SettingsView({
                         void runSensitive(async () => {
                           await api.revokeDevice(d.id);
                           await loadAll();
-                          onToast(`已吊销设备：${d.name}`);
+                          onToast(t('settings.s02.revokedDeviceToast', { name: d.name }));
                         })
                       }
                     >
-                      吊销
+                      {t('settings.s02.revokeBtn')}
                     </button>
                   )}
                 </div>
@@ -1145,18 +1195,18 @@ export function SettingsView({
 
         {/* 03 恢复码与速记 Token */}
         <div className="st-sec">
-          <div className="st-head"><span>// 03</span> 恢复码与只写速记 Token</div>
+          <div className="st-head"><span>// 03</span> {t('settings.s03.head')}</div>
           <div className="st-card">
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><RefreshCw size={16} /></span>
               <div className="st-main">
                 <h4>
-                  一次性恢复码
+                  {t('settings.s03.recoveryTitle')}
                   <span className={`st-badge${recStatus.remaining <= 3 ? ' red' : ''}`}>
-                    剩余 {recStatus.remaining} / {recStatus.total}
+                    {t('settings.s03.recoveryRemaining', { rem: recStatus.remaining, total: recStatus.total })}
                   </span>
                 </h4>
-                <p>恢复登录身份；服务器终端也可执行 <code>motely auth reset</code> 重置凭证。</p>
+                <p>{t('settings.s03.recoveryDescPre')}<code>motely auth reset</code>{t('settings.s03.recoveryDescPost')}</p>
               </div>
               <div className="st-acts">
                 <button
@@ -1166,11 +1216,11 @@ export function SettingsView({
                       const res = await api.regenerateRecovery();
                       setNewCodes(res.recovery_codes);
                       await loadAll();
-                      onToast('已生成新的恢复码（旧码作废）');
+                      onToast(t('settings.s03.regenSuccessToast'));
                     })
                   }
                 >
-                  重新生成
+                  {t('settings.s03.regenBtn')}
                 </button>
               </div>
               {newCodes && (
@@ -1185,59 +1235,59 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Terminal size={16} /></span>
               <div className="st-main">
-                <h4>Append-only 速记 Token</h4>
-                <p>仅允许向收件箱写入速记（<code>POST {captureUrl}</code>），完全无权读取任何笔记或附件。</p>
+                <h4>{t('settings.s03.capTitle')}</h4>
+                <p>{t('settings.s03.capDescPre')}<code>POST {captureUrl}</code>{t('settings.s03.capDescPost')}</p>
               </div>
               <div className="st-acts">
                 <input
                   className="st-input"
-                  placeholder="用途名称，如 iPhone 快捷指令"
+                  placeholder={t('settings.s03.capNamePh')}
                   value={newCapName}
                   onChange={(e) => setNewCapName(e.target.value)}
                 />
                 <button className="btn-ghost" onClick={() => void handleCreateCapture()}>
-                  <Plus size={13} /> 生成
+                  <Plus size={13} /> {t('settings.s03.createBtn')}
                 </button>
               </div>
               {createdCapPlain && (
                 <div className="st-subbox">
                   <div className="mono" style={{ fontSize: 12 }}>
-                    Token（只显示这一次）：<b id="created-cap-token">{createdCapPlain}</b>
+                    {t('settings.s03.tokenOnceLabel')}<b id="created-cap-token">{createdCapPlain}</b>
                     <button
                       className="btn-ghost"
                       style={{ marginLeft: 8, height: 24 }}
                       onClick={() => {
                         void navigator.clipboard?.writeText(createdCapPlain).catch(() => {});
-                        onToast('已复制速记 Token');
+                        onToast(t('settings.s03.copiedCapToast'));
                       }}
                     >
-                      <Copy size={11} /> 复制
+                      <Copy size={11} /> {t('settings.s03.copyBtn')}
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {captureTokens.map((t) => (
-              <div key={t.id} className="st-row">
+            {captureTokens.map((tok) => (
+              <div key={tok.id} className="st-row">
                 <span className="st-ico"><Key size={15} /></span>
                 <div className="st-main">
-                  <h4>{t.name}</h4>
+                  <h4>{tok.name}</h4>
                   <p className="mono" style={{ fontSize: 11 }}>
-                    创建于 {new Date(t.created_at).toLocaleString()}
-                    {t.last_used_at ? ` · 最近使用 ${new Date(t.last_used_at).toLocaleString()}` : ' · 未使用'}
+                    {t('settings.s03.createdAt', { time: formatDateTime(tok.created_at) })}
+                    {tok.last_used_at ? t('settings.s03.lastUsedAt', { time: formatDateTime(tok.last_used_at) }) : t('settings.s03.neverUsed')}
                   </p>
                 </div>
                 <div className="st-acts">
                   <button
                     className="btn-ghost danger"
                     onClick={async () => {
-                      await api.deleteCaptureToken(t.id);
+                      await api.deleteCaptureToken(tok.id);
                       await loadAll();
-                      onToast('已删除速记 Token');
+                      onToast(t('settings.s03.capDeletedToast'));
                     }}
                   >
-                    <Trash2 size={13} /> 删除
+                    <Trash2 size={13} /> {t('vault.deleteBtn')}
                   </button>
                 </div>
               </div>
@@ -1247,14 +1297,14 @@ export function SettingsView({
 
         {/* AI / MCP 远程接入 */}
         <div className="st-sec">
-          <div className="st-head"><span>// MCP</span> AI 笔记协作与最小权限接入</div>
+          <div className="st-head"><span>// MCP</span> {t('settings.mcp.head')}</div>
           <div className="st-card">
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Sparkles size={16} /></span>
               <div className="st-main">
-                <h4>远程 MCP 服务端点</h4>
+                <h4>{t('settings.mcp.endpointTitle')}</h4>
                 <p>
-                  端点：<code>POST {mcpEndpointUrl}</code>。AI 仅允许<b>新建笔记</b>（并在新建笔记内自由编辑），以及编辑你明确分享了<b>单篇 AI 协作链接</b>的笔记；严禁读取/搜索其他私人笔记、严禁删除笔记、严禁访问 E2EE 上锁笔记与保险库，AI 创建或编辑的笔记将自动打上 <code>#AI</code> 标签。
+                  {t('settings.mcp.endpointP1')}<code>POST {mcpEndpointUrl}</code>{t('settings.mcp.endpointP2')}<b>{t('settings.mcp.endpointB1')}</b>{t('settings.mcp.endpointP3')}<b>{t('settings.mcp.endpointB2')}</b>{t('settings.mcp.endpointP4')}<code>#AI</code>{t('settings.mcp.endpointP5')}
                 </p>
               </div>
               <div className="st-acts">
@@ -1263,10 +1313,10 @@ export function SettingsView({
                   onClick={async () => {
                     const prompt = buildCreateNotePrompt({ baseUrl: publicBaseUrl });
                     await copyTextSafely(prompt);
-                    onToast('已复制「AI 创建笔记提示词」（含 MCP 链接）');
+                    onToast(t('settings.mcp.copiedPromptToast'));
                   }}
                 >
-                  <Copy size={13} /> 复制 AI 创建提示词
+                  <Copy size={13} /> {t('settings.mcp.copyPromptBtn')}
                 </button>
               </div>
             </div>
@@ -1274,24 +1324,24 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Key size={16} /></span>
               <div className="st-main">
-                <h4>MCP 接入 Token <span className="st-badge">STEP-UP 保护</span></h4>
-                <p>为 Claude、Cursor、Codex、Antigravity 等受信任客户端生成专属访问令牌（生成需输入主访问口令确认）。</p>
+                <h4>{t('settings.mcp.tokenTitle')}<span className="st-badge">{t('settings.mcp.stepUpBadge')}</span></h4>
+                <p>{t('settings.mcp.tokenDesc')}</p>
               </div>
               <div className="st-acts">
                 <input
                   className="st-input"
-                  placeholder="客户端名称，如 Cursor / Claude"
+                  placeholder={t('settings.mcp.clientPh')}
                   value={newMcpName}
                   onChange={(e) => setNewMcpName(e.target.value)}
                 />
                 <button className="btn-red" onClick={() => void handleCreateMcp()}>
-                  <Plus size={13} /> 生成 Token
+                  <Plus size={13} /> {t('settings.mcp.genTokenBtn')}
                 </button>
               </div>
               {createdMcpPlain && (
                 <div className="st-subbox">
                   <div className="mono" style={{ fontSize: 12 }}>
-                    MCP Token（仅显示这一次，请勿分享到公共聊天或提示词中）：<b>{createdMcpPlain}</b>
+                    {t('settings.mcp.mcpOnceNotice')}<b>{createdMcpPlain}</b>
                   </div>
                   <pre className="st-codebox">{buildMcpConfigJson(publicBaseUrl, createdMcpPlain)}</pre>
                   <div className="st-acts" style={{ marginTop: 10 }}>
@@ -1299,55 +1349,55 @@ export function SettingsView({
                       className="btn-ghost"
                       onClick={async () => {
                         await copyTextSafely(createdMcpPlain);
-                        onToast('已复制 MCP Token（请妥善保管）');
+                        onToast(t('settings.mcp.copiedMcpToast'));
                       }}
                     >
-                      <Copy size={12} /> 复制 Token
+                      <Copy size={12} /> {t('settings.mcp.copyTokenBtn')}
                     </button>
                     <button
                       className="btn-red"
                       onClick={async () => {
                         await copyTextSafely(buildMcpConfigJson(publicBaseUrl, createdMcpPlain));
-                        onToast('已复制 MCP 客户端配置 JSON');
+                        onToast(t('settings.mcp.copiedJsonToast'));
                       }}
                     >
-                      <Copy size={12} /> 复制客户端 JSON
+                      <Copy size={12} /> {t('settings.mcp.copyJsonBtn')}
                     </button>
                     <button
                       className="btn-ghost"
                       onClick={async () => {
                         const prompt = buildCreateNotePrompt({ baseUrl: publicBaseUrl });
                         await copyTextSafely(prompt);
-                        onToast('已复制安全提示词（不含明文 Token）');
+                        onToast(t('settings.mcp.copiedSafePromptToast'));
                       }}
                     >
-                      <Sparkles size={12} /> 复制无 Token 创建提示词
+                      <Sparkles size={12} /> {t('settings.mcp.copySafePromptBtn')}
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {mcpTokens.map((t) => (
-              <div key={t.id} className="st-row">
+            {mcpTokens.map((tok) => (
+              <div key={tok.id} className="st-row">
                 <span className="st-ico"><Key size={15} /></span>
                 <div className="st-main">
-                  <h4>{t.name}</h4>
+                  <h4>{tok.name}</h4>
                   <p className="mono" style={{ fontSize: 11 }}>
-                    创建于 {new Date(t.created_at).toLocaleString()}
-                    {t.last_used_at ? ` · 最近使用 ${new Date(t.last_used_at).toLocaleString()}` : ' · 未使用'}
+                    {t('settings.s03.createdAt', { time: formatDateTime(tok.created_at) })}
+                    {tok.last_used_at ? t('settings.s03.lastUsedAt', { time: formatDateTime(tok.last_used_at) }) : t('settings.s03.neverUsed')}
                   </p>
                 </div>
                 <div className="st-acts">
                   <button
                     className="btn-ghost danger"
                     onClick={async () => {
-                      await api.deleteMcpToken(t.id);
+                      await api.deleteMcpToken(tok.id);
                       await loadAll();
-                      onToast('已吊销 MCP Token');
+                      onToast(t('settings.mcp.revokedMcpToast'));
                     }}
                   >
-                    <Trash2 size={13} /> 吊销
+                    <Trash2 size={13} /> {t('settings.s02.revokeBtn')}
                   </button>
                 </div>
               </div>
@@ -1356,8 +1406,8 @@ export function SettingsView({
             <div className="st-row">
               <span className="st-ico"><Shield size={16} /></span>
               <div className="st-main">
-                <h4>已授权 AI 协作的笔记（{mcpGrants.length}）</h4>
-                <p>仅这里列出的笔记可被 MCP 读取或编辑；单篇协作链接默认 24 小时过期且首次使用后锁定到当前客户端 Token。</p>
+                <h4>{t('settings.mcp.grantsTitle', { count: mcpGrants.length })}</h4>
+                <p>{t('settings.mcp.grantsDesc')}</p>
               </div>
               {mcpGrants.some((g) => g.source === 'shared_link') && (
                 <div className="st-acts">
@@ -1366,10 +1416,10 @@ export function SettingsView({
                     onClick={async () => {
                       const res = await api.revokeAllMcpGrants();
                       await loadAll();
-                      onToast(`已一键撤销 ${res.revoked} 条 AI 协作链接`);
+                      onToast(t('settings.mcp.revokedAllGrantsToast', { count: res.revoked }));
                     }}
                   >
-                    <Trash2 size={13} /> 一键撤销全部协作链接
+                    <Trash2 size={13} /> {t('settings.mcp.revokeAllGrantsBtn')}
                   </button>
                 </div>
               )}
@@ -1377,7 +1427,7 @@ export function SettingsView({
 
             {mcpGrants.length === 0 ? (
               <div className="nl-empty" style={{ padding: '20px 16px' }}>
-                暂无生效中的 AI 协作笔记授权
+                {t('settings.mcp.noGrants')}
               </div>
             ) : (
               mcpGrants.map((g) => (
@@ -1385,20 +1435,20 @@ export function SettingsView({
                   <span className="st-ico"><Sparkles size={14} /></span>
                   <div className="st-main">
                     <h4>
-                      {g.note_title || '无标题'}{' '}
+                      {g.note_title || t('settings.mcp.untitled')}{' '}
                       <span className={`st-badge${g.source === 'shared_link' ? ' green' : ''}`}>
-                        {g.source === 'shared_link' ? '协作链接授权' : 'AI 新建'}
+                        {g.source === 'shared_link' ? t('settings.mcp.grantShared') : t('settings.mcp.grantAiCreated')}
                       </span>
                       {g.source === 'shared_link' && (
                         <span className="st-badge">
-                          {g.mcp_token_id ? '已绑定客户端' : '待首次绑定'}
+                          {g.mcp_token_id ? t('settings.mcp.grantBound') : t('settings.mcp.grantPending')}
                         </span>
                       )}
                     </h4>
                     <p className="mono" style={{ fontSize: 11 }}>
-                      ID: {g.note_id} · 创建于 {new Date(g.created_at).toLocaleString()}
-                      {g.expires_at ? ` · 过期于 ${new Date(g.expires_at).toLocaleString()}` : ''}
-                      {g.last_used_at ? ` · 最近编辑 ${new Date(g.last_used_at).toLocaleString()}` : ''}
+                      ID: {g.note_id} · {t('settings.s03.createdAt', { time: formatDateTime(g.created_at) })}
+                      {g.expires_at ? t('settings.mcp.expiresAt', { time: formatDateTime(g.expires_at) }) : ''}
+                      {g.last_used_at ? t('settings.mcp.lastEditedAt', { time: formatDateTime(g.last_used_at) }) : ''}
                     </p>
                   </div>
                   <div className="st-acts">
@@ -1407,10 +1457,10 @@ export function SettingsView({
                       onClick={async () => {
                         await api.revokeMcpGrant(g.id);
                         await loadAll();
-                        onToast('已撤销该笔记的 AI 协作授权');
+                        onToast(t('settings.mcp.grantRevokedToast'));
                       }}
                     >
-                      <Trash2 size={13} /> 撤销
+                      <Trash2 size={13} /> {t('settings.s02.revokeBtn')}
                     </button>
                   </div>
                 </div>
@@ -1421,18 +1471,18 @@ export function SettingsView({
 
         {/* 公开只读分享链接总览 */}
         <div className="st-sec">
-          <div className="st-head"><span>// SHARE</span> 生效中的公开分享（{shares.length}）</div>
+          <div className="st-head"><span>// SHARE</span> {t('settings.share.head', { count: shares.length })}</div>
           <div className="st-card">
             <div className="st-row">
               <span className="st-ico"><Globe size={16} /></span>
               <div className="st-main">
-                <h4>免鉴权公开分享管理</h4>
-                <p>访客无需登录即可只读访问下述笔记及对应笔记内的非加密图片；其他未分享笔记与图片始终受到鉴权隔离。</p>
+                <h4>{t('settings.share.title')}</h4>
+                <p>{t('settings.share.desc')}</p>
               </div>
             </div>
             {shares.length === 0 ? (
               <div className="nl-empty" style={{ padding: '20px 16px' }}>
-                暂无生效中的公开分享链接
+                {t('settings.share.empty')}
               </div>
             ) : (
               shares.map((s) => {
@@ -1442,12 +1492,12 @@ export function SettingsView({
                     <span className="st-ico"><Share2 size={14} /></span>
                     <div className="st-main">
                       <h4>
-                        {s.note_title || '无标题'}{' '}
-                        <span className="st-badge green">免鉴权只读</span>
+                        {s.note_title || t('settings.mcp.untitled')}{' '}
+                        <span className="st-badge green">{t('settings.share.badge')}</span>
                       </h4>
                       <p className="mono" style={{ fontSize: 11 }}>
-                        创建于 {new Date(s.created_at).toLocaleString()}
-                        {s.expires_at ? ` · 过期于 ${new Date(s.expires_at).toLocaleString()}` : ' · 永久有效'}
+                        {t('settings.s03.createdAt', { time: formatDateTime(s.created_at) })}
+                        {s.expires_at ? t('settings.mcp.expiresAt', { time: formatDateTime(s.expires_at) }) : t('settings.share.perm')}
                       </p>
                     </div>
                     <div className="st-acts">
@@ -1455,20 +1505,20 @@ export function SettingsView({
                         className="btn-ghost"
                         onClick={async () => {
                           const ok = await copyTextSafely(url);
-                          onToast(ok ? '已复制公开分享链接' : '复制失败，请检查剪贴板权限');
+                          onToast(ok ? t('settings.share.copiedToast') : t('settings.share.copyFailToast'));
                         }}
                       >
-                        <Copy size={13} /> 复制链接
+                        <Copy size={13} /> {t('drop.copyLinkBtn')}
                       </button>
                       <button
                         className="btn-ghost danger"
                         onClick={async () => {
                           await api.revokeShareById(s.id);
                           await loadAll();
-                          onToast('已停止公开分享');
+                          onToast(t('settings.share.revokedToast'));
                         }}
                       >
-                        <Trash2 size={13} /> 停止分享
+                        <Trash2 size={13} /> {t('settings.share.stopBtn')}
                       </button>
                     </div>
                   </div>
@@ -1480,15 +1530,15 @@ export function SettingsView({
 
         {/* 04 审计日志 */}
         <div className="st-sec">
-          <div className="st-head"><span>// 04</span> 审计日志（最近 50 条）</div>
+          <div className="st-head"><span>// 04</span> {t('settings.s04.head')}</div>
           <div className="st-card">
             {auditList.length === 0 ? (
-              <div className="nl-empty">暂无审计记录</div>
+              <div className="nl-empty">{t('settings.s04.empty')}</div>
             ) : (
               auditList.map((a) => (
                 <div key={a.id} className="st-row st-audit-row" style={{ paddingBlock: 10 }}>
                   <span className="mono st-audit-time" style={{ fontSize: 11.5, color: 'var(--faint)', width: 150, flex: 'none' }}>
-                    {new Date(a.at).toLocaleString()}
+                    {formatDateTime(a.at)}
                   </span>
                   <span style={{ flex: 1, color: a.ok ? 'var(--text)' : 'var(--red)', display: 'flex', alignItems: 'center', gap: 6 }}>
                     {!a.ok && <AlertTriangle size={13} />}
@@ -1503,20 +1553,20 @@ export function SettingsView({
         {/* 05 数据自检、备份与恢复（仅管理员） */}
         {isOwner && (
         <div className="st-sec">
-          <div className="st-head"><span>// 05</span> 数据自检、备份与恢复</div>
+          <div className="st-head"><span>// 05</span> {t('settings.s05.head')}</div>
           <div className="st-card">
             <div className="st-row">
               <span className="st-ico"><Activity size={16} /></span>
               <div className="st-main">
                 <h4>
-                  存储健康自检（<code>motely doctor</code>）
+                  {t('settings.s05.doctorTitle')}<code>motely doctor</code>)
                   {doctor && (
                     <span className={`st-badge ${doctor.sqlcipher_ok && doctor.integrity === 'ok' ? 'green' : 'red'}`}>
                       {doctor.sqlcipher_ok && doctor.integrity === 'ok' ? 'HEALTHY' : doctor.integrity}
                     </span>
                   )}
                 </h4>
-                <p>SQLCipher 数据库完整性、全文索引块与加密附件分桶实时检查。</p>
+                <p>{t('settings.s05.doctorDesc')}</p>
               </div>
               <div className="st-acts">
                 <button
@@ -1528,19 +1578,19 @@ export function SettingsView({
                       const rep = await api.verifyBlobs();
                       setBlobVerifyReport(rep);
                       if (rep.failed.length === 0) {
-                        onToast(`全量校验通过：共验证 ${rep.ok_count} 个加密文件`);
+                        onToast(t('settings.s05.verifyOkToast', { count: rep.ok_count }));
                       } else {
-                        onToast(`发现 ${rep.failed.length} 个损坏或异常文件`);
+                        onToast(t('settings.s05.verifyBadToast', { count: rep.failed.length }));
                       }
                     } catch (err) {
-                      onToast(err instanceof Error ? err.message : '全量文件校验失败');
+                      onToast(err instanceof Error ? err.message : t('settings.s05.verifyFailToast'));
                     } finally {
                       setVerifyingBlobs(false);
                     }
                   }}
                 >
                   {verifyingBlobs ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}
-                  {verifyingBlobs ? '校验中…' : '深度校验全部文件'}
+                  {verifyingBlobs ? t('settings.s05.verifying') : t('settings.s05.verifyAllBtn')}
                 </button>
                 <button
                   className="btn-ghost"
@@ -1548,10 +1598,10 @@ export function SettingsView({
                     const [doc, baks] = await Promise.all([api.doctor(), api.listBackups()]);
                     setDoctor(doc);
                     setBackups(baks);
-                    onToast('已完成存储健康自检');
+                    onToast(t('settings.s05.doctorRefreshedToast'));
                   }}
                 >
-                  <RefreshCw size={13} /> 刷新
+                  <RefreshCw size={13} /> {t('settings.s05.refreshBtn')}
                 </button>
               </div>
             </div>
@@ -1574,11 +1624,14 @@ export function SettingsView({
                   )}
                   <span>
                     {blobVerifyReport.failed.length === 0
-                      ? `全部 ${blobVerifyReport.ok_count} 个加密存储文件已通过 AEAD + SHA-256 逐块完整性校验`
-                      : `检测到 ${blobVerifyReport.failed.length} 个完整性异常文件`}
+                      ? t('settings.s05.verifySummaryOk', { count: blobVerifyReport.ok_count })
+                      : t('settings.s05.verifySummaryBad', { count: blobVerifyReport.failed.length })}
                   </span>
                   <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--faint)' }}>
-                    附件 {blobVerifyReport.attachments_checked} · 中转站 {blobVerifyReport.drop_files_checked}
+                    {t('settings.s05.verifyCounts', {
+                      att: blobVerifyReport.attachments_checked,
+                      drop: blobVerifyReport.drop_files_checked,
+                    })}
                   </span>
                 </div>
                 {blobVerifyReport.failed.length > 0 && (
@@ -1626,15 +1679,15 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Archive size={16} /></span>
               <div className="st-main">
-                <h4>创建全量加密备份（<code>.motelybak</code>）</h4>
-                <p>使用独立口令（Argon2id + AES-256-GCM）加密打包数据库与全部加密附件；绝不含 <code>storage.key</code>，请另行离线保管存储密钥。</p>
+                <h4>{t('settings.s05.createBakTitle')}<code>.motelybak</code>)</h4>
+                <p>{t('settings.s05.createBakDescPre')}<code>storage.key</code>{t('settings.s05.createBakDescPost')}</p>
               </div>
               <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                   <input
                     className="st-input"
                     type="password"
-                    placeholder="独立备份口令（至少 12 位）"
+                    placeholder={t('settings.s05.bakPassPh')}
                     value={bakPass}
                     onChange={(e) => setBakPass(e.target.value)}
                     style={{ width: 210 }}
@@ -1642,7 +1695,7 @@ export function SettingsView({
                   <input
                     className="st-input"
                     type="password"
-                    placeholder="再次输入确认口令"
+                    placeholder={t('settings.s05.bakPass2Ph')}
                     value={bakPass2}
                     onChange={(e) => setBakPass2(e.target.value)}
                     style={{ width: 190 }}
@@ -1653,7 +1706,7 @@ export function SettingsView({
                       checked={bakIncludeAtt}
                       onChange={(e) => setBakIncludeAtt(e.target.checked)}
                     />
-                    包含附件（全量备份）
+                    {t('settings.s05.includeAtt')}
                   </label>
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1661,8 +1714,8 @@ export function SettingsView({
                     className="btn-ghost"
                     disabled={creatingBak}
                     onClick={() => {
-                      if (bakPass.trim().length < 12) return onToast('备份口令至少需要 12 位');
-                      if (bakPass !== bakPass2) return onToast('两次输入的备份口令不一致');
+                      if (bakPass.trim().length < 12) return onToast(t('settings.s05.bakPassMinLen'));
+                      if (bakPass !== bakPass2) return onToast(t('settings.s05.bakPassMismatch'));
                       void runSensitive(async () => {
                         setCreatingBak(true);
                         try {
@@ -1673,21 +1726,21 @@ export function SettingsView({
                           setBakPass('');
                           setBakPass2('');
                           await loadAll();
-                          onToast(`已创建加密备份 ${res.file.name}`);
+                          onToast(t('settings.s05.createdBakToast', { name: res.file.name }));
                         } finally {
                           setCreatingBak(false);
                         }
                       });
                     }}
                   >
-                    <Plus size={13} /> {creatingBak ? '打包中…' : '创建并保存到服务器'}
+                    <Plus size={13} /> {creatingBak ? t('settings.s05.packing') : t('settings.s05.createOnServerBtn')}
                   </button>
                   <button
                     className="btn-red"
                     disabled={creatingBak}
                     onClick={() => {
-                      if (bakPass.trim().length < 12) return onToast('备份口令至少需要 12 位');
-                      if (bakPass !== bakPass2) return onToast('两次输入的备份口令不一致');
+                      if (bakPass.trim().length < 12) return onToast(t('settings.s05.bakPassMinLen'));
+                      if (bakPass !== bakPass2) return onToast(t('settings.s05.bakPassMismatch'));
                       void runSensitive(async () => {
                         setCreatingBak(true);
                         try {
@@ -1700,14 +1753,14 @@ export function SettingsView({
                           setBakPass('');
                           setBakPass2('');
                           await loadAll();
-                          onToast(`已生成并下载 ${filename}`);
+                          onToast(t('settings.s05.createdDownloadToast', { name: filename }));
                         } finally {
                           setCreatingBak(false);
                         }
                       });
                     }}
                   >
-                    <Download size={13} /> {creatingBak ? '打包中…' : '创建并下载到本地'}
+                    <Download size={13} /> {creatingBak ? t('settings.s05.packing') : t('settings.s05.createDownloadBtn')}
                   </button>
                 </div>
               </div>
@@ -1718,14 +1771,21 @@ export function SettingsView({
               <div className="st-row">
                 <div className="st-subbox" style={{ marginTop: 0, borderStyle: 'solid', borderColor: 'var(--green)' }}>
                   <div style={{ fontSize: 13, fontWeight: 650, marginBottom: 4 }}>
-                    已从 {lastRestore.restored_from}（{lastRestore.format.toUpperCase()}）完成恢复
+                    {t('settings.s05.lastRestoreTitle', {
+                      name: lastRestore.restored_from,
+                      fmt: lastRestore.format.toUpperCase(),
+                    })}
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
-                    恢复了 {lastRestore.notes_count} 篇笔记、{lastRestore.locked_notes_count} 篇私密笔记、
-                    {lastRestore.vault_items_count} 条保险库条目、{lastRestore.attachments_restored} 个附件。
-                    恢复前已自动留底快照：<code>{lastRestore.pre_restore_snapshot}</code>
-                    {lastRestore.storage_key_updated ? '；服务器 storage.key 已同步更新。' : '。'}
-                    如恢复了历史口令或旧会话，请刷新页面重新登录。
+                    {t('settings.s05.lastRestoreCounts', {
+                      notes: lastRestore.notes_count,
+                      locked: lastRestore.locked_notes_count,
+                      vault: lastRestore.vault_items_count,
+                      att: lastRestore.attachments_restored,
+                    })}
+                    {t('settings.s05.lastRestoreSnap')}<code>{lastRestore.pre_restore_snapshot}</code>
+                    {lastRestore.storage_key_updated ? t('settings.s05.lastRestoreKeyUpdated') : '.'}
+                    {t('settings.s05.lastRestoreReload')}
                   </div>
                 </div>
               </div>
@@ -1735,15 +1795,15 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><RotateCcw size={16} /></span>
               <div className="st-main">
-                <h4>服务器备份与一键恢复（<code>data/backups/</code>，共 {backups.length} 份）</h4>
-                <p>恢复前系统会自动把当前状态留底为 <code>pre-restore-*.db</code>，校验通过后在线原子切换。</p>
+                <h4>{t('settings.s05.serverBaksTitlePre')}<code>data/backups/</code>{t('settings.s05.serverBaksTitlePost', { count: backups.length })}</h4>
+                <p>{t('settings.s05.serverBaksDescPre')}<code>pre-restore-*.db</code>{t('settings.s05.serverBaksDescPost')}</p>
               </div>
               <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {backups.length === 0 ? (
-                  <div className="nl-empty" style={{ padding: '8px 0' }}>暂无服务器备份文件</div>
+                  <div className="nl-empty" style={{ padding: '8px 0' }}>{t('settings.s05.noBackups')}</div>
                 ) : (
                   backups.map((b) => {
-                    const badge = backupKindLabel(b.kind);
+                    const badge = backupKindLabel(b.kind, t);
                     const isSelected = restoreTarget?.name === b.name;
                     return (
                       <div
@@ -1763,7 +1823,7 @@ export function SettingsView({
                               <span className={`st-badge ${badge.tone ?? ''}`}>{badge.text}</span>
                             </div>
                             <div style={{ fontSize: 11.5, color: 'var(--faint)', marginTop: 2 }}>
-                              {formatBytes(b.size)} · {new Date(b.modified_at).toLocaleString()}
+                              {formatBytes(b.size)} · {formatDateTime(b.modified_at)}
                             </div>
                           </div>
                           <div className="st-acts">
@@ -1773,11 +1833,11 @@ export function SettingsView({
                                 void runSensitive(async () => {
                                   const { blob, filename } = await api.downloadBackup(b.name);
                                   await saveFile(blob, filename);
-                                  onToast(`已下载 ${filename}`);
+                                  onToast(t('settings.s05.downloadedBakToast', { name: filename }));
                                 })
                               }
                             >
-                              <Download size={13} /> 下载
+                              <Download size={13} /> {t('settings.s05.downloadBtn')}
                             </button>
                             <button
                               className="btn-ghost"
@@ -1793,21 +1853,21 @@ export function SettingsView({
                                 }
                               }}
                             >
-                              <RotateCcw size={13} /> {isSelected ? '收起' : '恢复'}
+                              <RotateCcw size={13} /> {isSelected ? t('settings.fam.collapseBtn') : t('settings.s05.restoreBtn')}
                             </button>
                             <button
                               className="btn-ghost danger"
                               onClick={() => {
-                                if (!window.confirm(`确认删除服务器备份 ${b.name}？此操作不可撤回。`)) return;
+                                if (!window.confirm(t('settings.s05.confirmDeleteBak', { name: b.name }))) return;
                                 void runSensitive(async () => {
                                   await api.deleteBackup(b.name);
                                   if (isSelected) setRestoreTarget(null);
                                   await loadAll();
-                                  onToast(`已删除 ${b.name}`);
+                                  onToast(t('settings.s05.deletedBakToast', { name: b.name }));
                                 });
                               }}
                             >
-                              <Trash2 size={13} /> 删除
+                              <Trash2 size={13} /> {t('vault.deleteBtn')}
                             </button>
                           </div>
                         </div>
@@ -1816,27 +1876,27 @@ export function SettingsView({
                           <div style={{ background: 'var(--bg)', border: '1px solid var(--line-2)', padding: 12 }}>
                             {!b.restorable_in_web ? (
                               <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.7 }}>
-                                <b>.age 备份</b> 由你的离线私钥加密，服务器不保留该私钥。请在服务器终端使用离线私钥恢复：
+                                <b>{t('settings.s05.ageTitle')}</b>{t('settings.s05.ageDesc')}
                                 <div style={{ marginTop: 6 }}>
                                   <code>
                                     curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- restore --file /var/lib/motely/backups/{b.name} --age-identity ./backup.key
                                   </code>
                                 </div>
                                 <div style={{ marginTop: 4 }}>
-                                  或在本机用 <code>age -d -i backup.key {b.name} &gt; restored.db</code> 解密后，在下方“上传本地备份恢复”上传 <code>restored.db</code>。
+                                  {t('settings.s05.ageAlt1')}<code>age -d -i backup.key {b.name} &gt; restored.db</code>{t('settings.s05.ageAlt2')}<code>restored.db</code>{t('settings.s05.ageAlt3')}
                                 </div>
                               </div>
                             ) : (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                                 <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                                  即将用 <code>{b.name}</code> 覆盖当前数据库（先自动留底 <code>pre-restore-*.db</code>）。
+                                  {t('settings.s05.willOverwrite1')}<code>{b.name}</code>{t('settings.s05.willOverwrite2')}<code>pre-restore-*.db</code>{t('settings.s05.willOverwrite3')}
                                 </div>
                                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                                   {(b.kind === 'mbk2' || b.kind === 'mbk1') && (
                                     <input
                                       className="st-input"
                                       type="password"
-                                      placeholder="备份加密口令"
+                                      placeholder={t('settings.s05.restorePassPh')}
                                       value={restorePass}
                                       onChange={(e) => setRestorePass(e.target.value)}
                                       style={{ width: 200 }}
@@ -1844,7 +1904,7 @@ export function SettingsView({
                                   )}
                                   <input
                                     className="st-input"
-                                    placeholder="输入 RESTORE 确认"
+                                    placeholder={t('settings.s05.restoreConfirmPh')}
                                     value={restoreConfirm}
                                     onChange={(e) => setRestoreConfirm(e.target.value)}
                                     style={{ width: 160 }}
@@ -1853,13 +1913,13 @@ export function SettingsView({
                                     className="btn-ghost"
                                     onClick={() => setShowRestoreCrossKey((v) => !v)}
                                   >
-                                    <Key size={13} /> {showRestoreCrossKey ? '隐藏 storage.key' : '跨机恢复填写原 storage.key'}
+                                    <Key size={13} /> {showRestoreCrossKey ? t('settings.s05.hideStorageKey') : t('settings.s05.showStorageKey')}
                                   </button>
                                 </div>
                                 {showRestoreCrossKey && (
                                   <input
                                     className="st-input"
-                                    placeholder="原服务器 64 位 Hex storage.key（同机恢复请留空）"
+                                    placeholder={t('settings.s05.storageKeyPh')}
                                     value={restoreStorageKey}
                                     onChange={(e) => setRestoreStorageKey(e.target.value)}
                                     style={{ width: '100%' }}
@@ -1871,10 +1931,10 @@ export function SettingsView({
                                     disabled={restoringServer}
                                     onClick={() => {
                                       if ((b.kind === 'mbk2' || b.kind === 'mbk1') && !restorePass.trim()) {
-                                        return onToast('请输入备份加密口令');
+                                        return onToast(t('settings.s05.needRestorePass'));
                                       }
                                       if (restoreConfirm.trim() !== 'RESTORE') {
-                                        return onToast('请输入大写的 RESTORE 确认恢复');
+                                        return onToast(t('settings.s05.needRestoreConfirm'));
                                       }
                                       void runSensitive(async () => {
                                         setRestoringServer(true);
@@ -1889,14 +1949,17 @@ export function SettingsView({
                                           setRestoreStorageKey('');
                                           setRestoreConfirm('');
                                           await loadAll();
-                                          onToast(`已恢复 ${summary.notes_count} 篇笔记与 ${summary.attachments_restored} 个附件`);
+                                          onToast(t('settings.s05.restoredToast', {
+                                            notes: summary.notes_count,
+                                            att: summary.attachments_restored,
+                                          }));
                                         } finally {
                                           setRestoringServer(false);
                                         }
                                       });
                                     }}
                                   >
-                                    <RotateCcw size={13} /> {restoringServer ? '恢复中…' : '确认立即恢复'}
+                                    <RotateCcw size={13} /> {restoringServer ? t('settings.s05.restoring') : t('settings.s05.confirmRestoreBtn')}
                                   </button>
                                 </div>
                               </div>
@@ -1914,8 +1977,8 @@ export function SettingsView({
             <div className="st-row" style={{ flexWrap: 'wrap' }}>
               <span className="st-ico"><Upload size={16} /></span>
               <div className="st-main">
-                <h4>上传本地备份文件恢复（<code>.motelybak</code> / <code>.db</code>）</h4>
-                <p>从本地电脑上传备份文件执行恢复；若备份超过 50MB 遇反代体积限制，可在服务器终端运行 <code>install.sh restore</code>。</p>
+                <h4>{t('settings.s05.uploadTitle')}<code>.motelybak</code> / <code>.db</code>)</h4>
+                <p>{t('settings.s05.uploadDescPre')}<code>install.sh restore</code>{t('settings.s05.uploadDescPost')}</p>
               </div>
               <div className="st-subbox" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -1929,7 +1992,7 @@ export function SettingsView({
                     <input
                       className="st-input"
                       type="password"
-                      placeholder="备份口令（.db 文件可留空）"
+                      placeholder={t('settings.s05.uploadPassPh')}
                       value={uploadPass}
                       onChange={(e) => setUploadPass(e.target.value)}
                       style={{ width: 210 }}
@@ -1937,7 +2000,7 @@ export function SettingsView({
                   )}
                   <input
                     className="st-input"
-                    placeholder="输入 RESTORE 确认"
+                    placeholder={t('settings.s05.restoreConfirmPh')}
                     value={uploadConfirm}
                     onChange={(e) => setUploadConfirm(e.target.value)}
                     style={{ width: 155 }}
@@ -1946,13 +2009,13 @@ export function SettingsView({
                     className="btn-ghost"
                     onClick={() => setShowUploadCrossKey((v) => !v)}
                   >
-                    <Key size={13} /> {showUploadCrossKey ? '隐藏 storage.key' : '跨机恢复填写原 storage.key'}
+                    <Key size={13} /> {showUploadCrossKey ? t('settings.s05.hideStorageKey') : t('settings.s05.showStorageKey')}
                   </button>
                 </div>
                 {showUploadCrossKey && (
                   <input
                     className="st-input"
-                    placeholder="原服务器 64 位 Hex storage.key（同机恢复请留空）"
+                    placeholder={t('settings.s05.storageKeyPh')}
                     value={uploadStorageKey}
                     onChange={(e) => setUploadStorageKey(e.target.value)}
                     style={{ width: '100%' }}
@@ -1963,12 +2026,12 @@ export function SettingsView({
                     className="btn-red"
                     disabled={restoringUpload}
                     onClick={() => {
-                      if (!uploadFile) return onToast('请先选择本地备份文件');
+                      if (!uploadFile) return onToast(t('settings.s05.needUploadFile'));
                       if (uploadFile.name.endsWith('.motelybak') && !uploadPass.trim()) {
-                        return onToast('恢复 .motelybak 需要输入备份口令');
+                        return onToast(t('settings.s05.needUploadPass'));
                       }
                       if (uploadConfirm.trim() !== 'RESTORE') {
-                        return onToast('请输入大写的 RESTORE 确认恢复');
+                        return onToast(t('settings.s05.needRestoreConfirm'));
                       }
                       const fileToRestore = uploadFile;
                       void runSensitive(async () => {
@@ -1985,14 +2048,17 @@ export function SettingsView({
                           setUploadStorageKey('');
                           setUploadConfirm('');
                           await loadAll();
-                          onToast(`上传恢复完成：${summary.notes_count} 篇笔记，${summary.attachments_restored} 个附件`);
+                          onToast(t('settings.s05.uploadRestoredToast', {
+                            notes: summary.notes_count,
+                            att: summary.attachments_restored,
+                          }));
                         } finally {
                           setRestoringUpload(false);
                         }
                       });
                     }}
                   >
-                    <Upload size={13} /> {restoringUpload ? '上传并恢复中…' : '上传并恢复'}
+                    <Upload size={13} /> {restoringUpload ? t('settings.s05.uploadingRestore') : t('settings.s05.uploadRestoreBtn')}
                   </button>
                 </div>
               </div>
@@ -2001,8 +2067,8 @@ export function SettingsView({
             <div className="st-row">
               <span className="st-ico"><Download size={16} /></span>
               <div className="st-main">
-                <h4>导出 Obsidian 兼容压缩包（.zip）</h4>
-                <p>包含全部未上锁笔记的 YAML Frontmatter、Markdown 及 <code>attachments/</code> 文件；已上锁私密笔记与保险库密文默认跳过，绝不明文导出。</p>
+                <h4>{t('settings.s05.exportTitle')}</h4>
+                <p>{t('settings.s05.exportDescPre')}<code>attachments/</code>{t('settings.s05.exportDescPost')}</p>
               </div>
               <div className="st-acts">
                 <button
@@ -2014,14 +2080,14 @@ export function SettingsView({
                       try {
                         const { blob, filename } = await api.downloadExportZip();
                         await saveFile(blob, filename);
-                        onToast(`已导出 ${filename}`);
+                        onToast(t('settings.s05.exportedToast', { name: filename }));
                       } finally {
                         setExporting(false);
                       }
                     })
                   }
                 >
-                  <Download size={13} /> {exporting ? '打包中…' : '导出 ZIP'}
+                  <Download size={13} /> {exporting ? t('settings.s05.packing') : t('settings.s05.exportBtn')}
                 </button>
               </div>
             </div>
@@ -2031,17 +2097,17 @@ export function SettingsView({
 
         <div className="st-sec">
           <div className="st-head">
-            <span>// 06</span> 关于 Motely · 私笺
+            <span>// 06</span> {t('settings.s06.head')}
           </div>
           <div className="st-card">
             <div className="st-row">
               <span className="st-ico"><Shield size={16} /></span>
               <div className="st-main">
                 <h4>
-                  Motely · 私笺 <span className="st-badge">BESPOKE PRIVATE EDITION</span>
+                  {t('settings.s06.aboutName')} <span className="st-badge">BESPOKE PRIVATE EDITION</span>
                 </h4>
                 <p>
-                  <b>CuakerLab（歘客实验室）出品</b> · 专为你一人而设的私有加密笺簿与零知识金库，数据留于内网，思想只归自己。
+                  <b>{t('settings.s06.aboutDescPre')}</b>{t('settings.s06.aboutDescPost')}
                 </p>
               </div>
               <div className="st-acts">
@@ -2051,7 +2117,7 @@ export function SettingsView({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  <ExternalLink size={13} /> 开源仓库
+                  <ExternalLink size={13} /> {t('settings.s06.repoBtn')}
                 </a>
               </div>
             </div>

@@ -1,4 +1,5 @@
 import type { Note, Notebook, NoteSummary, SyncNoteDelta } from '../api/client';
+import { tGlobal } from '../i18n';
 
 const DB_NAME = 'motely-offline-v1';
 const DB_VERSION = 1;
@@ -180,7 +181,7 @@ export async function saveSyncCursor(cursor: SyncCursorState): Promise<void> {
 
 function deltaToSummary(delta: SyncNoteDelta): NoteSummary {
   const excerpt = delta.is_locked
-    ? '🔒 已使用保险库密钥加密'
+    ? tGlobal('crypto.encryptedWithVaultKey')
     : delta.body_md
         .replace(/[#>*`\-]/g, ' ')
         .replace(/\s+/g, ' ')

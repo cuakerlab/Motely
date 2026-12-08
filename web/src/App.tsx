@@ -58,6 +58,7 @@ import {
   encryptBinary,
   encryptNotePayload,
 } from './crypto/vaultCrypto';
+import { LanguageToggle, tGlobal, useI18n } from './i18n';
 import {
   cachePlainNote,
   clearAllOfflineCache,
@@ -171,12 +172,13 @@ const NOTE_MEM_CACHE_MAX = 120;
 
 function fmtTime(ms: number): string {
   const diff = Date.now() - ms;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) return tGlobal('app.justNow');
+  if (diff < 3_600_000) return tGlobal('app.minsAgo', { count: Math.floor(diff / 60_000) });
   const d = new Date(ms);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return `今天 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    return tGlobal('app.todayAt', { time });
   }
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -192,12 +194,13 @@ function extractAttachmentShas(md: string): string[] {
 function sharedNoteTitle(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `分享 ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const time = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return tGlobal('app.shareBatchName', { time });
 }
 
 function EditorSkeleton({ label }: { label: string }) {
   return (
-    <div className="ed-inner ed-skeleton" aria-busy="true" aria-label="正在加载笔记内容">
+    <div className="ed-inner ed-skeleton" aria-busy="true" aria-label={tGlobal('app.loadingNoteAria')}>
       <div className="ed-skeleton-pill">
         <Loader2 size={14} className="spin" />
         <span>{label}</span>
@@ -214,6 +217,7 @@ function EditorSkeleton({ label }: { label: string }) {
 }
 
 export function App() {
+  const { locale, t, notebookLabel } = useI18n();
   const [platformReady, setPlatformReady] = useState(!isNativeApp());
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [serverUrl, setServerUrl] = useState<string | null>(null);
@@ -437,17 +441,17 @@ export function App() {
           }
         } else if (manual) {
           setUpdateBannerVisible(false);
-          toast(`当前已是最新版本 v${res.current_version}`);
+          toast(t('app.alreadyLatest', { ver: res.current_version }));
         }
       } catch (e) {
         if (manual) {
-          toast(e instanceof Error ? e.message : '检查更新失败，请稍后重试');
+          toast(e instanceof Error ? e.message : t('app.checkUpdateFailed'));
         }
       } finally {
         setCheckingUpdate(false);
       }
     },
-    [toast],
+    [t, toast],
   );
 
   const handleInstallUpdate = useCallback(async () => {
@@ -458,9 +462,9 @@ export function App() {
       await installAppUpdate();
     } catch (e) {
       setUpdateInstalling(false);
-      setUpdateError(e instanceof Error ? e.message : '升级失败，请重试或手动下载安装');
+      setUpdateError(e instanceof Error ? e.message : t('app.upgradeFailed'));
     }
-  }, []);
+  }, [t]);
 
   const handleSkipUpdateVersion = useCallback(
     async (version: string) => {
@@ -470,12 +474,12 @@ export function App() {
         setUpdateBannerVisible(false);
         setUpdateModalOpen(false);
         setUpdateInfo((prev) => (prev ? { ...prev, skipped: true } : prev));
-        toast(`已跳过版本 v${version}，可随时在设置中检查更新`);
+        toast(t('app.skippedVersion', { ver: version }));
       } catch (e) {
-        toast(e instanceof Error ? e.message : '保存跳过状态失败');
+        toast(e instanceof Error ? e.message : t('app.saveSkippedFailed'));
       }
     },
-    [toast],
+    [t, toast],
   );
 
   const handleUpdateSettingsChange = useCallback(
@@ -485,27 +489,27 @@ export function App() {
         setUpdateSettingsState(saved);
         if (patch.clear_skipped) {
           setUpdateInfo((prev) => (prev ? { ...prev, skipped: false } : prev));
-          toast('已恢复新版本更新提醒');
+          toast(t('app.updateRemindRestored'));
         } else if (patch.auto_check !== undefined) {
-          toast(saved.auto_check ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新');
+          toast(saved.auto_check ? t('app.autoCheckEnabled') : t('app.autoCheckDisabled'));
         } else if (patch.custom_url !== undefined) {
-          toast('自定义更新地址已保存');
+          toast(t('app.customUpdateSaved'));
         } else if (patch.source !== undefined) {
-          toast('更新源设置已保存');
+          toast(t('app.updateSourceSaved'));
         }
       } catch (e) {
-        toast(e instanceof Error ? e.message : '更新设置保存失败');
+        toast(e instanceof Error ? e.message : t('app.updateSettingsFailed'));
       }
     },
-    [toast],
+    [t, toast],
   );
 
   const copySecret = useCallback(
     (value: string, label: string) => {
       void copySecretWithTtl(value, 30);
-      toast(`已复制「${label}」（30 秒后自动清空剪贴板）`);
+      toast(t('app.copiedSecretTtl', { label }));
     },
-    [toast],
+    [t, toast],
   );
 
   const rememberNote = useCallback((note: Note) => {
@@ -527,7 +531,7 @@ export function App() {
     setVaultIdleLeftSec(300);
     setActiveNote((cur) => {
       if (cur?.is_locked) {
-        setTitle(cur.title || '🔒 私密笔记');
+        setTitle(cur.title || tGlobal('app.lockedNoteTitle'));
         setBody('');
         setDirty(false);
         setMode('preview');
@@ -552,7 +556,7 @@ export function App() {
       setVaultIdleLeftSec((prev) => {
         if (prev <= 1) {
           lockVault();
-          toast('保险库已自动锁定');
+          toast(t('app.vaultAutoLocked'));
           return 0;
         }
         return prev - 1;
@@ -631,7 +635,7 @@ export function App() {
           return offlineAuth;
         }
       }
-      setConnectError(e instanceof Error ? e.message : '连接服务器失败，请检查网络或服务器地址');
+      setConnectError(e instanceof Error ? e.message : tGlobal('app.connectServerFailed'));
       return null;
     }
   }, []);
@@ -755,12 +759,14 @@ export function App() {
       const now = Date.now();
       const titleText =
         qcTitle ||
-        `速记 ${new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+        t('app.quickCaptureDefaultTitle', {
+          time: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        });
       try {
         await api.createNote('inbox', titleText, qcBody);
         setOnline(true);
         await loadSidebarAndList(filter);
-        toast('速记已写入收件箱');
+        toast(t('app.qcSavedInbox'));
       } catch {
         setOnline(false);
         await enqueueOutbox({
@@ -770,10 +776,10 @@ export function App() {
           created_at: now,
         });
         await refreshOutboxCount();
-        toast('离线模式：速记已存入待发队列');
+        toast(t('app.qcQueuedOffline'));
       }
     },
-    [filter, loadSidebarAndList, refreshOutboxCount, toast],
+    [filter, loadSidebarAndList, refreshOutboxCount, t, toast],
   );
 
   const hydrateE2eeAttachmentMetas = useCallback(async (md: string) => {
@@ -818,7 +824,7 @@ export function App() {
       }
 
       if (!vk) {
-        setTitle(n.title || '🔒 私密笔记');
+        setTitle(n.title || t('app.lockedNoteTitle'));
         setBody('');
         setSaveState(`LOCKED · v${n.version}`);
         setSaveStatus('idle');
@@ -827,8 +833,8 @@ export function App() {
       }
 
       if (!n.enc_nonce) {
-        setLockedNoteDecryptErr('缺少加密 Nonce');
-        setTitle(n.title || '🔒 私密笔记');
+        setLockedNoteDecryptErr(t('app.missingEncNonce'));
+        setTitle(n.title || t('app.lockedNoteTitle'));
         setBody('');
         setSaveStatus('error');
         return;
@@ -848,13 +854,13 @@ export function App() {
         setSavedPulse(false);
         void hydrateE2eeAttachmentMetas(plain.body_md);
       } catch (e) {
-        setLockedNoteDecryptErr(e instanceof Error ? e.message : '私密笔记解密失败');
-        setTitle(n.title || '🔒 私密笔记');
+        setLockedNoteDecryptErr(e instanceof Error ? e.message : t('app.noteDecryptFailed'));
+        setTitle(n.title || t('app.lockedNoteTitle'));
         setBody('');
         setSaveStatus('error');
       }
     },
-    [hydrateE2eeAttachmentMetas],
+    [hydrateE2eeAttachmentMetas, t],
   );
 
   const launchDraftCreate = useCallback(
@@ -937,8 +943,8 @@ export function App() {
           }
           toast(
             err instanceof Error
-              ? `新建笔记同步失败：${err.message}`
-              : '新建笔记同步失败，点击状态图标可重试',
+              ? t('app.draftSyncFailedMsg', { msg: err.message })
+              : t('app.draftSyncFailed'),
           );
           return null;
         }
@@ -947,7 +953,7 @@ export function App() {
       draftRegistryRef.current.register(draftId, draftNote, draftSummary, createPromise);
       return createPromise;
     },
-    [loadSidebarAndList, toast, triggerSavedPulse],
+    [loadSidebarAndList, t, toast, triggerSavedPulse],
   );
 
   const ensureRealNote = useCallback(
@@ -962,12 +968,12 @@ export function App() {
       }
       const resolved = await draftRegistryRef.current.resolveNote(mappedId);
       if (!resolved) {
-        toast('笔记尚未同步创建成功，请先点击状态图标重试');
+        toast(t('app.draftWaitSync'));
         return null;
       }
       return resolved;
     },
-    [toast],
+    [t, toast],
   );
 
   const persistNote = useCallback(
@@ -1004,7 +1010,7 @@ export function App() {
         effectiveNote = resolved;
       }
       if (effectiveNote.is_locked && !vaultKey) {
-        toast('请先解锁保险库再保存私密笔记');
+        toast(t('app.unlockVaultToSave'));
         return;
       }
       const snapshot: SaveSnapshot = {
@@ -1031,7 +1037,7 @@ export function App() {
               body_md: snap.bodyMd,
             });
             updated = await api.updateNote(snap.noteId, {
-              title: '🔒 私密笔记',
+              title: tGlobal('app.lockedNoteTitle'),
               body_md: enc.ciphertext,
               enc_nonce: enc.enc_nonce,
               base_version: baseVersion,
@@ -1083,16 +1089,16 @@ export function App() {
             setConflictVer(err.currentVersion ?? fallbackVer);
             setSaveState('CONFLICT');
             setSaveStatus('conflict');
-            toast('检测到版本冲突，请选择另存副本或重载');
+            toast(t('app.conflictDetected'));
           } else {
             setSaveState('ERROR');
             setSaveStatus('error');
-            toast(err instanceof Error ? err.message : '保存失败');
+            toast(err instanceof Error ? err.message : t('app.saveFailed'));
           }
         },
       });
     },
-    [activeNote, filter, launchDraftCreate, loadSidebarAndList, rememberNote, toast, triggerSavedPulse, vaultKey],
+    [activeNote, filter, launchDraftCreate, loadSidebarAndList, rememberNote, t, toast, triggerSavedPulse, vaultKey],
   );
   persistNoteRef.current = persistNote;
 
@@ -1233,7 +1239,7 @@ export function App() {
             setMode('preview');
             setSaveState('NOT FOUND');
             setSaveStatus('idle');
-            toast('离线模式：该笔记尚未缓存或已上锁');
+            toast(t('app.offlineNoteUnavailable'));
           }
         }
       } finally {
@@ -1244,7 +1250,7 @@ export function App() {
         }
       }
     },
-    [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, rememberNote, title, toast, vaultKey],
+    [activeNote, applyOpenedNote, body, conflictVer, dirty, online, persistNote, rememberNote, t, title, toast, vaultKey],
   );
 
   // 正在打开的笔记摘要（用于顶部面包屑与加载文案，避免显示上一封笔记的标题）
@@ -1298,7 +1304,7 @@ export function App() {
                 setBody('');
                 setSaveState('READY');
                 setSaveStatus('idle');
-                toast('当前打开的笔记已在其他端删除');
+                toast(t('app.noteDeletedElsewhere'));
               } else if (matched.version > curVer) {
                 void openNote(activeNote.id, highlightLine);
               }
@@ -1326,15 +1332,17 @@ export function App() {
         }
 
         if (res.conflictCount > 0) {
-          toast(`同步完成，另有 ${res.conflictCount} 项版本冲突已保留服务端版本`);
+          toast(t('app.syncDoneWithConflicts', { count: res.conflictCount }));
         } else if (res.pushedCount > 0) {
-          toast(
-            `已同步 ${res.pushedCount} 条离线速记${res.remainingOutbox > 0 ? `（剩余 ${res.remainingOutbox} 条）` : ''}`,
-          );
+          const rem =
+            res.remainingOutbox > 0
+              ? t('app.syncRemainingOutbox', { count: res.remainingOutbox })
+              : '';
+          toast(t('app.syncPushedOutbox', { count: res.pushedCount, rem }));
         } else if (!opts?.silent && res.pulledNotes.length > 0) {
-          toast(`已增量同步 ${res.pulledNotes.length} 项变更`);
+          toast(t('app.syncPulledChanges', { count: res.pulledNotes.length }));
         } else if (!opts?.silent) {
-          toast(`已是最新状态（游标 #${res.cursor.noteCursor}）`);
+          toast(t('app.syncUpToDate', { seq: res.cursor.noteCursor }));
         }
       } catch (err) {
         if (err instanceof UnauthorizedError) {
@@ -1342,14 +1350,14 @@ export function App() {
         }
         setOnline(false);
         if (!opts?.silent) {
-          toast('同步失败：当前处于离线状态');
+          toast(t('app.syncFailedOffline'));
         }
       } finally {
         setSyncing(false);
         isFlushingRef.current = false;
       }
     },
-    [activeNote, dirty, filter, highlightLine, loadSidebarAndList, openNote, toast, vaultKey],
+    [activeNote, dirty, filter, highlightLine, loadSidebarAndList, openNote, t, toast, vaultKey],
   );
 
   const flushOutbox = useCallback(() => syncNow({ silent: true }), [syncNow]);
@@ -1453,7 +1461,7 @@ export function App() {
 
   const handleNewNote = useCallback(() => {
     if (!online) {
-      toast('当前处于离线状态，请使用快速速记或恢复网络后新建');
+      toast(t('app.offlineNewNoteHint'));
       return;
     }
     if (saveTimerRef.current) {
@@ -1572,7 +1580,7 @@ export function App() {
       const snippets: string[] = [];
       const isLockedNote = Boolean(activeNote?.is_locked);
       if (isLockedNote && !vaultKey) {
-        toast('请先解锁保险库再上传私密附件');
+        toast(t('app.unlockVaultToUpload'));
         requestVaultUnlock();
         return snippets;
       }
@@ -1598,18 +1606,18 @@ export function App() {
           snippets.push(md);
           toast(
             meta.e2ee
-              ? `私密附件已客户端加密上传：${meta.orig_name}`
+              ? t('app.uploadedE2eeAtt', { name: meta.orig_name })
               : meta.is_image
-                ? `图片已上传：${meta.orig_name}`
-                : `文件已上传（仅下载）：${meta.orig_name}`,
+                ? t('app.uploadedImg', { name: meta.orig_name })
+                : t('app.uploadedFile', { name: meta.orig_name }),
           );
         } catch (err) {
-          toast(err instanceof Error ? err.message : '上传失败');
+          toast(err instanceof Error ? err.message : t('upload.failed'));
         }
       }
       return snippets;
     },
-    [activeNote?.is_locked, requestVaultUnlock, toast, vaultKey],
+    [activeNote?.is_locked, requestVaultUnlock, t, toast, vaultKey],
   );
 
   // 系统分享（相册 / 文件管理器 → 分享到 Motely）：
@@ -1621,12 +1629,12 @@ export function App() {
         await loadSidebarAndList(filter);
         setMobilePane('editor');
         await openNote(created.id);
-        toast('分享内容已保存为新笔记');
+        toast(t('app.shareSavedNote'));
       } catch {
-        toast('分享内容保存失败，请稍后重试');
+        toast(t('app.shareSaveFailed'));
       }
     },
-    [filter, loadSidebarAndList, openNote, toast],
+    [filter, loadSidebarAndList, openNote, t, toast],
   );
 
   const executeSharedUpload = useCallback(
@@ -1647,7 +1655,7 @@ export function App() {
             totalBytes: 0,
             percent: 0,
             target: dest === 'drop' ? 'drop' : 'share',
-            message: '正在准备上传分享文件…',
+            message: t('app.preparingShareFiles'),
           });
         }
         const results = await nativeUploadSharedFiles(dest === 'drop' ? '/api/drop' : '/api/attachments');
@@ -1659,7 +1667,7 @@ export function App() {
           let okCount = 0;
           for (const r of results) {
             if (!r.ok) {
-              toast(r.error || '分享内容上传失败');
+              toast(r.error || t('app.shareUploadFailed'));
             } else {
               okCount += 1;
             }
@@ -1668,21 +1676,21 @@ export function App() {
             setFilter({ type: 'drop' });
             setMobileNavOpen(false);
             setDropRefresh((n) => n + 1);
-            toast(`已收到分享并存入文件中转站（${okCount} 个文件）`);
+            toast(t('app.shareSavedDropCount', { count: okCount }));
           }
           return;
         }
         const snippets: string[] = [];
         for (const r of results) {
           if (!r.ok) {
-            toast(r.error || '分享内容上传失败');
+            toast(r.error || t('app.shareUploadFailed'));
             continue;
           }
           let meta: AttachmentMeta;
           try {
             meta = JSON.parse(r.metaJson) as AttachmentMeta;
           } catch {
-            toast('分享内容解析失败');
+            toast(t('app.shareParseFailed'));
             continue;
           }
           setLocalAtts((prev) => ({ ...prev, [meta.sha256]: meta }));
@@ -1705,7 +1713,7 @@ export function App() {
         }
         await insertSharedSnippet(snippets.join('\n\n'));
       } catch (err) {
-        toast(err instanceof Error ? err.message : '接收分享内容失败');
+        toast(err instanceof Error ? err.message : t('app.receiveShareFailed'));
         dispatchGlobalUploadProgress({
           id: 'share-err',
           active: false,
@@ -1788,7 +1796,7 @@ export function App() {
           setPendingSharedFiles(peeked);
         }
       } catch (err) {
-        toast(err instanceof Error ? err.message : '检查系统分享内容失败');
+        toast(err instanceof Error ? err.message : t('app.checkShareFailed'));
       } finally {
         busy = false;
       }
@@ -1839,7 +1847,7 @@ export function App() {
           body_md: body,
         });
         const locked = await api.lockNote(targetNote.id, {
-          title_placeholder: '🔒 私密笔记',
+          title_placeholder: t('app.lockedNoteTitle'),
           ciphertext: enc.ciphertext,
           enc_nonce: enc.enc_nonce,
           base_version: baseVer,
@@ -1855,10 +1863,10 @@ export function App() {
         setSaveStatus('saved');
         triggerSavedPulse();
         await loadSidebarAndList(filter);
-        toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
+        toast(t('app.noteLockedToast'));
       } else {
         if (!body && !title && targetNote.enc_nonce) {
-          toast('请先解密私密笔记后再解除上锁');
+          toast(t('app.decryptBeforeUnlock'));
           return;
         }
         const unlocked = await api.unlockNote(targetNote.id, {
@@ -1877,7 +1885,7 @@ export function App() {
         setSaveStatus('saved');
         triggerSavedPulse();
         await loadSidebarAndList(filter);
-        toast('已解除上锁并重建全文检索索引');
+        toast(t('app.noteUnlockedToast'));
       }
     } finally {
       setBusyAction((cur) => (cur === 'lock' ? null : cur));
@@ -1923,7 +1931,7 @@ export function App() {
       saveCoordRef.current.updateVersion(updated.id, updated.version);
       setActiveNote(updated);
       await loadSidebarAndList(filter);
-      toast(updated.pinned ? '已置顶' : '已取消置顶');
+      toast(updated.pinned ? t('app.pinnedToast') : t('app.unpinnedToast'));
     } finally {
       setBusyAction((cur) => (cur === 'pin' ? null : cur));
     }
@@ -1944,13 +1952,13 @@ export function App() {
     saveCoordRef.current.updateVersion(updated.id, updated.version);
     setActiveNote(updated);
     await loadSidebarAndList(filter);
-    toast('已更换笔记本');
+    toast(t('app.movedNotebookToast'));
   };
 
   const handleChangeVisibility = async (nextVisibility: 'private' | 'family_read' | 'family_edit') => {
     if (!activeNote || isDraftNoteId(activeNote.id)) return;
     if (activeNote.is_locked && nextVisibility !== 'private') {
-      toast('已上锁的 E2EE 私密笔记禁止设为家庭共享');
+      toast(t('app.lockedCannotFamily'));
       return;
     }
     setBusyAction('visibility');
@@ -1967,13 +1975,13 @@ export function App() {
       await loadSidebarAndList(filter);
       toast(
         nextVisibility === 'private'
-          ? '已设为仅自己可见（私密）'
+          ? t('app.visPrivateToast')
           : nextVisibility === 'family_read'
-            ? '已共享给家庭成员（只读）'
-            : '已共享给家庭成员（可协作编辑）',
+            ? t('app.visFamilyReadToast')
+            : t('app.visFamilyEditToast'),
       );
     } catch (e) {
-      toast(e instanceof Error ? e.message : '调整可见性失败');
+      toast(e instanceof Error ? e.message : t('app.visChangeFailed'));
     } finally {
       setBusyAction((cur) => (cur === 'visibility' ? null : cur));
     }
@@ -2018,7 +2026,7 @@ export function App() {
         } else {
           setMobilePane('list');
         }
-        toast('已移入回收站');
+        toast(t('app.movedTrashToast'));
         return;
       }
     }
@@ -2040,7 +2048,7 @@ export function App() {
       } else {
         setMobilePane('list');
       }
-      toast('已移入回收站');
+      toast(t('app.movedTrashToast'));
     } finally {
       setBusyAction((cur) => (cur === 'delete' ? null : cur));
     }
@@ -2062,26 +2070,26 @@ export function App() {
           nb.id === note.notebook_id ? { ...nb, note_count: Math.max(0, nb.note_count - 1) } : nb,
         ),
       );
-      toast('已移入回收站');
+      toast(t('app.movedTrashToast'));
       return;
     }
     try {
       const realId = draftRegistryRef.current.getRealId(note.id);
       await api.deleteNote(realId);
       await loadSidebarAndList(filter);
-      toast('已移入回收站');
+      toast(t('app.movedTrashToast'));
     } catch {
-      toast('删除失败，请检查网络后重试');
+      toast(t('app.deleteRetryToast'));
     }
   };
 
   const handleExportMd = () => {
     if (!activeNote) return;
     if (activeNote.is_locked && !vaultKey) {
-      toast('请先解锁保险库后再导出私密笔记');
+      toast(t('app.unlockVaultToExport'));
       return;
     }
-    const mdBlob = new Blob([`# ${title || '无标题'}\n\n${body}`], { type: 'text/markdown;charset=utf-8' });
+    const mdBlob = new Blob([`# ${title || t('note.untitled')}\n\n${body}`], { type: 'text/markdown;charset=utf-8' });
     void saveFile(mdBlob, `${(title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
   };
 
@@ -2091,13 +2099,13 @@ export function App() {
     try {
       const copy = await api.createNote(
         activeNote.notebook_id,
-        `${title || '未命名'}（冲突副本）`,
+        `${title || t('app.conflictCopyTitleFallback')}${t('app.conflictCopySuffix')}`,
         body,
       );
       setConflictVer(null);
       await loadSidebarAndList(filter);
       await openNote(copy.id);
-      toast('已另存为冲突副本');
+      toast(t('app.savedConflictCopy'));
     } finally {
       setBusyAction((cur) => (cur === 'conflict-copy' ? null : cur));
     }
@@ -2112,10 +2120,10 @@ export function App() {
     const prompt = buildCreateNotePrompt({
       baseUrl,
       notebookId: nb?.id,
-      notebookName: nb?.name,
+      notebookName: nb ? notebookLabel(nb) : undefined,
     });
     const ok = await copyTextSafely(prompt);
-    toast(ok ? '已复制「AI 创建笔记提示词」（含 MCP 链接）' : '复制失败，请检查剪贴板权限');
+    toast(ok ? t('app.copiedAiCreatePrompt') : t('share.copyPermFailed'));
   };
 
   const handleCopyNoteAiGrant = async (
@@ -2123,11 +2131,11 @@ export function App() {
     kind: 'prompt' | 'link',
   ) => {
     if (!online) {
-      toast('离线状态下无法签发 AI 协作链接');
+      toast(t('app.offlineCannotAiLink'));
       return;
     }
     if (target.is_locked) {
-      toast('已上锁的 E2EE 私密笔记禁止开启 AI 协作');
+      toast(t('app.lockedCannotAi'));
       return;
     }
     const busyKey = `ai-grant:${target.id}`;
@@ -2137,14 +2145,15 @@ export function App() {
       if (isDraftNoteId(realId)) {
         const real = await ensureRealNote(target.id);
         if (!real) {
-          toast('笔记尚未同步到服务端，请稍后再试');
+          toast(t('app.noteNotSyncedYet'));
           return;
         }
         realId = real.id;
       }
       const res = await api.createNoteAiGrant(realId);
       const baseUrl = resolvePublicBaseUrl(serverUrl, auth?.public_domain);
-      const nbName = notebooks.find((n) => n.id === target.notebook_id)?.name;
+      const nbObj = notebooks.find((n) => n.id === target.notebook_id);
+      const nbName = nbObj ? notebookLabel(nbObj) : undefined;
       const text =
         kind === 'link'
           ? buildNoteCollaborateLink(baseUrl, realId, res.grant_token)
@@ -2157,16 +2166,16 @@ export function App() {
             });
       const ok = await copyTextSafely(text);
       if (!ok) {
-        toast('复制失败，请检查剪贴板权限');
+        toast(t('share.copyPermFailed'));
         return;
       }
       toast(
         kind === 'link'
-          ? '已复制本篇笔记专属 AI 协作链接'
-          : '已复制 AI 协作提示词（含本篇专属链接）',
+          ? t('app.copiedAiLinkOnly')
+          : t('app.copiedAiPromptWithLink'),
       );
     } catch (e) {
-      toast(e instanceof Error ? e.message : '生成 AI 协作链接失败');
+      toast(e instanceof Error ? e.message : t('app.genAiLinkFailed'));
     } finally {
       setBusyAction((cur) => (cur === busyKey ? null : cur));
     }
@@ -2174,23 +2183,23 @@ export function App() {
 
   const handleRevokeNoteAiGrants = async (noteId: string) => {
     if (!online) {
-      toast('离线状态下无法撤销 AI 协作授权');
+      toast(t('app.offlineCannotRevokeAi'));
       return;
     }
     const realId = draftRegistryRef.current.getRealId(noteId);
     if (isDraftNoteId(realId)) {
-      toast('当前笔记尚未产生服务端授权');
+      toast(t('app.noteNoServerGrant'));
       return;
     }
     try {
       const res = await api.revokeNoteAiGrants(realId);
       toast(
         res.revoked > 0
-          ? `已撤销本文 ${res.revoked} 条 AI 协作链接`
-          : '本文暂无生效中的协作链接',
+          ? t('app.revokedAiLinksCount', { count: res.revoked })
+          : t('app.noActiveAiLinks'),
       );
     } catch (e) {
-      toast(e instanceof Error ? e.message : '撤销 AI 协作授权失败');
+      toast(e instanceof Error ? e.message : t('app.revokeAiFailed'));
     }
   };
 
@@ -2248,7 +2257,7 @@ export function App() {
     const onLockVaultEvent = () => {
       if (vaultKey) {
         lockVault();
-        toast('密码保险库已锁定');
+        toast(t('app.vaultLocked'));
       }
     };
     const onCloseRequested = () => {
@@ -2323,7 +2332,7 @@ export function App() {
         e.preventDefault();
         if (vaultKey) {
           lockVault();
-          toast('已立即锁定密码保险库');
+          toast(t('app.vaultLockedNow'));
         }
       } else if (mod && k === 'k') {
         e.preventDefault();
@@ -2504,11 +2513,11 @@ export function App() {
       noteTitleOverride?: string,
     ): Promise<'saved' | 'exists' | 'cancelled'> => {
       if (!online) {
-        toast('当前处于离线状态，恢复连接后可存入中转站');
+        toast(t('app.offlineDropUnavailable'));
         return 'cancelled';
       }
       const noteLabel = (noteTitleOverride ?? (activeNote?.is_locked && !vaultKey ? '' : title))?.trim();
-      const dropNote = noteLabel ? `来自笔记《${noteLabel}》` : '';
+      const dropNote = noteLabel ? t('app.fromNotePrefix', { title: noteLabel }) : '';
 
       if (!meta.e2ee) {
         try {
@@ -2524,10 +2533,10 @@ export function App() {
           }
           toast(
             res.already_exists
-              ? `中转站已有「${meta.orig_name}」`
-              : `已存入中转站（7 天有效）：${meta.orig_name}`,
+              ? t('app.dropExistsToast', { name: meta.orig_name })
+              : t('app.dropSavedToast', { name: meta.orig_name }),
             {
-              label: '去查看',
+              label: t('app.viewAction'),
               onClick: () => {
                 setLightbox(null);
                 setFilter({ type: 'drop' });
@@ -2537,18 +2546,18 @@ export function App() {
           );
           return res.already_exists ? 'exists' : 'saved';
         } catch (err) {
-          toast(err instanceof Error ? err.message : '保存到中转站失败');
+          toast(err instanceof Error ? err.message : t('app.saveToDropFailed'));
           return 'cancelled';
         }
       }
 
       if (!vaultKey) {
-        toast('请先解锁保险库再将私密附件转存到中转站');
+        toast(t('app.unlockVaultForDrop'));
         requestVaultUnlock();
         return 'cancelled';
       }
       if (!meta.enc_nonce) {
-        toast('缺少加密参数，无法解密该附件');
+        toast(t('app.missingEncParams'));
         return 'cancelled';
       }
 
@@ -2573,8 +2582,8 @@ export function App() {
         await api.uploadDrop(file, { note: dropNote, pinned: false });
         setDropCount((c) => c + 1);
         setDropRefresh((n) => n + 1);
-        toast(`已解密并存入中转站（7 天有效）：${meta.orig_name}`, {
-          label: '去查看',
+        toast(t('app.decryptedDropSavedToast', { name: meta.orig_name }), {
+          label: t('app.viewAction'),
           onClick: () => {
             setLightbox(null);
             setFilter({ type: 'drop' });
@@ -2583,7 +2592,7 @@ export function App() {
         });
         return 'saved';
       } catch (err) {
-        toast(err instanceof Error ? err.message : '私密附件转存中转站失败');
+        toast(err instanceof Error ? err.message : t('app.e2eeDropFailed'));
         return 'cancelled';
       }
     },
@@ -2592,6 +2601,7 @@ export function App() {
       confirmE2eeToDrop,
       online,
       requestVaultUnlock,
+      t,
       title,
       toast,
       vaultKey,
@@ -2608,7 +2618,7 @@ export function App() {
       const effectiveVk = overrideVaultKey ?? vaultKey;
       const targetLocked = target.mode !== 'new' && target.isLocked;
       if (targetLocked && !effectiveVk) {
-        toast('目标为加密笔记，请先解锁保险库');
+        toast(t('app.targetLockedUnlockVault'));
         requestVaultUnlock((vk) => {
           void executeSendDropToNote(dropFile, target, caption, vk);
         });
@@ -2657,7 +2667,7 @@ export function App() {
         setDirty(true);
         void persistNote(title, nextBody);
         finalNoteId = draftRegistryRef.current.getRealId(activeNote.id);
-        finalTitle = title || '无标题';
+        finalTitle = title || t('note.untitled');
       } else if (target.mode === 'new') {
         const created = await api.createNote(
           target.notebookId,
@@ -2665,14 +2675,14 @@ export function App() {
           snippet,
         );
         finalNoteId = created.id;
-        finalTitle = created.title || '无标题';
+        finalTitle = created.title || t('note.untitled');
         void loadSidebarAndList(filterRef.current);
       } else {
         const realId = draftRegistryRef.current.getRealId(target.noteId);
         const full = await api.getNote(realId);
         if (full.is_locked) {
           if (!effectiveVk || !full.enc_nonce) {
-            throw new Error('缺少保险库密钥，无法写入加密笔记');
+            throw new Error(t('app.missingVaultKeyWrite'));
           }
           const plain = await decryptNotePayload(
             effectiveVk,
@@ -2689,12 +2699,12 @@ export function App() {
             body_md: nextPlainBody,
           });
           await api.updateNote(full.id, {
-            title: '🔒 私密笔记',
+            title: t('app.lockedNoteTitle'),
             body_md: enc.ciphertext,
             enc_nonce: enc.enc_nonce,
             base_version: full.version,
           });
-          finalTitle = plain.title || '私密笔记';
+          finalTitle = plain.title || t('app.lockedNotePlainTitle');
         } else {
           const nextPlainBody = full.body_md.trimEnd()
             ? `${full.body_md.trimEnd()}\n\n${snippet}`
@@ -2703,7 +2713,7 @@ export function App() {
             body_md: nextPlainBody,
             base_version: full.version,
           });
-          finalTitle = full.title || '无标题';
+          finalTitle = full.title || t('note.untitled');
         }
         noteMemCacheRef.current.delete(full.id);
         finalNoteId = full.id;
@@ -2711,8 +2721,8 @@ export function App() {
       }
 
       setSendToNoteFile(null);
-      toast(`已发送到笔记《${finalTitle}》`, {
-        label: '前往查看',
+      toast(t('app.sentToNoteToast', { title: finalTitle }), {
+        label: t('app.goViewAction'),
         onClick: () => {
           void jumpToNoteFromDrop(finalNoteId);
         },
@@ -2725,6 +2735,7 @@ export function App() {
       loadSidebarAndList,
       persistNote,
       requestVaultUnlock,
+      t,
       title,
       toast,
       vaultKey,
@@ -2734,15 +2745,15 @@ export function App() {
   const handleSendDropToNote = useCallback(
     async (dropFile: DropFile, target: SendToNoteTarget, caption: string) => {
       if (!online) {
-        toast('当前处于离线状态，恢复连接后可发送到笔记');
+        toast(t('app.offlineSendNoteUnavailable'));
         return;
       }
       if (target.mode !== 'new' && target.isLocked && !vaultKey) {
         setSendToNoteFile(null);
-        toast('目标为加密笔记，请先解锁保险库');
+        toast(t('app.targetLockedUnlockVault'));
         requestVaultUnlock((vk) => {
           void executeSendDropToNote(dropFile, target, caption, vk).catch((err) => {
-            toast(err instanceof Error ? err.message : '发送到笔记失败');
+            toast(err instanceof Error ? err.message : t('app.sendToNoteFailed'));
           });
         });
         return;
@@ -2750,10 +2761,10 @@ export function App() {
       try {
         await executeSendDropToNote(dropFile, target, caption);
       } catch (err) {
-        toast(err instanceof Error ? err.message : '发送到笔记失败');
+        toast(err instanceof Error ? err.message : t('app.sendToNoteFailed'));
       }
     },
-    [executeSendDropToNote, online, requestVaultUnlock, toast, vaultKey],
+    [executeSendDropToNote, online, requestVaultUnlock, t, toast, vaultKey],
   );
 
   const openServerSwitch = useCallback(() => {
@@ -2791,7 +2802,7 @@ export function App() {
     async (target: NoteSummary): Promise<{ title: string; body_md: string; note: Note } | null> => {
       if (activeNote && activeNote.id === target.id) {
         if (activeNote.is_locked && !vaultKey) {
-          toast('请先解锁保险库再操作私密笔记');
+          toast(t('app.unlockVaultForPrivateNote'));
           requestVaultUnlock();
           return null;
         }
@@ -2810,12 +2821,12 @@ export function App() {
       const full = await api.getNote(mappedId);
       if (full.is_locked) {
         if (!vaultKey) {
-          toast('请先解锁保险库再操作私密笔记');
+          toast(t('app.unlockVaultForPrivateNote'));
           requestVaultUnlock();
           return null;
         }
         if (!full.enc_nonce) {
-          toast('私密笔记缺少加密 Nonce');
+          toast(t('app.privateNoteMissingNonce'));
           return null;
         }
         const plain = await decryptNotePayload(vaultKey, full.id, full.version, full.body_md, full.enc_nonce);
@@ -2823,7 +2834,7 @@ export function App() {
       }
       return { title: full.title, body_md: full.body_md, note: full };
     },
-    [activeNote, body, requestVaultUnlock, title, toast, vaultKey],
+    [activeNote, body, requestVaultUnlock, t, title, toast, vaultKey],
   );
 
   const lockOrUnlockTargetNote = useCallback(
@@ -2839,7 +2850,7 @@ export function App() {
             body_md: plainBody,
           });
           const locked = await api.lockNote(targetNote.id, {
-            title_placeholder: '🔒 私密笔记',
+            title_placeholder: t('app.lockedNoteTitle'),
             ciphertext: enc.ciphertext,
             enc_nonce: enc.enc_nonce,
             base_version: baseVer,
@@ -2857,7 +2868,7 @@ export function App() {
             triggerSavedPulse();
           }
           await loadSidebarAndList(filter);
-          toast('已上锁为私密笔记（服务端索引与明文历史已清空）');
+          toast(t('app.noteLockedToast'));
         } else {
           const unlocked = await api.unlockNote(targetNote.id, {
             title: plainTitle,
@@ -2877,13 +2888,13 @@ export function App() {
             triggerSavedPulse();
           }
           await loadSidebarAndList(filter);
-          toast('已解除上锁并重建全文检索索引');
+          toast(t('app.noteUnlockedToast'));
         }
       } finally {
         setBusyAction((cur) => (cur === 'lock' ? null : cur));
       }
     },
-    [activeNote?.id, filter, loadSidebarAndList, toast, triggerSavedPulse],
+    [activeNote?.id, filter, loadSidebarAndList, t, toast, triggerSavedPulse],
   );
 
   const applyCloseChoice = async (choice: 'background' | 'quit') => {
@@ -2912,9 +2923,9 @@ export function App() {
             <X size={16} />
           </button>
         </div>
-        <h3 style={{ marginTop: 6 }}>关闭 Motely 窗口</h3>
+        <h3 style={{ marginTop: 6 }}>{t('app.closeModalTitle')}</h3>
         <p className="modal-sub">
-          最小化到后台运行后，可随时点击顶部菜单栏托盘图标、Dock 图标或按 <code>⌥Space</code> 秒速唤起。
+          {t('app.closeModalDescPrefix')}<code>⌥Space</code>{t('app.closeModalDescSuffix')}
         </p>
         <label className="close-remember">
           <input
@@ -2922,14 +2933,14 @@ export function App() {
             checked={closeRemember}
             onChange={(e) => setCloseRemember(e.target.checked)}
           />
-          <span>记住我的选择（可在系统设置中随时修改）</span>
+          <span>{t('app.rememberCloseChoice')}</span>
         </label>
         <div className="close-modal-opts">
           <button type="button" className="btn-ghost" onClick={() => void applyCloseChoice('quit')}>
-            直接退出
+            {t('app.quitDirectly')}
           </button>
           <button type="button" className="btn-red" onClick={() => void applyCloseChoice('background')}>
-            后台运行（推荐）
+            {t('app.runInBackground')}
           </button>
         </div>
       </div>
@@ -2945,10 +2956,7 @@ export function App() {
     <>
       {demoInfo?.demo ? (
         <DemoBanner
-          message={
-            demoInfo.demo_message ||
-            '这是公开演示实例。数据每晚 UTC 00:00 重置，请勿存放真实内容。'
-          }
+          message={demoInfo.demo_message || t('demo.defaultMessage')}
           passphrase={demoInfo.demo_passphrase}
           maxUploadBytes={demoInfo.demo_max_upload_bytes}
         />
@@ -3083,20 +3091,23 @@ export function App() {
 
   const filterTitle =
     filter.type === 'all'
-      ? '全部笔记'
+      ? t('app.navAllNotes')
       : filter.type === 'pinned'
-        ? '置顶'
+        ? t('app.navPinned')
         : filter.type === 'trash'
-          ? '回收站'
+          ? t('app.navTrash')
           : filter.type === 'vault'
-            ? '密码保险库'
+            ? t('app.navVault')
             : filter.type === 'drop'
-              ? '文件中转站'
+              ? t('app.navDrop')
               : filter.type === 'settings'
-                ? '设置与安全'
+                ? t('app.navSettings')
                 : filter.type === 'tag'
                   ? `#${filter.value}`
-                  : notebooks.find((b) => b.id === filter.value)?.name || filter.value;
+                  : (() => {
+                      const found = notebooks.find((b) => b.id === filter.value);
+                      return found ? notebookLabel(found) : filter.value;
+                    })();
 
   const selectSidebarFilter = (next: FilterState, reloadList = true) => {
     setMobileNavOpen(false);
@@ -3120,13 +3131,13 @@ export function App() {
         <div className="brand" data-tauri-drag-region>
           <BrandLogo />
           <span className="brand-word">MOTELY</span>
-          <span className="brand-cn">私笺</span>
+          {locale === 'zh-CN' && <span className="brand-cn">{t('common.brandCn')}</span>}
           <button
             type="button"
             className="icon-btn mobile-only"
             style={{ marginLeft: 'auto' }}
             onClick={() => setMobileNavOpen(false)}
-            aria-label="关闭菜单"
+            aria-label={t('app.closeMenuAria')}
           >
             <X size={16} />
           </button>
@@ -3137,7 +3148,7 @@ export function App() {
             type="button"
             className="sb-member-badge"
             onClick={() => selectSidebarFilter({ type: 'settings' }, false)}
-            title={`当前登录：${auth.user.display_name} (@${auth.user.username})`}
+            title={t('app.currentUserTitle', { name: auth.user.display_name, username: auth.user.username })}
           >
             <span
               className="member-avatar-dot"
@@ -3146,7 +3157,7 @@ export function App() {
               {(auth.user.display_name || auth.user.username || 'U').slice(0, 1).toUpperCase()}
             </span>
             <span className="sb-member-name">{auth.user.display_name}</span>
-            <span className="sb-member-role">{auth.user.role === 'owner' ? '管理员' : '成员'}</span>
+            <span className="sb-member-role">{auth.user.role === 'owner' ? t('app.roleOwner') : t('app.roleMember')}</span>
           </button>
         )}
 
@@ -3158,7 +3169,7 @@ export function App() {
           }}
         >
           <Search size={15} />
-          <span>搜索笔记、命令…</span>
+          <span>{t('app.searchTrigger')}</span>
           <span className="kbd">⌘K</span>
         </button>
 
@@ -3167,7 +3178,7 @@ export function App() {
           onClick={() => selectSidebarFilter({ type: 'all' })}
         >
           <Book size={15} />
-          全部笔记
+          {t('app.navAllNotes')}
           <span className="count">{notebooks.reduce((s, b) => s + b.note_count, 0)}</span>
         </button>
 
@@ -3176,7 +3187,7 @@ export function App() {
           onClick={() => selectSidebarFilter({ type: 'pinned' })}
         >
           <Pin size={15} />
-          置顶
+          {t('app.navPinned')}
         </button>
 
         <button
@@ -3184,7 +3195,7 @@ export function App() {
           onClick={() => selectSidebarFilter({ type: 'vault' }, false)}
         >
           <KeyRound size={15} style={{ color: 'var(--red)' }} />
-          密码保险库
+          {t('app.navVault')}
           <span className="count">
             {vaultKey ? vaultItems.length : (vaultMeta?.item_count ?? 0)}
             {vaultKey ? ' 🔓' : ' 🔒'}
@@ -3196,7 +3207,7 @@ export function App() {
           onClick={() => selectSidebarFilter({ type: 'drop' }, false)}
         >
           <CloudUpload size={15} style={{ color: 'var(--red)' }} />
-          文件中转站
+          {t('app.navDrop')}
           <span className="count">{dropCount}</span>
         </button>
 
@@ -3206,10 +3217,10 @@ export function App() {
             setMobileNavOpen(false);
             setQuickCaptureOpen(true);
           }}
-          title="快速速记（支持断网队列）"
+          title={t('app.quickCaptureTip')}
         >
           <Send size={15} />
-          快速速记
+          {t('app.quickCaptureLabel')}
           {outboxCount > 0 ? (
             <span className="outbox-badge" style={{ marginLeft: 'auto' }}>{outboxCount}</span>
           ) : (
@@ -3217,7 +3228,7 @@ export function App() {
           )}
         </button>
 
-        <div className="sb-label">// 笔记本</div>
+        <div className="sb-label">{t('app.secNotebooks')}</div>
         {notebooks.map((nb) => (
           <button
             key={nb.id}
@@ -3231,22 +3242,22 @@ export function App() {
             ) : (
               <Book size={15} />
             )}
-            {nb.name}
+            {notebookLabel(nb)}
             <span className="count">{nb.note_count}</span>
           </button>
         ))}
 
         {tags.length > 0 && (
           <>
-            <div className="sb-label">// 标签</div>
+            <div className="sb-label">{t('app.secTags')}</div>
             <div className="sb-tags">
-              {tags.map((t) => (
+              {tags.map((tg) => (
                 <button
-                  key={t.tag}
-                  className={`sb-tag${filter.type === 'tag' && filter.value === t.tag ? ' on' : ''}`}
-                  onClick={() => selectSidebarFilter({ type: 'tag', value: t.tag })}
+                  key={tg.tag}
+                  className={`sb-tag${filter.type === 'tag' && filter.value === tg.tag ? ' on' : ''}`}
+                  onClick={() => selectSidebarFilter({ type: 'tag', value: tg.tag })}
                 >
-                  #{t.tag}
+                  #{tg.tag}
                 </button>
               ))}
             </div>
@@ -3259,19 +3270,22 @@ export function App() {
             onClick={() => selectSidebarFilter({ type: 'trash' })}
           >
             <Trash2 size={15} />
-            回收站
+            {t('app.navTrash')}
           </button>
           <button
             className={`nav-item${filter.type === 'settings' ? ' on' : ''}`}
             onClick={() => selectSidebarFilter({ type: 'settings' }, false)}
           >
             <Shield size={15} />
-            设置与安全
+            {t('app.navSettings')}
           </button>
-          <button className="nav-item" onClick={() => setDark((d) => !d)}>
-            {dark ? <Sun size={15} /> : <Moon size={15} />}
-            {dark ? '浅色模式' : '深色模式'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button className="nav-item" style={{ flex: 1 }} onClick={() => setDark((d) => !d)}>
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+              {dark ? t('common.lightMode') : t('common.darkMode')}
+            </button>
+            <LanguageToggle compact className="nav-lang-btn" />
+          </div>
         </div>
       </aside>
 
@@ -3281,7 +3295,7 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => setMobileNavOpen(true)}
-            aria-label="打开导航菜单"
+            aria-label={t('app.openMenuAria')}
           >
             <Menu size={18} />
           </button>
@@ -3300,7 +3314,7 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => setCmdkOpen(true)}
-            aria-label="搜索"
+            aria-label={t('app.searchAria')}
           >
             <Search size={16} />
           </button>
@@ -3308,7 +3322,7 @@ export function App() {
             type="button"
             className="icon-btn"
             onClick={() => setQuickCaptureOpen(true)}
-            aria-label="快速速记"
+            aria-label={t('app.quickCaptureAria')}
             style={{ position: 'relative' }}
           >
             <Send size={15} />
@@ -3320,8 +3334,8 @@ export function App() {
               className="icon-btn red"
               disabled={!online}
               onClick={() => handleNewNote()}
-              title="新建笔记 ⌘N"
-              aria-label="新建笔记"
+              title={t('app.newNoteTip')}
+              aria-label={t('app.newNoteAria')}
             >
               <Plus size={16} />
             </button>
@@ -3332,15 +3346,17 @@ export function App() {
             <WifiOff size={14} style={{ color: online ? 'var(--green)' : 'var(--red)' }} />
             <span style={{ flex: 1 }}>
               {online
-                ? `已恢复连接，本地待发队列中仍有 ${outboxCount} 条速记等待同步。`
-                : `离线只读模式：仅可阅读已缓存的未上锁笔记（私密笔记与保险库不上盘）；可使用「快速速记」暂存到待发队列${outboxCount > 0 ? `（待发 ${outboxCount} 条）` : ''}。`}
+                ? t('app.bannerOnlineOutbox', { count: outboxCount })
+                : t('app.bannerOfflineBase', {
+                    outbox: outboxCount > 0 ? t('app.bannerOfflineOutbox', { count: outboxCount }) : '',
+                  })}
             </span>
             <button
               type="button"
               className="btn-ghost"
               onClick={() => void flushOutbox().then(() => loadSidebarAndList(filter))}
             >
-              重连并同步
+              {t('app.reconnectAndSync')}
             </button>
           </div>
         )}
@@ -3354,7 +3370,7 @@ export function App() {
             onOpenUnlockModal={() => requestVaultUnlock()}
             onLock={() => {
               lockVault();
-              toast('保险库已锁定');
+              toast(t('app.vaultLocked'));
             }}
             onItemsChanged={(next) => {
               setVaultItems(next);
@@ -3394,10 +3410,10 @@ export function App() {
               setCloseBehaviorState(saved);
               toast(
                 saved === 'background'
-                  ? '已设为关闭窗口时保留在后台运行'
+                  ? t('app.closeBgSaved')
                   : saved === 'quit'
-                    ? '已设为关闭窗口时直接退出应用'
-                    : '已设为每次关闭窗口时询问',
+                    ? t('app.closeQuitSaved')
+                    : t('app.closeAskSaved'),
               );
             }}
             sessionPersistence={sessionPersistence}
@@ -3406,8 +3422,8 @@ export function App() {
               setSessionPersistenceState(saved);
               toast(
                 saved === 'memory_only'
-                  ? '已切换为仅内存会话（磁盘会话已擦除，重启需重登）'
-                  : '已启用 AES-GCM 加密会话落盘（重启免登录）',
+                  ? t('app.persistMemorySaved')
+                  : t('app.persistDiskSaved'),
               );
             }}
             updateSettings={updateSettings}
@@ -3435,56 +3451,56 @@ export function App() {
           />
         ) : filter.type === 'trash' ? (
           <div className="trash-pane">
-            <h2 style={{ fontSize: 24, fontWeight: 800 }} data-tauri-drag-region>回收站</h2>
+            <h2 style={{ fontSize: 24, fontWeight: 800 }} data-tauri-drag-region>{t('app.navTrash')}</h2>
             <p style={{ color: 'var(--muted)', fontSize: 13, marginTop: 4 }}>
-              已删除笔记不会出现在全文检索结果中，可在此恢复或彻底删除。
+              {t('app.trashDesc')}
             </p>
             {trashList.length === 0 ? (
-              <div className="nl-empty">回收站是空的</div>
+              <div className="nl-empty">{t('app.trashEmpty')}</div>
             ) : (
-              trashList.map((t) => (
-                <div key={t.id} className="trash-row">
+              trashList.map((tr) => (
+                <div key={tr.id} className="trash-row">
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 650 }}>{t.title || '无标题'}</div>
-                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{t.excerpt}</div>
+                    <div style={{ fontWeight: 650 }}>{tr.title || t('note.untitled')}</div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>{tr.excerpt}</div>
                   </div>
                   <button
-                    className={`btn-ghost${busyAction === `restore:${t.id}` ? ' is-busy' : ''}`}
+                    className={`btn-ghost${busyAction === `restore:${tr.id}` ? ' is-busy' : ''}`}
                     disabled={busyAction !== null}
                     onClick={async () => {
-                      setBusyAction(`restore:${t.id}`);
+                      setBusyAction(`restore:${tr.id}`);
                       try {
-                        const restored = await api.restoreNote(t.id);
+                        const restored = await api.restoreNote(tr.id);
                         await loadSidebarAndList({ type: 'trash' });
                         setFilter({ type: 'all' });
                         await loadSidebarAndList({ type: 'all' });
                         setMobilePane('editor');
                         await openNote(restored.id);
-                        toast('笔记已恢复');
+                        toast(t('app.restoredToast'));
                       } finally {
                         setBusyAction(null);
                       }
                     }}
                   >
-                    {busyAction === `restore:${t.id}` ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
-                    {busyAction === `restore:${t.id}` ? '恢复中…' : '恢复'}
+                    {busyAction === `restore:${tr.id}` ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+                    {busyAction === `restore:${tr.id}` ? t('app.restoring') : t('app.restore')}
                   </button>
                   <button
-                    className={`btn-ghost danger${busyAction === `purge:${t.id}` ? ' is-busy' : ''}`}
+                    className={`btn-ghost danger${busyAction === `purge:${tr.id}` ? ' is-busy' : ''}`}
                     disabled={busyAction !== null}
                     onClick={async () => {
-                      setBusyAction(`purge:${t.id}`);
+                      setBusyAction(`purge:${tr.id}`);
                       try {
-                        await api.purgeNote(t.id);
+                        await api.purgeNote(tr.id);
                         await loadSidebarAndList({ type: 'trash' });
-                        toast('已彻底删除');
+                        toast(t('app.purgedToast'));
                       } finally {
                         setBusyAction(null);
                       }
                     }}
                   >
-                    {busyAction === `purge:${t.id}` ? <Loader2 size={13} className="spin" /> : null}
-                    {busyAction === `purge:${t.id}` ? '删除中…' : '彻底删除'}
+                    {busyAction === `purge:${tr.id}` ? <Loader2 size={13} className="spin" /> : null}
+                    {busyAction === `purge:${tr.id}` ? t('app.deleting') : t('app.purgeDelete')}
                   </button>
                 </div>
               ))
@@ -3499,16 +3515,16 @@ export function App() {
                   <div className="nl-sub">
                     {(workspaceLoading || listLoading) && notes.length === 0
                       ? 'SYNCING NOTES…'
-                      : `${notes.length} NOTES · 按更新时间`}
+                      : t('app.notesCountSort', { count: notes.length })}
                   </div>
                 </div>
-                <button className="icon-btn" onClick={() => setCmdkOpen(true)} title="搜索 ⌘K">
+                <button className="icon-btn" onClick={() => setCmdkOpen(true)} title={t('app.searchShortcutTip')}>
                   <Search size={16} />
                 </button>
                 <button
                   className="icon-btn"
                   onClick={() => void handleCopyAiCreatePrompt()}
-                  title="复制 AI 创建笔记提示词（含 MCP 链接）"
+                  title={t('app.aiCreatePromptTip')}
                 >
                   <Sparkles size={16} />
                 </button>
@@ -3516,17 +3532,17 @@ export function App() {
                   className="icon-btn red"
                   disabled={!online}
                   onClick={() => handleNewNote()}
-                  title="新建笔记 ⌘N"
+                  title={t('app.newNoteTip')}
                 >
                   <Plus size={16} />
                 </button>
               </div>
               <div className="nl-items">
                 {notes.length === 0 && (workspaceLoading || listLoading) ? (
-                  <div className="nl-skeleton-wrap" aria-busy="true" aria-label="正在加载笔记列表">
+                  <div className="nl-skeleton-wrap" aria-busy="true" aria-label={t('app.loadingNotesAria')}>
                     <div className="nl-skeleton-banner">
                       <Loader2 size={14} className="spin" />
-                      <span>正在同步你的笔记，请稍候…</span>
+                      <span>{t('app.syncingNotesMsg')}</span>
                     </div>
                     {[0, 1, 2, 3, 4].map((idx) => (
                       <div key={idx} className="nl-skeleton-card">
@@ -3538,7 +3554,7 @@ export function App() {
                   </div>
                 ) : notes.length === 0 ? (
                   <div className="nl-empty">
-                    这里还没有笔记<br />点击右上角 + 或按 ⌘N 新建
+                    {t('app.emptyNotesLine1')}<br />{t('app.emptyNotesLine2')}
                   </div>
                 ) : (
                   notes.map((n) => (
@@ -3579,15 +3595,15 @@ export function App() {
                   type="button"
                   className="icon-btn mobile-back-btn"
                   onClick={() => setMobilePane('list')}
-                  title="返回笔记列表"
-                  aria-label="返回笔记列表"
+                  title={t('app.backToList')}
+                  aria-label={t('app.backToList')}
                 >
                   <ArrowLeft size={17} />
                 </button>
                 <button
                   className={`icon-btn desktop-only${zen ? ' active' : ''}`}
                   onClick={() => setZen((z) => !z)}
-                  title="专注模式 ⌘\"
+                  title={t('app.zenTip')}
                 >
                   <PanelLeft size={16} />
                 </button>
@@ -3598,10 +3614,10 @@ export function App() {
                       value={activeNote.notebook_id}
                       disabled={!isNoteOwner || !online}
                       onChange={(e) => void handleMoveNotebook(e.target.value)}
-                      title={!isNoteOwner ? '仅笔记作者可移动所属笔记本' : undefined}
+                      title={!isNoteOwner ? t('app.onlyAuthorMoveNb') : undefined}
                     >
                       {notebooks.map((nb) => (
-                        <option key={nb.id} value={nb.id}>{nb.name}</option>
+                        <option key={nb.id} value={nb.id}>{notebookLabel(nb)}</option>
                       ))}
                     </select>
                     {auth.family_enabled && !isDraftNoteId(activeNote.id) && (
@@ -3616,11 +3632,11 @@ export function App() {
                                 e.target.value as 'private' | 'family_read' | 'family_edit',
                               )
                             }
-                            title="设置家庭成员可见范围"
+                            title={t('app.visSelectTitle')}
                           >
-                            <option value="private">🔒 仅自己可见</option>
-                            <option value="family_read">👀 家庭只读</option>
-                            <option value="family_edit">✍️ 家庭协作可编辑</option>
+                            <option value="private">{t('app.visPrivateOpt')}</option>
+                            <option value="family_read">{t('app.visFamilyReadOpt')}</option>
+                            <option value="family_edit">{t('app.visFamilyEditOpt')}</option>
                           </select>
                         )
                       ) : (
@@ -3628,17 +3644,20 @@ export function App() {
                           className={`collab-badge ${canEditNote ? 'edit' : 'read'}`}
                           title={
                             activeNote.last_editor_name
-                              ? `最近编辑：${activeNote.last_editor_name}`
+                              ? t('app.lastEditedBy', { name: activeNote.last_editor_name })
                               : undefined
                           }
                         >
-                          来自 {activeNote.owner_name || '家庭成员'} · {canEditNote ? '可协作' : '只读'}
+                          {t('app.collabFrom', {
+                            name: activeNote.owner_name || t('app.collabMemberFallback'),
+                            perm: canEditNote ? t('app.collabEditable') : t('app.collabReadonly'),
+                          })}
                         </span>
                       )
                     )}
                     <span>/</span>
                     <b className={noteLoading ? 'is-opening' : undefined}>
-                      {noteLoading ? openingSummary?.title || '正在打开…' : title || '无标题'}
+                      {noteLoading ? openingSummary?.title || t('app.openingNote') : title || t('note.untitled')}
                     </b>
                     <button
                       type="button"
@@ -3648,8 +3667,8 @@ export function App() {
                         if (saveStatus === 'saving') {
                           toast(
                             isDraftNoteId(activeNote.id)
-                              ? '正在后台创建并同步，可直接继续编辑'
-                              : '正在后台异步保存，可继续编辑',
+                              ? t('app.creatingBgTip')
+                              : t('app.savingBgTip'),
                           );
                           return;
                         }
@@ -3663,18 +3682,18 @@ export function App() {
                       }}
                       title={
                         !online
-                          ? '离线只读模式'
+                          ? t('app.syncStatusOffline')
                           : saveStatus === 'saving'
                             ? isDraftNoteId(activeNote.id)
-                              ? '正在后台创建并同步，可直接开始编辑…'
-                              : '正在后台异步保存…'
+                              ? t('app.syncStatusCreating')
+                              : t('app.syncStatusSaving')
                             : saveStatus === 'dirty'
-                              ? '有未保存改动（点击立即异步保存）'
+                              ? t('app.syncStatusUnsaved')
                               : saveStatus === 'conflict'
-                                ? '存在版本冲突，请处理'
+                                ? t('app.syncStatusConflict')
                                 : saveStatus === 'error'
-                                  ? '同步失败（点击重试）'
-                                  : `已同步 · v${activeNote.version}`
+                                  ? t('app.syncStatusError')
+                                  : t('app.syncStatusSynced', { ver: activeNote.version })
                       }
                       aria-label={saveState}
                     >
@@ -3697,19 +3716,19 @@ export function App() {
                 <div className="ed-tools">
                   <div className="seg">
                     <button className={mode === 'preview' || !canEditNote ? 'on' : ''} onClick={() => setMode('preview')}>
-                      预览
+                      {t('app.previewBtn')}
                     </button>
                     <button
                       className={mode === 'edit' && canEditNote ? 'on' : ''}
                       disabled={isLockedNoteBlocked || !online || !canEditNote}
-                      title={!canEditNote ? '该共享笔记为只读或含作者私密引用，仅作者可编辑' : undefined}
+                      title={!canEditNote ? t('app.editDisabledTip') : undefined}
                       onClick={() => {
                         if (!canEditNote) return;
                         setMode('edit');
                         setTimeout(() => cmRef.current?.focus(), 0);
                       }}
                     >
-                      编辑
+                      {t('app.editBtn')}
                     </button>
                   </div>
                   <input ref={fileRef} type="file" multiple hidden onChange={(e) => void handleFileInputChange(e)} />
@@ -3718,7 +3737,7 @@ export function App() {
                     className="icon-btn"
                     disabled={!activeNote || isLockedNoteBlocked || !online || !canEditNote}
                     onClick={() => fileRef.current?.click()}
-                    title="上传图片或文件"
+                    title={t('app.uploadMediaTip')}
                   >
                     <Paperclip size={16} />
                   </button>
@@ -3726,7 +3745,7 @@ export function App() {
                     className="icon-btn"
                     disabled={!activeNote || isLockedNoteBlocked || !online || !canEditNote}
                     onClick={handleInsertSecretButton}
-                    title="插入保险库加密引用"
+                    title={t('app.insertSecretTip')}
                   >
                     <KeyRound size={16} />
                   </button>
@@ -3736,10 +3755,10 @@ export function App() {
                     onClick={handleToggleLockButton}
                     title={
                       !isNoteOwner
-                        ? '仅笔记作者本人可设为私密'
+                        ? t('app.onlyAuthorLockTip')
                         : activeNote?.is_locked
-                          ? '解除 E2EE 上锁'
-                          : '上锁为私密笔记 (E2EE)'
+                          ? t('ctx.unlockE2ee')
+                          : t('ctx.lockE2ee')
                     }
                   >
                     {busyAction === 'lock' ? (
@@ -3754,7 +3773,7 @@ export function App() {
                     className={`icon-btn${activeNote?.pinned ? ' active' : ''}${busyAction === 'pin' ? ' is-busy' : ''}`}
                     disabled={!activeNote || !online || !isNoteOwner || busyAction === 'pin'}
                     onClick={() => void handleTogglePin()}
-                    title={!isNoteOwner ? '仅笔记作者可置顶' : '置顶'}
+                    title={!isNoteOwner ? t('app.onlyAuthorPinTip') : t('app.pinTip')}
                   >
                     {busyAction === 'pin' ? <Loader2 size={16} className="spin" /> : <Pin size={16} />}
                   </button>
@@ -3764,10 +3783,10 @@ export function App() {
                     onClick={() => setHistoryOpen(true)}
                     title={
                       activeNote && isDraftNoteId(activeNote.id)
-                        ? '正在后台同步创建，稍后可查看版本历史'
+                        ? t('app.historyPendingDraftTip')
                         : activeNote?.is_locked
-                          ? '私密笔记不保留明文历史'
-                          : '版本历史'
+                          ? t('ctx.lockedHistoryTip')
+                          : t('history.title')
                     }
                   >
                     <Clock size={16} />
@@ -3789,8 +3808,8 @@ export function App() {
                     }
                     title={
                       activeNote?.is_locked
-                        ? '已上锁私密笔记禁止 AI 协作'
-                        : '复制 AI 协作提示词（含本篇专属链接）'
+                        ? t('ctx.lockedAiTip')
+                        : t('app.copiedAiPromptWithLink')
                     }
                   >
                     {busyAction === (activeNote ? `ai-grant:${activeNote.id}` : '') ? (
@@ -3811,7 +3830,7 @@ export function App() {
                         is_locked: activeNote.is_locked,
                       })
                     }
-                    title="分享笔记（复制到剪贴板 / 公开链接）"
+                    title={t('app.shareBtnTip')}
                   >
                     <Share2 size={16} />
                   </button>
@@ -3819,7 +3838,7 @@ export function App() {
                     className="icon-btn"
                     disabled={!activeNote || isLockedNoteBlocked}
                     onClick={handleExportMd}
-                    title="导出 Markdown"
+                    title={t('app.exportMdTip')}
                   >
                     <Download size={16} />
                   </button>
@@ -3827,7 +3846,7 @@ export function App() {
                     className={`icon-btn${busyAction === 'delete' ? ' is-busy' : ''}`}
                     disabled={!activeNote || !online || !canDeleteNote || busyAction === 'delete'}
                     onClick={() => void handleDeleteNote()}
-                    title={!canDeleteNote ? '仅作者或家庭管理员可删除此笔记' : '移入回收站'}
+                    title={!canDeleteNote ? t('ctx.deletePermTip') : t('ctx.moveToTrash')}
                   >
                     {busyAction === 'delete' ? <Loader2 size={16} className="spin" /> : <Trash2 size={16} />}
                   </button>
@@ -3845,28 +3864,28 @@ export function App() {
                     }}
                   >
                     {saveStatus === 'saving' ? <Loader2 size={13} className="spin" /> : <Save size={13} />}
-                    {saveStatus === 'saving' ? '同步中' : '保存'}
+                    {saveStatus === 'saving' ? t('app.syncingBtn') : t('app.saveBtn')}
                   </button>
                 </div>
               </div>
 
               {conflictVer !== null && (
                 <div className="conflict-bar">
-                  <b>保存冲突（服务端已更新至 v{conflictVer}）</b>
-                  <span style={{ flex: 1 }}>为防止覆盖其他设备改动，请另存为冲突副本或重载最新版本。</span>
+                  <b>{t('app.conflictBannerTitle', { ver: conflictVer })}</b>
+                  <span style={{ flex: 1 }}>{t('app.conflictBannerDesc')}</span>
                   <button
                     className={`btn-ghost${busyAction === 'conflict-copy' ? ' is-busy' : ''}`}
                     disabled={busyAction === 'conflict-copy'}
                     onClick={() => void handleRestoreConflictAsCopy()}
                   >
                     {busyAction === 'conflict-copy' ? <Loader2 size={12} className="spin" /> : null}
-                    另存冲突副本
+                    {t('app.saveConflictCopy')}
                   </button>
                   <button
                     className="btn-ghost"
                     onClick={() => activeNote && void openNote(activeNote.id)}
                   >
-                    重新加载
+                    {t('app.reloadLatest')}
                   </button>
                 </div>
               )}
@@ -3904,10 +3923,10 @@ export function App() {
                   <EditorSkeleton
                     label={
                       openingSummary?.is_locked && vaultKey
-                        ? '正在解密私密笔记…'
+                        ? t('app.decryptingNote')
                         : openingSummary
-                          ? `正在打开「${openingSummary.title || '无标题'}」…`
-                          : '正在加载笔记内容…'
+                          ? t('app.openingNamedNote', { title: openingSummary.title || t('note.untitled') })
+                          : t('app.loadingNoteContent')
                     }
                   />
                 ) : activeNote ? (
@@ -3915,14 +3934,20 @@ export function App() {
                     {activeNote.is_locked && !isLockedNoteBlocked && (
                       <div className="locked-note-banner">
                         <Lock size={14} style={{ color: 'var(--red)' }} />
-                        <span>此笔记已启用客户端 E2EE 上锁，服务端不保留索引、标签与明文历史版本。</span>
+                        <span>{t('app.lockedBannerDesc')}</span>
                       </div>
                     )}
                     {!canEditNote && !isLockedNoteBlocked && (
                       <div className="locked-note-banner readonly-note-banner">
                         <Eye size={14} style={{ color: 'var(--muted)' }} />
                         <span>
-                          此笔记当前为只读（{activeNote.visibility === 'family_read' ? '家庭只读共享' : '包含作者的保险库私密引用'}），仅作者 {activeNote.owner_name || ''} 可编辑。
+                          {t('app.readonlyBannerDesc', {
+                            reason:
+                              activeNote.visibility === 'family_read'
+                                ? t('app.readonlyReasonFamily')
+                                : t('app.readonlyReasonSecret'),
+                            owner: activeNote.owner_name || '',
+                          })}
                         </span>
                       </div>
                     )}
@@ -3930,22 +3955,22 @@ export function App() {
                     {isLockedNoteBlocked ? (
                       <div className="locked-note-gate">
                         <Lock size={34} style={{ color: 'var(--red)' }} />
-                        <h3>此私密笔记已加密上锁</h3>
+                        <h3>{t('app.lockedGateTitle')}</h3>
                         <p style={{ fontSize: 13, color: 'var(--muted)', maxWidth: 420 }}>
-                          标题、正文及附件均使用你的 Vault Key 在客户端 AES-256-GCM 加密。解锁密码保险库后即可在本地解密阅读与编辑。
+                          {t('app.lockedGateDesc')}
                         </p>
                         <button
                           className="btn-red"
                           style={{ marginTop: 8 }}
                           onClick={() => requestVaultUnlock()}
                         >
-                          <Shield size={14} /> 解锁保险库查看
+                          <Shield size={14} /> {t('app.unlockVaultToView')}
                         </button>
                       </div>
                     ) : lockedNoteDecryptErr ? (
                       <div className="locked-note-gate">
                         <Lock size={34} style={{ color: 'var(--red)' }} />
-                        <h3>私密笔记解密失败</h3>
+                        <h3>{t('app.lockedDecryptErrorTitle')}</h3>
                         <p style={{ fontSize: 13, color: 'var(--muted)' }}>{lockedNoteDecryptErr}</p>
                       </div>
                     ) : (
@@ -3955,7 +3980,7 @@ export function App() {
                           className="ed-title"
                           value={title}
                           readOnly={!canEditNote}
-                          placeholder={canEditNote ? '无标题（回车保存并进入正文）' : '无标题'}
+                          placeholder={canEditNote ? t('app.titleInputEditablePlaceholder') : t('note.untitled')}
                           onChange={(e) => {
                             if (!canEditNote) return;
                             setTitle(e.target.value);
@@ -3990,12 +4015,12 @@ export function App() {
                           }}
                         />
                         <div className="ed-meta" onContextMenu={openContextForActiveNote}>
-                          <span>创建 {fmtTime(activeNote.created_at)}</span>
-                          <span>更新 {fmtTime(activeNote.updated_at)}</span>
+                          <span>{t('app.createdTime', { time: fmtTime(activeNote.created_at) })}</span>
+                          <span>{t('app.updatedTime', { time: fmtTime(activeNote.updated_at) })}</span>
                           {auth.family_enabled && activeNote.last_editor_name && (
-                            <span>最近编辑 {activeNote.last_editor_name}</span>
+                            <span>{t('app.lastEditorMeta', { name: activeNote.last_editor_name })}</span>
                           )}
-                          <span>{body.replace(/\s/g, '').length} 字</span>
+                          <span>{t('app.charCount', { count: body.replace(/\s/g, '').length })}</span>
                           <span>v{activeNote.version}</span>
                         </div>
                         {mode === 'edit' && canEditNote ? (
@@ -4053,7 +4078,7 @@ export function App() {
                             }}
                             onCopy={(txt) => {
                               void navigator.clipboard?.writeText(txt).catch(() => {});
-                              toast('已复制代码');
+                              toast(t('app.copiedCodeToast'));
                             }}
                             onCopySecret={copySecret}
                             onRequestVaultUnlock={() => requestVaultUnlock()}
@@ -4068,10 +4093,10 @@ export function App() {
                     )}
                   </div>
                 ) : workspaceLoading || openingNoteId !== null ? (
-                  <EditorSkeleton label="正在加载笔记内容…" />
+                  <EditorSkeleton label={t('app.loadingNoteContent')} />
                 ) : (
                   <div className="nl-empty" style={{ marginTop: 120 }}>
-                    选择一篇笔记，或点击左上角 + 新建
+                    {t('app.selectOrCreatePrompt')}
                   </div>
                 )}
               </div>
@@ -4087,12 +4112,12 @@ export function App() {
                   className="sync-pill"
                   onClick={() => void syncNow({ silent: false })}
                   disabled={syncing || !online}
-                  title="点击立即执行增量双向同步"
+                  title={t('app.clickToSyncTip')}
                 >
                   <RefreshCw size={10} className={syncing ? 'spin' : undefined} />
                   SYNC #{syncCursor.noteCursor}
                 </button>
-                <span className="r desktop-only">⌘K 检索 · ⌘/ 切换预览 · ⌘\ 专注</span>
+                <span className="r desktop-only">{t('app.shortcutsBar')}</span>
               </div>
             </section>
           </div>
@@ -4126,7 +4151,7 @@ export function App() {
         onOpenVault={() => selectSidebarFilter({ type: 'vault' }, false)}
         onLockVault={() => {
           lockVault();
-          toast('已立即锁定密码保险库');
+          toast(t('app.vaultLockedNow'));
         }}
         onOpenSettings={() => selectSidebarFilter({ type: 'settings' }, false)}
         onQuickCapture={() => {
@@ -4168,7 +4193,7 @@ export function App() {
           setSaveStatus('saved');
           setHistoryOpen(false);
           await loadSidebarAndList(filter);
-          toast(`已恢复至新版本 v${restored.version}`);
+          toast(t('app.restoredToVersion', { ver: restored.version }));
         }}
       />
 
@@ -4199,9 +4224,9 @@ export function App() {
         <div className="update-banner" role="status" aria-live="polite">
           <span className="update-banner-ico"><Sparkles size={16} /></span>
           <div className="update-banner-body">
-            <div className="update-banner-title">发现新版本 v{updateInfo.latest_version}</div>
+            <div className="update-banner-title">{t('app.updateBannerTitle', { ver: updateInfo.latest_version })}</div>
             <div className="update-banner-sub mono">
-              当前 v{updateInfo.current_version} · {updateInfo.mode === 'auto' ? '支持一键升级并重启' : '点击查看下载详情'}
+              v{updateInfo.current_version} · {updateInfo.mode === 'auto' ? t('app.updateBannerAuto') : t('app.updateBannerManual')}
             </div>
           </div>
           <div className="update-banner-acts">
@@ -4215,12 +4240,12 @@ export function App() {
                 setUpdateModalOpen(true);
               }}
             >
-              查看升级
+              {t('app.viewUpgradeBtn')}
             </button>
             <button
               type="button"
               className="icon-btn"
-              aria-label="暂时关闭更新提示"
+              aria-label={t('app.dismissUpdateAria')}
               onClick={() => setUpdateBannerVisible(false)}
             >
               <X size={14} />
@@ -4243,7 +4268,7 @@ export function App() {
           setVaultModalOpen(false);
           const fn = pendingVaultActionRef.current;
           pendingVaultActionRef.current = null;
-          toast('密码保险库已解锁');
+          toast(t('app.vaultUnlockedToast'));
           if (fn) fn(vk, decItems);
         }}
         onToast={toast}
@@ -4256,11 +4281,11 @@ export function App() {
               <div className="k-label">// INSERT SECRET REFERENCE</div>
               <button className="icon-btn" onClick={() => setSecretPickOpen(false)}><X size={16} /></button>
             </div>
-            <h3 style={{ marginTop: 6 }}>插入保险库条目引用</h3>
-            <p className="modal-sub">笔记正文中只保存 <code>secret:&lt;id&gt;</code>，永不暴露明文密码。</p>
+            <h3 style={{ marginTop: 6 }}>{t('app.insertSecretTitle')}</h3>
+            <p className="modal-sub">{t('app.insertSecretDescPrefix')}<code>secret:&lt;id&gt;</code>{t('app.insertSecretDescSuffix')}</p>
             <div style={{ marginTop: 14, display: 'grid', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
               {vaultItems.length === 0 ? (
-                <div className="nl-empty">保险库还没有条目，请先在「密码保险库」创建</div>
+                <div className="nl-empty">{t('app.insertSecretEmpty')}</div>
               ) : (
                 vaultItems.map((v) => (
                   <div
@@ -4275,7 +4300,7 @@ export function App() {
                         setDirty(true);
                       }
                       setSecretPickOpen(false);
-                      toast(`已插入引用：${v.payload.title}`);
+                      toast(t('app.insertedSecretToast', { title: v.payload.title }));
                     }}
                   >
                     <KeyRound size={15} style={{ color: 'var(--red)' }} />
@@ -4337,7 +4362,7 @@ export function App() {
           activeNote
             ? {
                 id: activeNote.id,
-                title: activeNote.is_locked && !vaultKey ? '🔒 私密笔记' : title,
+                title: activeNote.is_locked && !vaultKey ? t('app.lockedNoteTitle') : title,
                 notebook_id: activeNote.notebook_id,
                 is_locked: activeNote.is_locked,
               }
@@ -4367,9 +4392,9 @@ export function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="k-label">// SECURITY NOTICE · E2EE TO DROP</div>
-            <h3 style={{ marginTop: 6 }}>确认存入中转站？</h3>
+            <h3 style={{ marginTop: 6 }}>{t('app.confirmDropTitle')}</h3>
             <p className="modal-sub">
-              「<code>{e2eeDropConfirm.fileName}</code>」来自端到端加密笔记。存入中转站后将以<strong>普通服务端加密</strong>方式保存（不再受保险库口令保护），并默认在 <strong>7 天后自动过期</strong>。
+              {t('app.confirmDropPart1')}<code>{e2eeDropConfirm.fileName}</code>{t('app.confirmDropPart2')}<strong>{t('app.confirmDropPart3')}</strong>{t('app.confirmDropPart4')}<strong>{t('app.confirmDropPart5')}</strong>{t('app.confirmDropPart6')}
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 18 }}>
               <button
@@ -4380,7 +4405,7 @@ export function App() {
                   setE2eeDropConfirm(null);
                 }}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -4390,7 +4415,7 @@ export function App() {
                   setE2eeDropConfirm(null);
                 }}
               >
-                确认存入中转站
+                {t('app.confirmDropBtn')}
               </button>
             </div>
           </div>
@@ -4410,7 +4435,7 @@ export function App() {
                 <X size={16} />
               </button>
             </div>
-            <h3 style={{ marginTop: 6 }}>选择分享文件的保存位置</h3>
+            <h3 style={{ marginTop: 6 }}>{t('app.shareIntakeTitle')}</h3>
 
             <div className="share-target-files">
               {pendingSharedFiles.slice(0, 5).map((f, idx) => (
@@ -4428,7 +4453,7 @@ export function App() {
               ))}
               {pendingSharedFiles.length > 5 && (
                 <div className="share-target-more">
-                  另有 {pendingSharedFiles.length - 5} 个文件…
+                  {t('app.shareIntakeMore', { count: pendingSharedFiles.length - 5 })}
                 </div>
               )}
             </div>
@@ -4443,8 +4468,8 @@ export function App() {
                   <CloudUpload size={18} />
                 </span>
                 <span className="share-choice-body">
-                  <b>存入文件中转站</b>
-                  <small>原样无损中转 · 跨设备直接拷贝或下载 · 默认保留 7 天</small>
+                  <b>{t('app.shareIntakeDropTitle')}</b>
+                  <small>{t('app.shareIntakeDropDesc')}</small>
                 </span>
               </button>
 
@@ -4457,15 +4482,15 @@ export function App() {
                   <Inbox size={18} />
                 </span>
                 <span className="share-choice-body">
-                  <b>保存为新笔记</b>
-                  <small>在「收件箱」生成一篇快速笔记并嵌入文件或图片</small>
+                  <b>{t('app.shareIntakeNoteTitle')}</b>
+                  <small>{t('app.shareIntakeNoteDesc')}</small>
                 </span>
               </button>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
               <button type="button" className="btn-ghost" onClick={handleCancelShareTarget}>
-                取消此次分享
+                {t('app.shareIntakeCancel')}
               </button>
             </div>
           </div>
@@ -4487,13 +4512,13 @@ export function App() {
                 <X size={16} />
               </button>
             </div>
-            <h3 style={{ marginTop: 6 }}>确认删除这篇笔记？</h3>
+            <h3 style={{ marginTop: 6 }}>{t('app.confirmDeleteTitle')}</h3>
             <p className="modal-sub">
-              「{pendingDelete.title || '无标题'}」将被移入回收站，可随时在「回收站」中恢复。
+              {t('app.confirmDeleteDesc', { title: pendingDelete.title || t('note.untitled') })}
             </p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
               <button type="button" className="btn-ghost" onClick={() => setPendingDelete(null)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -4501,7 +4526,7 @@ export function App() {
                 onClick={() => void confirmDeleteNote(pendingDelete)}
               >
                 <Trash2 size={13} />
-                移入回收站
+                {t('ctx.moveToTrash')}
               </button>
             </div>
           </div>
@@ -4543,7 +4568,7 @@ export function App() {
             });
             saveCoordRef.current.updateVersion(updated.id, updated.version);
             await loadSidebarAndList(filter);
-            toast(updated.pinned ? '已置顶' : '已取消置顶');
+            toast(updated.pinned ? t('app.pinnedToast') : t('app.unpinnedToast'));
           }}
           onMoveNotebook={async (nbId) => {
             const target = ctxMenu.note;
@@ -4561,19 +4586,19 @@ export function App() {
             });
             saveCoordRef.current.updateVersion(updated.id, updated.version);
             await loadSidebarAndList(filter);
-            toast('已更换笔记本');
+            toast(t('app.movedNotebookToast'));
           }}
           onDuplicate={async () => {
             const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
             if (!resolved) return;
             const copy = await api.createNote(
               resolved.note.notebook_id,
-              `${resolved.title || '无标题'}（副本）`,
+              `${resolved.title || t('note.untitled')}${t('app.duplicateCopySuffix')}`,
               resolved.body_md,
             );
             await loadSidebarAndList(filter);
             await openNote(copy.id);
-            toast('已创建笔记副本');
+            toast(t('app.createdDuplicateToast'));
           }}
           onToggleLock={async () => {
             const target = ctxMenu.note;
@@ -4613,21 +4638,21 @@ export function App() {
             setHistoryOpen(true);
           }}
           onCopyTitle={async () => {
-            const t = activeNote?.id === ctxMenu.note.id ? title : ctxMenu.note.title;
-            const ok = await copyTextSafely(t || '无标题');
-            toast(ok ? '已复制标题' : '复制失败，请检查剪贴板权限');
+            const titleVal = activeNote?.id === ctxMenu.note.id ? title : ctxMenu.note.title;
+            const ok = await copyTextSafely(titleVal || t('note.untitled'));
+            toast(ok ? t('app.copiedTitleToast') : t('share.copyPermFailed'));
           }}
           onCopyMarkdown={async () => {
             const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
             if (!resolved) return;
-            const md = `# ${resolved.title || '无标题'}\n\n${resolved.body_md}`;
+            const md = `# ${resolved.title || t('note.untitled')}\n\n${resolved.body_md}`;
             const ok = await copyTextSafely(md);
-            toast(ok ? '已复制 Markdown 全文' : '复制失败，请检查剪贴板权限');
+            toast(ok ? t('app.copiedFullMdToast') : t('share.copyPermFailed'));
           }}
           onExportMarkdown={async () => {
             const resolved = await resolvePlainNoteForMenu(ctxMenu.note);
             if (!resolved) return;
-            const mdBlob = new Blob([`# ${resolved.title || '无标题'}\n\n${resolved.body_md}`], {
+            const mdBlob = new Blob([`# ${resolved.title || t('note.untitled')}\n\n${resolved.body_md}`], {
               type: 'text/markdown;charset=utf-8',
             });
             await saveFile(mdBlob, `${(resolved.title || 'note').replace(/[/\\:*?"<>|]/g, '_')}.md`);
@@ -4685,13 +4710,13 @@ export function App() {
                     : nb,
                 ),
               );
-              toast('已移入回收站');
+              toast(t('app.movedTrashToast'));
               return;
             }
             const realId = draftRegistryRef.current.getRealId(target.id);
             await api.deleteNote(realId);
             await loadSidebarAndList(filter);
-            toast('已移入回收站');
+            toast(t('app.movedTrashToast'));
           }}
         />
       )}

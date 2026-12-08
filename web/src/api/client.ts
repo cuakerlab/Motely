@@ -1,3 +1,4 @@
+import { tGlobal, translateError } from '../i18n';
 import {
   base64ToBytes,
   isNativeApp,
@@ -541,21 +542,21 @@ export interface SyncPushResponse {
 }
 
 export class UnauthorizedError extends Error {
-  constructor(message = '未登录或会话已失效') {
+  constructor(message = tGlobal('err.unauthorized')) {
     super(message);
     this.name = 'UnauthorizedError';
   }
 }
 
 export class StepUpRequiredError extends Error {
-  constructor(message = '敏感操作需要重新验证访问口令') {
+  constructor(message = tGlobal('err.stepUpRequired')) {
     super(message);
     this.name = 'StepUpRequiredError';
   }
 }
 
 export class TotpRequiredError extends Error {
-  constructor(message = '请输入 6 位动态验证码') {
+  constructor(message = tGlobal('err.totpRequired')) {
     super(message);
     this.name = 'TotpRequiredError';
   }
@@ -620,6 +621,7 @@ function throwHttpError(status: number, text: string, notifyAuth = true): never 
   } catch {
     /* raw text */
   }
+  msg = translateError(msg, code);
   if (status === 401) {
     if (totpReq) throw new TotpRequiredError(msg);
     if (notifyAuth && code === 'UNAUTHORIZED') {
@@ -732,7 +734,7 @@ async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promi
       });
       if (res.status < 200 || res.status >= 300) {
         if (isRetryableStatus(res.status)) {
-          throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+          throw new TunnelError(res.status, tGlobal('err.gatewayRetrying', { status: res.status }));
         }
         throwHttpError(res.status, res.body, notifyAuth);
       }
@@ -744,7 +746,7 @@ async function req<T>(url: string, init?: RequestInit, notifyAuth = true): Promi
     if (!res.ok) {
       const text = await res.text();
       if (isRetryableStatus(res.status)) {
-        throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+        throw new TunnelError(res.status, tGlobal('err.gatewayRetrying', { status: res.status }));
       }
       throwHttpError(res.status, text, notifyAuth);
     }
@@ -957,10 +959,10 @@ export const api = {
       cache: 'no-store',
     });
     if (!res.ok) {
-      let msg = '分享链接不存在、已过期或已停止分享';
+      let msg = tGlobal('err.shareNotFound');
       try {
         const j = (await res.json()) as { error?: string };
-        if (j?.error) msg = j.error;
+        if (j?.error) msg = translateError(j.error);
       } catch {
         /* ignore */
       }
@@ -1211,7 +1213,7 @@ export const api = {
           });
           if (res.status < 200 || res.status >= 300) {
             if (isRetryableStatus(res.status)) {
-              throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+              throw new TunnelError(res.status, tGlobal('err.gatewayRetrying', { status: res.status }));
             }
             throwHttpError(res.status, res.body, true);
           }
@@ -1229,7 +1231,7 @@ export const api = {
         if (!res.ok) {
           const text = await res.text();
           if (isRetryableStatus(res.status)) {
-            throw new TunnelError(res.status, `网关暂时不可用（HTTP ${res.status}），正在重试…`);
+            throw new TunnelError(res.status, tGlobal('err.gatewayRetrying', { status: res.status }));
           }
           throwHttpError(res.status, text, true);
         }
@@ -1360,7 +1362,7 @@ export const api = {
       /* ignore */
     }
     if (!res.ok) {
-      throw new Error(parsed.error || '邀请链接无效或已过期');
+      throw new Error(parsed.error ? translateError(parsed.error) : tGlobal('err.inviteInvalid'));
     }
     return parsed;
   },

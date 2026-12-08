@@ -1,6 +1,7 @@
 /**
  * 笔记分享格式化、脱敏与公开链接构建工具
  */
+import { tGlobal } from '../i18n';
 
 export function buildPublicShareUrl(baseUrl: string, token: string): string {
   const clean = baseUrl.replace(/\/+$/, '');
@@ -27,7 +28,7 @@ export function sanitizeSecretsForShare(bodyMd: string): string {
     const trimmed = line.trim();
     if (!inSecretFence && trimmed.startsWith('```secret:')) {
       inSecretFence = true;
-      outLines.push('[私密引用已隐藏]');
+      outLines.push(tGlobal('shareFmt.secretHidden'));
       continue;
     }
     if (inSecretFence) {
@@ -38,10 +39,11 @@ export function sanitizeSecretsForShare(bodyMd: string): string {
     }
     outLines.push(line);
   }
+  const hiddenLabel = tGlobal('shareFmt.secretHidden');
   return outLines
     .join('\n')
-    .replace(/\[[^\]]*\]\(secret:\/\/[A-Za-z0-9_-]+\)/g, '[私密引用已隐藏]')
-    .replace(/secret:\/\/[A-Za-z0-9_-]+/g, '[私密引用已隐藏]');
+    .replace(/\[[^\]]*\]\(secret:\/\/[A-Za-z0-9_-]+\)/g, hiddenLabel)
+    .replace(/secret:\/\/[A-Za-z0-9_-]+/g, hiddenLabel);
 }
 
 /** 生成用于剪贴板分享的 Markdown（可选自动将 attachment:// 替换为公开可访问图片/附件链接） */
@@ -66,7 +68,7 @@ export function formatShareMarkdown(opts: {
         `[${label}](${buildPublicShareAssetUrl(base, tok, sha)})`,
     );
   }
-  const cleanTitle = opts.title.trim() || '无标题';
+  const cleanTitle = opts.title.trim() || tGlobal('note.untitled');
   const trimmedBody = body.trim();
   return trimmedBody ? `# ${cleanTitle}\n\n${trimmedBody}` : `# ${cleanTitle}`;
 }
@@ -95,13 +97,13 @@ export function formatSharePlainText(title: string, bodyMd: string): string {
       .replace(/^[-*]\s+\[([ xX])\]\s+/, (_, chk) => (chk.trim() ? '☑ ' : '☐ '))
       .replace(/^[-*]\s+/, '• ')
       .replace(/!\[([^\]]*)\]\(attachment:\/\/[a-f0-9]{64}\)/g, (_, alt) =>
-        alt ? `[图片：${alt}]` : '[图片]',
+        alt ? tGlobal('shareFmt.imageWithAlt', { alt }) : tGlobal('shareFmt.image'),
       )
       .replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) =>
-        alt ? `[图片：${alt}] ${url}` : url,
+        alt ? `${tGlobal('shareFmt.imageWithAlt', { alt })} ${url}` : url,
       )
       .replace(/\[([^\]]+)\]\(attachment:\/\/[a-f0-9]{64}\)/g, (_, label) =>
-        `[附件：${label}]`,
+        tGlobal('shareFmt.attachment', { label }),
       )
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
@@ -111,7 +113,7 @@ export function formatSharePlainText(title: string, bodyMd: string): string {
     out.push(line);
   }
 
-  const cleanTitle = title.trim() || '无标题';
+  const cleanTitle = title.trim() || tGlobal('note.untitled');
   const bodyText = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   return bodyText ? `${cleanTitle}\n\n${bodyText}` : cleanTitle;
 }
