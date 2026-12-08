@@ -1,0 +1,132 @@
+---
+import '@fontsource/anton/latin-400.css';
+import '@fontsource-variable/geist/wght.css';
+import '@fontsource-variable/geist-mono/wght.css';
+import '../styles/global.css';
+import type { Copy } from '../i18n/ui';
+import { absoluteUrl, publicPath } from '../paths';
+
+interface Props {
+  copy: Copy;
+  noindex?: boolean;
+}
+
+const { copy, noindex = false } = Astro.props;
+const canonical = absoluteUrl(copy.path);
+const zh = absoluteUrl('');
+const en = absoluteUrl('en/');
+const ogImage = absoluteUrl('og.png');
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Motely',
+  applicationCategory: 'ProductivityApplication',
+  operatingSystem: 'macOS, Windows, iOS, Android, HarmonyOS, Linux',
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  description: copy.description,
+  url: zh,
+  image: ogImage,
+  license: 'https://opensource.org/licenses/MIT',
+  author: {
+    '@type': 'Organization',
+    name: 'CuakerLab',
+    url: 'https://github.com/cuakerlab/Motely',
+  },
+};
+---
+
+<!doctype html>
+<html lang={copy.htmlLang}>
+  <head>
+    <meta charset="utf-8" />
+    <script is:inline>
+      (function () {
+        try {
+          var stored = localStorage.getItem('motely-site-theme');
+          var theme = stored === 'light' || stored === 'dark'
+            ? stored
+            : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0F0E15' : '#F3EDE2');
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{copy.title}</title>
+    <meta name="description" content={copy.description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="alternate" hreflang="zh-CN" href={zh} />
+    <link rel="alternate" hreflang="en" href={en} />
+    <link rel="alternate" hreflang="x-default" href={zh} />
+    <meta name="theme-color" content="#F3EDE2" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Motely" />
+    <meta property="og:locale" content={copy.ogLocale} />
+    <meta property="og:locale:alternate" content={copy.lang === 'zh' ? 'en_US' : 'zh_CN'} />
+    <meta property="og:title" content={copy.title} />
+    <meta property="og:description" content={copy.description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={ogImage} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Motely — private, encrypted notes you host yourself" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={copy.title} />
+    <meta name="twitter:description" content={copy.description} />
+    <meta name="twitter:image" content={ogImage} />
+    {noindex && <meta name="robots" content="noindex" />}
+    <link rel="icon" href={publicPath('favicon.svg')} type="image/svg+xml" />
+    <link rel="icon" href={publicPath('favicon-32.png')} type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href={publicPath('apple-touch-icon.png')} />
+    <link rel="manifest" href={publicPath('site.webmanifest')} />
+    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+  </head>
+  <body>
+    <a class="skip" href="#main">{copy.skip}</a>
+    <slot />
+    <script is:inline>
+      (function () {
+        var root = document.documentElement;
+        var key = 'motely-site-theme';
+        function apply(theme, persist) {
+          root.setAttribute('data-theme', theme);
+          if (persist) {
+            try { localStorage.setItem(key, theme); } catch (e) {}
+          }
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', theme === 'dark' ? '#0F0E15' : '#F3EDE2');
+        }
+        document.querySelectorAll('[data-theme-toggle]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            apply(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', true);
+          });
+        });
+        document.querySelectorAll('[data-copy]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-copy');
+            var el = id ? document.getElementById(id) : null;
+            if (!el) return;
+            var text = el.textContent || '';
+            var done = function () {
+              var prev = btn.textContent;
+              btn.textContent = btn.getAttribute('data-copied') || 'Copied';
+              window.setTimeout(function () { btn.textContent = prev; }, 1600);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(done).catch(function () {});
+            }
+          });
+        });
+        document.querySelectorAll('.nav-panel a').forEach(function (link) {
+          link.addEventListener('click', function () {
+            var box = document.getElementById('nav-toggle');
+            if (box) box.checked = false;
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>

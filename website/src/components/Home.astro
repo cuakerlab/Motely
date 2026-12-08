@@ -1,0 +1,300 @@
+---
+import Base from '../layouts/Base.astro';
+import Logo from './Logo.astro';
+import { releasesUrl, repoUrl, type Copy, type LinkItem } from '../i18n/ui';
+import { publicPath } from '../paths';
+import { demoUrl } from '../../site.config';
+
+interface Props {
+  copy: Copy;
+}
+const { copy } = Astro.props;
+const homeHref = publicPath(copy.path);
+const switchTo = publicPath(copy.switchHref);
+
+function ext(item: LinkItem) {
+  return item.external ? { target: '_blank' as const, rel: 'noopener noreferrer' } : {};
+}
+---
+
+<Base copy={copy}>
+  <input class="nav-toggle" id="nav-toggle" type="checkbox" />
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href={homeHref} aria-label="Motely">
+        <Logo size={32} />
+        <span class="brand-name">MOTELY</span>
+      </a>
+      <nav class="nav-desktop" aria-label={copy.lang === 'zh' ? '页内' : 'On this page'}>
+        {copy.nav.map((item) => <a href={item.href}>{item.label}</a>)}
+      </nav>
+      <div class="header-actions">
+        <a class="btn btn-ghost btn-small" href={switchTo} hreflang={copy.lang === 'zh' ? 'en' : 'zh-CN'} aria-label={copy.switchAria}>{copy.switchLabel}</a>
+        <button class="btn btn-ghost btn-small" type="button" data-theme-toggle aria-label={copy.lang === 'zh' ? '切换深色与浅色' : 'Toggle color theme'}>
+          <span class="when-light">{copy.themeToDark}</span>
+          <span class="when-dark">{copy.themeToLight}</span>
+        </button>
+        {demoUrl ? (
+          <a class="btn btn-red btn-small" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
+        ) : (
+          <span class="soon header-demo" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
+        )}
+        <label class="burger" for="nav-toggle" aria-label={copy.menuOpen}>
+          <span></span>
+        </label>
+      </div>
+    </div>
+  </header>
+  <nav class="nav-panel" aria-label={copy.lang === 'zh' ? '菜单' : 'Menu'}>
+      {copy.nav.map((item) => <a href={item.href}>{item.label}</a>)}
+      {demoUrl ? (
+        <a href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
+      ) : (
+        <span class="nav-todo" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
+      )}
+      <a href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.source}</a>
+    </nav>
+
+  <main id="main">
+    <div class="wrap">
+      <section class="hero">
+        <div>
+          <p class="kicker">{copy.heroKicker}</p>
+          <h1>{copy.heroTitle}</h1>
+          <p class="lead">{copy.heroLead}</p>
+          <div class="hero-actions">
+            {demoUrl ? (
+              <a class="btn btn-red" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.heroPrimary}</a>
+            ) : null}
+            <a class={demoUrl ? 'btn btn-ghost' : 'btn btn-red'} href="#host">{copy.heroSecondary}</a>
+            {demoUrl ? null : <span class="soon" role="note" title={copy.demoHint}>{copy.demoTodo}</span>}
+            <a class="btn btn-ghost" href={repoUrl} target="_blank" rel="noopener noreferrer">GitHub</a>
+          </div>
+          <ul class="values">
+            {copy.values.map((item) => (
+              <li>
+                <span>{item.n}</span>
+                <div>
+                  <b>{item.title}</b>
+                  <p>{item.body}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div class="shot">
+          <figure class="frame">
+            <img
+              src={publicPath('screenshots/workspace-light.webp')}
+              alt={copy.shotAlt}
+              width="2160"
+              height="1350"
+              fetchpriority="high"
+            />
+            <figcaption>{copy.shotCaption}</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <ul class="verbs" aria-label={copy.verbsLabel}>
+        {copy.verbs.map((verb) => (
+          <li>
+            <em>{verb.word}</em>
+            <span>{verb.sub}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <p class="kicker">{copy.featuresKicker}</p>
+        <h2>{copy.featuresTitle}</h2>
+        <p class="lead">{copy.featuresLead}</p>
+        <div class="feature-grid">
+          {copy.features.map((feature) => (
+            <article class="card">
+              <div class="num"><i></i>{feature.n}</div>
+              <h3>{feature.title}</h3>
+              <p>{feature.body}</p>
+              {feature.tokens && (
+                <div class="tokens">
+                  {feature.tokens.map((token) => <code>{token}</code>)}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+        <div class="shot">
+          <figure class="frame">
+            <img src={publicPath('screenshots/workspace-dark.webp')} alt={copy.darkAlt} width="2160" height="1350" loading="lazy" />
+            <figcaption>{copy.darkCaption}</figcaption>
+          </figure>
+        </div>
+        <p class="note">{copy.darkTitle}</p>
+      </div>
+    </section>
+
+    <section class="section" id="phone">
+      <div class="wrap phone-band">
+        <div>
+          <p class="kicker">{copy.phoneKicker}</p>
+          <h2>{copy.phoneTitle}</h2>
+          <p class="lead">{copy.phoneBody}</p>
+        </div>
+        <figure class="phone-frame">
+          <img src={publicPath('screenshots/workspace-mobile.webp')} alt={copy.phoneAlt} width="780" height="1688" loading="lazy" />
+          <figcaption>{copy.phoneCaption}</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="security">
+      <div class="wrap">
+        <p class="kicker">{copy.securityKicker}</p>
+        <h2>{copy.securityTitle}</h2>
+        <p class="lead">{copy.securityLead}</p>
+        <div class="security-grid">
+          <ol class="layers">
+            {copy.layers.map((layer) => (
+              <li>
+                <div class="layer-n">{layer.n}</div>
+                <h3>{layer.title}</h3>
+                <p>{layer.body}</p>
+              </li>
+            ))}
+          </ol>
+          <div>
+            <h3 class="honest-title">{copy.archTitle}</h3>
+            <ol class="arch">
+              {copy.arch.map((step) => (
+                <li>
+                  <div class="zone">{step.zone}</div>
+                  <h3>{step.title}</h3>
+                  <p>{step.body}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+        <h3 class="honest-title">{copy.honestTitle}</h3>
+        <ul class="honest">
+          {copy.honest.map((line) => <li>{line}</li>)}
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="host">
+      <div class="wrap host">
+        <div>
+          <p class="kicker">{copy.hostKicker}</p>
+          <h2>{copy.hostTitle}</h2>
+          <p class="lead">{copy.hostBody}</p>
+          <div class="host-links">
+            {copy.hostLinks.map((item) => <a href={item.href} {...ext(item)}>{item.label}</a>)}
+          </div>
+        </div>
+        <div class="terminal">
+          <div class="terminal-bar">
+            <span>{copy.dockerLabel}</span>
+            <button class="btn btn-ghost btn-small" type="button" data-copy="docker-snippet" data-copied={copy.copiedLabel}>{copy.copyLabel}</button>
+          </div>
+          <pre id="docker-snippet">{copy.docker}</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="wrap">
+        <p class="kicker">{copy.downloadKicker}</p>
+        <h2>{copy.downloadTitle}</h2>
+        <p class="lead">{copy.downloadLead}</p>
+        <ul class="platforms">
+          {copy.platforms.map((platform) => (
+            <li>
+              <div>
+                <h3>{platform.name}</h3>
+                <p>{platform.detail}</p>
+              </div>
+              <div class="platform-actions">
+                <a class="btn btn-ink btn-small" href={releasesUrl} target="_blank" rel="noopener noreferrer">{copy.releaseCta}</a>
+                <span class="soon">{platform.store}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+        <p class="note">{copy.downloadNote}</p>
+      </div>
+    </section>
+
+    <section class="section" id="oss">
+      <div class="wrap oss">
+        <div>
+          <p class="kicker">{copy.ossKicker}</p>
+          <h2>{copy.ossTitle}</h2>
+          <p class="lead">{copy.ossBody}</p>
+          <div class="meta-row">
+            {copy.ossMeta.map((item) => <span>{item}</span>)}
+          </div>
+        </div>
+        <div class="oss-actions">
+          <a class="btn btn-red" href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.ossStar}</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="sponsor">
+      <div class="wrap">
+        <p class="kicker">{copy.sponsorKicker}</p>
+        <h2>{copy.sponsorTitle}</h2>
+        <p class="lead">{copy.sponsorLead}</p>
+        <div class="sponsor-grid">
+          {copy.sponsors.map((item) => (
+            <article class="todo-card">
+              <p class="todo-flag">TODO</p>
+              <h3>{item.name}</h3>
+              <p>{item.body}</p>
+              <a href={item.href}>{item.hrefLabel}</a>
+            </article>
+          ))}
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="footer-brand" href={homeHref}>
+            <Logo size={28} />
+            <span class="brand-name">MOTELY</span>
+          </a>
+          <p>{copy.footerBlurb}</p>
+        </div>
+        {copy.footerColumns.map((col, index) => (
+          <div>
+            <h3>{col.title}</h3>
+            <ul>
+              {index === 0 && (
+                <li>
+                  {demoUrl ? (
+                    <a href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
+                  ) : (
+                    <span class="soon" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
+                  )}
+                </li>
+              )}
+              {col.links.map((item) => <li><a href={item.href} {...ext(item)}>{item.label}</a></li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <div class="legal">
+        <span>{copy.copyright}</span>
+        <a href={copy.thanksHref} target="_blank" rel="noopener noreferrer">{copy.thanks}</a>
+      </div>
+    </div>
+  </footer>
+</Base>
+
