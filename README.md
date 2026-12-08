@@ -252,7 +252,7 @@ sudo motely-update --check
 sudo motely-update --status
 
 # 更新到指定版本
-sudo motely-update --version v0.2.3
+sudo motely-update --version v0.2.4
 ```
 
 > `sudo motely-update` 是安装时部署到 `/usr/local/bin/motely-update` 的软链接（实际文件位于 `/opt/motely/bin/update.sh`），随每次升级自动更新到最新版本。
@@ -300,14 +300,14 @@ motely-deploy            # 等价于 ./deploy/deploy.sh
 ./deploy/bump-version.sh patch        # 或 minor / major，或直接指定 0.2.3
 
 # 2. 提交并打标签（服务器端一键更新依赖 GitHub Release）
-git commit -am "release v0.2.3"
-git tag -a v0.2.3 -m "release v0.2.3" && git push --tags
+git commit -am "release v0.2.4"
+git tag -a v0.2.4 -m "release v0.2.4" && git push --tags
 
-# 3. 构建发布包并上传到 GitHub Release（产物名为 motely-0.2.3-linux-amd64.tar.gz）
+# 3. 构建发布包并上传到 GitHub Release（产物名为 motely-0.2.4-linux-amd64.tar.gz）
 ./deploy/build-release.sh --arch amd64
 ```
 
-> 服务器端更新脚本默认从 GitHub Releases 拉取最新版本；国内网络可加 `--github-proxy https://ghfast.top/`，或改用 `--package ./motely-0.2.3-linux-amd64.tar.gz` 使用离线包更新。
+> 服务器端更新脚本默认从 GitHub Releases 拉取最新版本；国内网络可加 `--github-proxy https://ghfast.top/`，或改用 `--package ./motely-0.2.4-linux-amd64.tar.gz` 使用离线包更新。
 
 ### 方案四（备选）：Docker Compose 部署
 
@@ -461,7 +461,8 @@ cd apps/client/src-tauri && cargo test
 
 | 版本 | 主要内容 |
 |---|---|
-| **v0.2.3** | 全端上传进度弹层与分享目标选择器；中转站预览修复；README 补齐 v0.2.0~v0.2.2 全部新功能说明并新增 CHANGELOG |
+| **v0.2.4** | 修复 macOS 中转站复制文件失败与分享外链预览无响应；修复公开取件页深浅色按钮错位与深色模式卡片样式 |
+| **v0.2.3** | 暗房显影灯箱；笔记与中转站双向流转；全端上传进度弹层与分享目标选择器；中转站预览修复；新增一键部署脚本 `deploy/deploy.sh`；README 补齐全部新功能说明并新增 CHANGELOG |
 | **v0.2.2** | 文件中转站 Drop（全链路 SHA-256 校验、断点续传）；移动端保存状态图标裁切修复；鸿蒙版本号补齐与外链打开修复；分享预览按钮与 Tauri 外链点击修复；CI 打包修复（含 `update.sh` 补入） |
 | **v0.2.1** | 客户端自动检查更新与 minisign 签名一键升级；服务端 `/api/updates/*` 更新分发；免鉴权公开分享链接与附件隔离；MCP 鉴权隔离强化；桌面端会话加密；MIT 协议 |
 | **v0.2.0** | 一键更新脚本体系（服务端 / 远端 / 本机 macOS）与统一版本号管理；最小权限远程 MCP 协作能力；图片与笔记加载性能优化（含呼吸加载动画） |
