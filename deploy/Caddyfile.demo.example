@@ -1,0 +1,15 @@
+# 公开演示用 Caddyfile。把域名换成 demo.motely.me 一类的名字。
+# 请求体限制跟服务端演示上限对齐，避免先把大文件收进反代。
+{$MOTELY_DOMAIN:demo.example.com} {
+	encode gzip zstd
+
+	request_body {
+		max_size 10MB
+	}
+
+	reverse_proxy motely:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+}

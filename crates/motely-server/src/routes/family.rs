@@ -384,6 +384,12 @@ pub async fn patch_family_member(
     Json(req): Json<UpdateMemberStatusReq>,
 ) -> Result<impl IntoResponse, ApiError> {
     require_owner(&session)?;
+    if crate::demo::enabled() && req.status == "disabled" {
+        return Err(CoreError::Forbidden(
+            "公开演示实例不允许停用或删除账号。数据会在 UTC 午夜自动恢复。".into(),
+        )
+        .into());
+    }
     if id == OWNER_USER_ID || id == session.user_id {
         return Err(CoreError::InvalidInput("不能停用家庭管理员账号本身".into()).into());
     }
@@ -421,6 +427,7 @@ pub async fn reset_member_passphrase(
     Json(req): Json<ResetMemberPassphraseReq>,
 ) -> Result<Response, ApiError> {
     require_owner(&session)?;
+    crate::demo::reject_demo("重置成员口令")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }

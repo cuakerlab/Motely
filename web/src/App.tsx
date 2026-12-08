@@ -38,6 +38,7 @@ import {
   api,
   AttachmentMeta,
   AuthStatus,
+  HealthInfo,
   ConflictError,
   DecryptedVaultItem,
   DropFile,
@@ -104,6 +105,7 @@ import {
   copyTextSafely,
   resolvePublicBaseUrl,
 } from './utils/mcpPrompt';
+import { DemoBanner } from './components/DemoBanner';
 import { ServerConnectView } from './components/ServerConnectView';
 import { SettingsView } from './components/SettingsView';
 import { SetupView } from './components/SetupView';
@@ -220,6 +222,7 @@ export function App() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectLatencyMs, setConnectLatencyMs] = useState<number | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [demoInfo, setDemoInfo] = useState<HealthInfo | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem('motely-theme') === 'dark');
   const [zen, setZen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -1352,6 +1355,9 @@ export function App() {
   const flushOutbox = useCallback(() => syncNow({ silent: true }), [syncNow]);
 
   const bootstrapWorkspace = useCallback(async () => {
+    const health = await api.health().catch(() => null);
+    if (health?.demo) setDemoInfo(health);
+    else setDemoInfo(null);
     const st = await checkAuth();
     await refreshOutboxCount();
     void loadSyncCursor().then(setSyncCursor);
@@ -2930,8 +2936,23 @@ export function App() {
     </div>
   ) : null;
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('motely-demo', Boolean(demoInfo?.demo));
+    return () => document.documentElement.classList.remove('motely-demo');
+  }, [demoInfo?.demo]);
+
   const progressBar = (
     <>
+      {demoInfo?.demo ? (
+        <DemoBanner
+          message={
+            demoInfo.demo_message ||
+            '这是公开演示实例。数据每晚 UTC 00:00 重置，请勿存放真实内容。'
+          }
+          passphrase={demoInfo.demo_passphrase}
+          maxUploadBytes={demoInfo.demo_max_upload_bytes}
+        />
+      ) : null}
       <div className="mac-drag-strip" data-tauri-drag-region />
       {showGlobalProgress ? <div className="global-progress" aria-hidden="true" /> : null}
       {closeConfirmModal}
@@ -2958,6 +2979,7 @@ export function App() {
         {progressBar}
         <ServerConnectView
           initialUrl={serverUrl}
+          isMobile={Boolean(platformInfo?.is_mobile)}
           hasOfflineCache={hasOfflineCache}
           canCancel={Boolean(serverUrl)}
           onCancel={() => setSwitchingServer(false)}
@@ -3039,6 +3061,7 @@ export function App() {
         {progressBar}
         <LoginView
           totpEnabled={auth.totp_enabled}
+          initialPassphrase={demoInfo?.demo ? demoInfo.demo_passphrase || '' : ''}
           familyEnabled={Boolean(auth.family_enabled)}
           familyName={auth.family_name}
           hasMultipleUsers={Boolean(auth.has_multiple_users)}

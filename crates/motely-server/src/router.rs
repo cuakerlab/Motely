@@ -18,13 +18,6 @@ use motely_core::MotelyCore;
 use crate::middleware::{require_auth, security_headers};
 use crate::routes::{self, auth, drop, family, mcp, ops, share, updates, vault, AppState};
 
-/// 附件与直传单包最大上传体积（默认 50 MiB；更大文件自动走 2 MiB 分片通道）
-const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
-/// 单个分片上传接口体限制（8 MiB）
-const MAX_CHUNK_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
-/// 备份恢复文件最大上传体积（默认 512 MiB）
-const MAX_RESTORE_UPLOAD_BYTES: usize = 512 * 1024 * 1024;
-
 pub fn build_router(
     core: MotelyCore,
     web_dir: Option<PathBuf>,
@@ -39,6 +32,10 @@ pub fn build_router(
         pending_totp: Default::default(),
         public_domain,
     };
+
+    let upload_limit = crate::demo::direct_upload_body_limit();
+    let chunk_limit = crate::demo::chunk_body_limit();
+    let restore_limit = crate::demo::restore_body_limit();
 
     // 公开认证/引导/速记写路由（不受 session 中间件拦截）
     let public_api = Router::new()
@@ -64,6 +61,7 @@ pub fn build_router(
         .route("/api/updates/*file", get(updates::serve_update_file))
         .route("/api/family/invites/:id", get(family::get_public_invite))
         .route("/api/family/join", post(family::join_family))
+        .route("/api/demo/reset", post(crate::demo::http_reset))
         .route("/mcp", post(mcp::mcp_endpoint).options(mcp::mcp_options))
         .with_state(state.clone());
 
@@ -131,7 +129,7 @@ pub fn build_router(
         )
         .route(
             "/api/backups/restore",
-            post(ops::restore_upload_backup).layer(DefaultBodyLimit::max(MAX_RESTORE_UPLOAD_BYTES)),
+            post(ops::restore_upload_backup).layer(DefaultBodyLimit::max(restore_limit)),
         )
         .route(
             "/api/backups/:name",
@@ -176,20 +174,20 @@ pub fn build_router(
         .route("/api/search", get(routes::search_notes))
         .route(
             "/api/attachments",
-            post(routes::upload_attachment).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            post(routes::upload_attachment).layer(DefaultBodyLimit::max(upload_limit)),
         )
         .route("/api/attachments/:sha256/meta", get(vault::get_attachment_meta))
         .route("/a/:sha256", get(routes::get_attachment))
         .route("/api/uploads/init", post(drop::init_chunked_upload))
         .route(
             "/api/uploads/:upload_id/chunks/:index",
-            put(drop::upload_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_UPLOAD_BYTES)),
+            put(drop::upload_chunk).layer(DefaultBodyLimit::max(chunk_limit)),
         )
         .route("/api/uploads/:upload_id/complete", post(drop::complete_chunked_upload))
         .route("/api/uploads/:upload_id", delete(drop::cancel_chunked_upload))
         .route(
             "/api/drop",
-            get(drop::list_drop).post(drop::upload_drop_direct).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            get(drop::list_drop).post(drop::upload_drop_direct).layer(DefaultBodyLimit::max(upload_limit)),
         )
         .route("/api/drop/purge-expired", post(drop::purge_expired_drop))
         .route("/api/drop/from-attachment", post(drop::copy_attachment_to_drop))

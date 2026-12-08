@@ -5,6 +5,7 @@ import { BrandLogo } from './BrandLogo';
 
 interface Props {
   totpEnabled: boolean;
+  initialPassphrase?: string;
   familyEnabled?: boolean;
   familyName?: string;
   hasMultipleUsers?: boolean;
@@ -29,6 +30,7 @@ function formatServerHost(serverUrl?: string | null, publicDomain?: string | nul
 
 export function LoginView({
   totpEnabled,
+  initialPassphrase = '',
   familyEnabled = false,
   familyName,
   hasMultipleUsers = false,
@@ -47,7 +49,7 @@ export function LoginView({
       return '';
     }
   });
-  const [passphrase, setPassphrase] = useState('');
+  const [passphrase, setPassphrase] = useState(initialPassphrase);
   const [totpCode, setTotpCode] = useState('');
   const [showTotp, setShowTotp] = useState(totpEnabled);
   const [recCode, setRecCode] = useState('');
@@ -58,6 +60,11 @@ export function LoginView({
   useEffect(() => {
     setShowTotp(totpEnabled);
   }, [totpEnabled]);
+
+  useEffect(() => {
+    if (!initialPassphrase) return;
+    setPassphrase((cur) => cur || initialPassphrase);
+  }, [initialPassphrase]);
 
   useEffect(() => {
     if (mode !== 'pair') return;

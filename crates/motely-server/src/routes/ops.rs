@@ -121,6 +121,7 @@ pub async fn create_backup(
     Json(req): Json<CreateBackupRequest>,
 ) -> Result<Response, ApiError> {
     require_owner(&session)?;
+    crate::demo::reject_demo("创建会占满磁盘的全量备份")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -273,6 +274,7 @@ pub async fn restore_server_backup(
     Json(req): Json<RestoreServerBackupRequest>,
 ) -> Result<Response, ApiError> {
     require_owner(&session)?;
+    crate::demo::reject_demo("从备份恢复")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
@@ -306,6 +308,7 @@ pub async fn restore_upload_backup(
     mut multipart: Multipart,
 ) -> Result<Response, ApiError> {
     require_owner(&session)?;
+    crate::demo::reject_demo("从备份恢复")?;
     if !is_step_up_valid(session.last_step_up_at, STEP_UP_WINDOW_SECS) {
         return Ok(step_up_required());
     }
