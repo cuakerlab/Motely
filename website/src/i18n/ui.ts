@@ -7,6 +7,10 @@ export const readmeUrl = 'https://github.com/cuakerlab/Motely/blob/main/README.m
 export const harmonyUrl = 'https://github.com/cuakerlab/Motely/blob/main/apps/harmony/README.md';
 export const clientRepoUrl = 'https://github.com/cuakerlab/Motely/tree/main/apps/client';
 
+export const linuxDoUrl = 'https://linux.do/';
+export const linuxDoBadge =
+  'https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRhLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+';
+
 const releaseAssetBase = 'https://github.com/cuakerlab/Motely/releases/download/v1.1.1/';
 
 export function releaseAsset(file: string): string {
@@ -144,8 +148,6 @@ export interface Copy {
   footerBlurb: string;
   footerColumns: { title: string; links: LinkItem[] }[];
   copyright: string;
-  thanks: string;
-  thanksHref: string;
 }
 
 const navZh: LinkItem[] = [
@@ -534,8 +536,6 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
     ],
     copyright: '© 2026 CuakerLab',
-    thanks: '认可并感谢 LINUX DO 社区',
-    thanksHref: 'https://linux.do/',
   },
   en: {
     lang: 'en',
@@ -837,7 +837,5 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
     ],
     copyright: '© 2026 CuakerLab',
-    thanks: 'With thanks to the LINUX DO community',
-    thanksHref: 'https://linux.do/',
   },
 };

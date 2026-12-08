@@ -628,6 +628,12 @@ h2 {
   font-size: 13px;
 }
 .legal a { color: var(--faint); }
+.linuxdo-badge {
+  display: inline-flex;
+  align-items: center;
+  line-height: 0;
+}
+.linuxdo-badge img { height: 20px; width: auto; }
 
 .not-found { min-height: 70vh; display: grid; align-content: center; padding: 48px 0 80px; }
 .not-found h1 { max-width: 16ch; }
