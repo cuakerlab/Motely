@@ -16,11 +16,10 @@
 export const siteUrl = 'https://cuakerlab.github.io/Motely/';
 
 /**
- * Live demo origin.
- * TODO: set this to the real demo URL when one exists, for example
- * 'https://demo.motely.me'. `null` renders a placeholder instead of a link.
+ * Live demo origin. A string makes the homepage demo control a link.
+ * `null` renders a placeholder instead.
  */
-export const demoUrl: string | null = null;
+export const demoUrl: string | null = 'https://142-111-211-102.sslip.io';
 
 export interface ResolvedSite {
   /** Absolute URL of the site root, always with a trailing slash. */
