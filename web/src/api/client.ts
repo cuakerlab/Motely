@@ -668,7 +668,7 @@ function isRetryableStatus(status: number): boolean {
 }
 
 /** 原生层抛出的网络异常（连接被 reset / 超时）同样属于隧道抖动 */
-function isNetworkError(e: unknown): boolean {
+export function isNetworkError(e: unknown): boolean {
   if (e instanceof TunnelError) return isRetryableStatus(e.status);
   if (e instanceof HttpStatusError) return isRetryableStatus(e.status);
   if (e instanceof UnauthorizedError) return false;

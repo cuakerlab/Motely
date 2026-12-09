@@ -512,6 +512,8 @@ export const enUS: Record<MessageKey, string> = {
   'app.conflictDetected': 'Version conflict detected. Save a copy or reload',
   'app.saveFailed': 'Save failed',
   'app.offlineNoteUnavailable': 'Offline: note is not cached or is E2EE locked',
+  'app.noteNotFoundOrDeleted': 'Note was deleted or no longer exists',
+  'app.openNoteFailed': 'Failed to open note, please try again',
   'app.noteDeletedElsewhere': 'This note was deleted on another device',
   'app.syncDoneWithConflicts': 'Synced with {count} conflict(s) keeping server version',
   'app.syncPushedOutbox': 'Synced {count} offline capture(s){rem}',

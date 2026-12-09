@@ -510,6 +510,8 @@ export const zhCN = {
   'app.conflictDetected': '检测到版本冲突，请选择另存副本或重载',
   'app.saveFailed': '保存失败',
   'app.offlineNoteUnavailable': '离线模式：该笔记尚未缓存或已上锁',
+  'app.noteNotFoundOrDeleted': '该笔记已删除或不存在',
+  'app.openNoteFailed': '打开笔记失败，请稍后重试',
   'app.noteDeletedElsewhere': '当前打开的笔记已在其他端删除',
   'app.syncDoneWithConflicts': '同步完成，另有 {count} 项版本冲突已保留服务端版本',
   'app.syncPushedOutbox': '已同步 {count} 条离线速记{rem}',

@@ -39,6 +39,8 @@ import {
   AttachmentMeta,
   AuthStatus,
   HealthInfo,
+  HttpStatusError,
+  isNetworkError,
   ConflictError,
   DecryptedVaultItem,
   DropFile,
@@ -68,6 +70,7 @@ import {
   loadNotebooksCache,
   loadNotesListCache,
   loadSyncCursor,
+  removeCachedNote,
   saveNotebooksCache,
   saveNotesListCache,
   SyncCursorState,
@@ -737,8 +740,12 @@ export function App() {
         }
         return merged;
       }
-    } catch {
+    } catch (err) {
       if (reqSeq !== listReqSeqRef.current) return [];
+      if (err instanceof UnauthorizedError) return [];
+      if (!isNetworkError(err)) {
+        return [];
+      }
       setOnline(false);
       const [cachedNbs, cachedList] = await Promise.all([
         loadNotebooksCache(),
@@ -1243,8 +1250,38 @@ export function App() {
         } else {
           await applyOpenedNote(n, vaultKey, lineNo, false);
         }
-      } catch {
+      } catch (err) {
         if (seq !== openSeqRef.current) return;
+        if (err instanceof UnauthorizedError) return;
+        if (!isNetworkError(err)) {
+          if (err instanceof HttpStatusError && err.status === 404) {
+            noteMemCacheRef.current.delete(targetId);
+            void removeCachedNote(targetId);
+            draftRegistryRef.current.markDeleted(targetId);
+            setNotes((prev) => prev.filter((item) => item.id !== targetId));
+            if (!instantShown || activeNoteIdRef.current === targetId) {
+              activeNoteIdRef.current = null;
+              setActiveNote(null);
+              setTitle('');
+              setBody('');
+              setDirty(false);
+              setConflictVer(null);
+              setHighlightLine(null);
+              setMode('preview');
+              setSaveState('NOT FOUND');
+              setSaveStatus('idle');
+            }
+            toast(err.message || t('app.noteNotFoundOrDeleted'));
+            void loadSidebarAndList(filterRef.current);
+          } else {
+            if (!instantShown) {
+              setSaveState('ERROR');
+              setSaveStatus('error');
+            }
+            toast(err instanceof Error ? err.message : t('app.openNoteFailed'));
+          }
+          return;
+        }
         setOnline(false);
         if (!instantShown) {
           if (cached) {
@@ -1368,9 +1405,13 @@ export function App() {
         if (err instanceof UnauthorizedError) {
           return;
         }
-        setOnline(false);
-        if (!opts?.silent) {
-          toast(t('app.syncFailedOffline'));
+        if (isNetworkError(err)) {
+          setOnline(false);
+          if (!opts?.silent) {
+            toast(t('app.syncFailedOffline'));
+          }
+        } else if (!opts?.silent) {
+          toast(err instanceof Error ? err.message : t('app.openNoteFailed'));
         }
       } finally {
         setSyncing(false);
@@ -1987,6 +2028,7 @@ export function App() {
       base_version: baseVer,
     });
     saveCoordRef.current.updateVersion(updated.id, updated.version);
+    draftRegistryRef.current.updateNotebook(updated.id, nbId);
     setActiveNote(updated);
     await loadSidebarAndList(filter);
     toast(t('app.movedNotebookToast'));
@@ -2042,6 +2084,7 @@ export function App() {
       const real = draftRegistryRef.current.getRealNote(targetId);
       if (!real) {
         draftRegistryRef.current.markDeleted(targetId);
+        activeNoteIdRef.current = null;
         const remain = notes.filter((n) => n.id !== targetId);
         setNotes(remain);
         setNotebooks((prev) =>
@@ -2071,7 +2114,12 @@ export function App() {
     setBusyAction('delete');
     try {
       await api.deleteNote(realId);
+      draftRegistryRef.current.markDeleted(targetId);
+      draftRegistryRef.current.markDeleted(realId);
       noteMemCacheRef.current.delete(realId);
+      void removeCachedNote(realId);
+      activeNoteIdRef.current = null;
+      setNotes((prev) => prev.filter((n) => n.id !== targetId && n.id !== realId));
       setActiveNote(null);
       setTitle('');
       setBody('');
@@ -2086,6 +2134,8 @@ export function App() {
         setMobilePane('list');
       }
       toast(t('app.movedTrashToast'));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t('app.deleteRetryToast'));
     } finally {
       setBusyAction((cur) => (cur === 'delete' ? null : cur));
     }
@@ -2113,6 +2163,11 @@ export function App() {
     try {
       const realId = draftRegistryRef.current.getRealId(note.id);
       await api.deleteNote(realId);
+      draftRegistryRef.current.markDeleted(note.id);
+      draftRegistryRef.current.markDeleted(realId);
+      noteMemCacheRef.current.delete(realId);
+      void removeCachedNote(realId);
+      setNotes((prev) => prev.filter((n) => n.id !== note.id && n.id !== realId));
       await loadSidebarAndList(filter);
       toast(t('app.movedTrashToast'));
     } catch {
@@ -3508,6 +3563,7 @@ export function App() {
                       setBusyAction(`restore:${tr.id}`);
                       try {
                         const restored = await api.restoreNote(tr.id);
+                        draftRegistryRef.current.forget(restored.id);
                         await loadSidebarAndList({ type: 'trash' });
                         setFilter({ type: 'all' });
                         await loadSidebarAndList({ type: 'all' });
@@ -4622,6 +4678,7 @@ export function App() {
               base_version: baseVer,
             });
             saveCoordRef.current.updateVersion(updated.id, updated.version);
+            draftRegistryRef.current.updateNotebook(updated.id, nbId);
             await loadSidebarAndList(filter);
             toast(t('app.movedNotebookToast'));
           }}
@@ -4751,9 +4808,18 @@ export function App() {
               return;
             }
             const realId = draftRegistryRef.current.getRealId(target.id);
-            await api.deleteNote(realId);
-            await loadSidebarAndList(filter);
-            toast(t('app.movedTrashToast'));
+            try {
+              await api.deleteNote(realId);
+              draftRegistryRef.current.markDeleted(target.id);
+              draftRegistryRef.current.markDeleted(realId);
+              noteMemCacheRef.current.delete(realId);
+              void removeCachedNote(realId);
+              setNotes((prev) => prev.filter((n) => n.id !== target.id && n.id !== realId));
+              await loadSidebarAndList(filter);
+              toast(t('app.movedTrashToast'));
+            } catch {
+              toast(t('app.deleteRetryToast'));
+            }
           }}
         />
       )}

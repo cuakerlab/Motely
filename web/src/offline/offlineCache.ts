@@ -121,6 +121,14 @@ export async function loadCachedNote(id: string): Promise<Note | null> {
   }
 }
 
+export async function removeCachedNote(id: string): Promise<void> {
+  try {
+    await withStore(STORE_NOTES, 'readwrite', (s) => s.delete(id));
+  } catch {
+    /* ignore cache error */
+  }
+}
+
 export async function clearAllOfflineCache(): Promise<void> {
   try {
     const db = await openDb();

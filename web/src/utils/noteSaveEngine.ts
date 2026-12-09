@@ -318,6 +318,7 @@ export interface DraftEntry<
   realNote: TNote | null;
   failed: boolean;
   deleted: boolean;
+  confirmedInServer: boolean;
   pendingDraft: { title: string; bodyMd: string } | null;
 }
 
@@ -342,6 +343,7 @@ export class DraftNoteRegistry<
     if (existing) {
       existing.promise = promise;
       existing.failed = false;
+      existing.confirmedInServer = false;
       existing.note = note;
       existing.summary = summary;
       return existing;
@@ -355,6 +357,7 @@ export class DraftNoteRegistry<
       realNote: null,
       failed: false,
       deleted: false,
+      confirmedInServer: false,
       pendingDraft: null,
     };
     this.entries.set(draftId, entry);
@@ -390,10 +393,30 @@ export class DraftNoteRegistry<
     entry.promise = null;
   }
 
-  markDeleted(draftId: string): void {
-    const entry = this.entries.get(draftId);
+  markDeleted(id: string): void {
+    const entry = this.getEntry(id);
     if (!entry) return;
     entry.deleted = true;
+  }
+
+  forget(id: string): void {
+    const entry = this.getEntry(id);
+    if (!entry) return;
+    this.entries.delete(entry.draftId);
+    if (entry.realNote) {
+      this.realToEntry.delete(entry.realNote.id);
+    }
+  }
+
+  updateNotebook(id: string, notebookId: string): void {
+    const entry = this.getEntry(id);
+    if (!entry) return;
+    entry.notebookId = notebookId;
+    entry.note = { ...entry.note, notebook_id: notebookId };
+    entry.summary = { ...entry.summary, notebook_id: notebookId };
+    if (entry.realNote) {
+      entry.realNote = { ...entry.realNote, notebook_id: notebookId };
+    }
   }
 
   getEntry(id: string): DraftEntry<TNote, TSummary> | undefined {
@@ -433,12 +456,24 @@ export class DraftNoteRegistry<
     const deletedRealIds = new Set<string>();
     const serverIds = new Set(serverList.map((item) => item.id));
     const pendingItems: TSummary[] = [];
+    const toForget: string[] = [];
 
     for (const entry of this.entries.values()) {
-      if (entry.deleted && entry.realNote) {
-        deletedRealIds.add(entry.realNote.id);
+      if (entry.deleted) {
+        if (entry.realNote && serverIds.has(entry.realNote.id)) {
+          deletedRealIds.add(entry.realNote.id);
+        } else if (!entry.promise) {
+          // 服务端列表已不包含且无在途创建请求时自动清理，避免后续从回收站恢复时被误过滤
+          toForget.push(entry.draftId);
+        }
+        continue;
       }
-      if (entry.deleted) continue;
+
+      if (entry.realNote && serverIds.has(entry.realNote.id)) {
+        entry.confirmedInServer = true;
+        continue;
+      }
+
       const matches =
         filter.type === 'all' ||
         (filter.type === 'nb' && entry.notebookId === filter.value);
@@ -446,8 +481,8 @@ export class DraftNoteRegistry<
 
       if (!entry.realNote) {
         pendingItems.push(entry.summary);
-      } else if (!serverIds.has(entry.realNote.id)) {
-        // 若并发拉取返回的是尚未包含刚创建笔记的旧快照，则暂时保留转正后的条目
+      } else if (!entry.confirmedInServer) {
+        // 若并发拉取返回的是尚未包含刚创建笔记的旧快照，且服务端尚未确认过该笔记，则暂时保留转正后的条目
         pendingItems.push({
           ...entry.summary,
           id: entry.realNote.id,
@@ -456,6 +491,10 @@ export class DraftNoteRegistry<
           updated_at: entry.realNote.updated_at ?? entry.summary.updated_at,
         });
       }
+    }
+
+    for (const draftId of toForget) {
+      this.forget(draftId);
     }
 
     const filteredServer = serverList.filter((item) => !deletedRealIds.has(item.id));
