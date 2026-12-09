@@ -17,7 +17,7 @@ const ariaMap: Record<FeatureId, string> = zh
       drop: '文件中转站 Drop 分片 SHA-256 校验、断点续传与笔记双向流转示意图',
       share: '免登录公开分享按 sha256 精确隔离放行附件的示意图',
       sync: 'Web、Tauri 桌面端与鸿蒙原生壳通过 sync_seq 增量同步示意图',
-      family: '个人默认关闭、按需开启家庭空间与 owner_id 隔离示意图',
+      family: '个人默认关闭、按需开启协作空间与 owner_id 隔离示意图',
       backup: 'data 单目录加密热备与能力级最小权限 MCP 授权示意图',
     }
   : {
@@ -27,7 +27,7 @@ const ariaMap: Record<FeatureId, string> = zh
       drop: 'Diagram of Drop chunked SHA-256 verification, resume support, and note attachment bridge',
       share: 'Diagram of public share gate exposing only one note and its sha256-referenced assets',
       sync: 'Diagram of Web, Tauri desktop, and HarmonyOS incremental sync via sync_seq cursor',
-      family: 'Diagram of optional Family Space with owner_id isolation and visibility tiers',
+      family: 'Diagram of optional Collaboration Space with owner_id isolation and visibility tiers',
       backup: 'Diagram of single-folder encrypted backups and least-privilege MCP capability grants',
     };
 ---
@@ -486,7 +486,7 @@ const ariaMap: Record<FeatureId, string> = zh
         {zh ? '个人版默认关闭 (family_enabled: false)' : 'Off by default (family_enabled: false)'}
       </text>
       <text x="34" y="59" fill="var(--faint)" font-size="10.5" font-family="var(--sans)">
-        {zh ? '开启后通过一次性哈希邀请码 (code_hash) 邀请家人加入同一台服务器' : 'Turn on anytime via one-time hashed invites (code_hash)'}
+        {zh ? '开启后通过一次性哈希邀请码 (code_hash) 邀请成员加入同一台服务器' : 'Turn on anytime via one-time hashed invites (code_hash)'}
       </text>
       <rect x="422" y="31" width="104" height="26" rx="2" fill="var(--red)" />
       <text x="474" y="48" text-anchor="middle" fill="#fff" font-size="10.5" font-family="var(--mono)" font-weight="700">
@@ -500,7 +500,7 @@ const ariaMap: Record<FeatureId, string> = zh
       <rect x="34" y="124" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line)" />
       <text x="44" y="144" fill="var(--muted)" font-size="11" font-family="var(--mono)">private · {zh ? '仅自己可见' : 'Owner only'}</text>
       <rect x="34" y="164" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--red)" />
-      <text x="44" y="184" fill="var(--red)" font-size="11" font-family="var(--mono)">family_edit · {zh ? '家庭旅行计划' : 'Trip plan'}</text>
+      <text x="44" y="184" fill="var(--red)" font-size="11" font-family="var(--mono)">family_edit · {zh ? '共享项目计划' : 'Shared plan'}</text>
       <rect x="34" y="204" width="222" height="38" rx="2" fill="var(--chip)" stroke="var(--red)" stroke-dasharray="4 3" />
       <text x="44" y="227" fill="var(--red)" font-size="11" font-family="var(--sans)" font-weight="600">
         {zh ? '🔒 上锁私密笔记：始终不共享' : '🔒 Locked notes: Never shared'}
@@ -508,15 +508,15 @@ const ariaMap: Record<FeatureId, string> = zh
 
       <rect x="288" y="86" width="254" height="172" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
       <text x="304" y="110" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
-        {zh ? '空间 B · 家人成员' : 'Space B · Family Member'}
+        {zh ? '空间 B · 协作成员' : 'Space B · Member'}
       </text>
       <rect x="304" y="124" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line)" />
       <text x="314" y="144" fill="var(--muted)" font-size="11" font-family="var(--mono)">private · {zh ? '默认互不可见' : 'Isolated private'}</text>
       <rect x="304" y="164" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line-strong)" />
-      <text x="314" y="184" fill="var(--text)" font-size="11" font-family="var(--mono)">family_read · {zh ? '家庭证件清单' : 'Shared docs'}</text>
+      <text x="314" y="184" fill="var(--text)" font-size="11" font-family="var(--mono)">family_read · {zh ? '共享资料清单' : 'Shared docs'}</text>
       <rect x="304" y="204" width="222" height="38" rx="2" fill="var(--chip)" stroke="var(--line)" />
       <text x="314" y="227" fill="var(--muted)" font-size="11" font-family="var(--sans)">
-        {zh ? '✓ 仅可读/改授权范围与家庭 Drop' : '✓ Scoped notes & Family Drop'}
+        {zh ? '✓ 仅可读/改授权范围与共享 Drop' : '✓ Scoped notes & Shared Drop'}
       </text>
 
       <rect x="18" y="274" width="524" height="56" rx="4" fill="var(--surface)" stroke="var(--line)" />
@@ -524,7 +524,7 @@ const ariaMap: Record<FeatureId, string> = zh
         {zh ? '纯增量迁移（无 DROP / DELETE）' : 'Additive DB migration'}
       </text>
       <text x="276" y="298" fill="var(--muted)" font-size="11.5" font-family="var(--sans)">
-        {zh ? '支持成员管理、重置口令、撤销邀请与家庭中转站' : 'Manage members, reset passphrases & revoke invites'}
+        {zh ? '支持成员管理、重置口令、撤销邀请与共享中转站' : 'Manage members, reset passphrases & revoke invites'}
       </text>
       <text x="34" y="317" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">
         {zh ? '原有个人笔记、附件、保险库与 storage.key 零改动保留' : 'Existing notes, vault & storage.key stay untouched'}

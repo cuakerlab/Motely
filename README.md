@@ -116,14 +116,15 @@ sudo xattr -cr "/Volumes/Motely/Motely.app"
 - **鉴权隔离**：v0.2.0 起强化了 MCP 会话与主账号口令的隔离边界，避免跨会话越权。
 - **安全研究友好**：为自动化研究场景提供受控的远程调用入口，而不必开放整个管理面。
 
-### 9. 家庭协作版（v1.0.0+）
-个人版之外新增**家庭空间**，让同一台服务器安全地服务几位家人，同时保持各自数据的私密边界：
+### 9. 协作空间与共享空间（v1.0.0+）
+
+个人版之外新增**协作空间**，让同一台服务器安全地服务多位成员（家人、伴侣、朋友或小团队），同时保持各自数据的私密边界：
 
 - **多成员数据隔离**：所有笔记、保险库条目、附件与中转文件都带 `owner_id`，服务端逐行校验访问权，成员之间**默认互不可见**。
-- **三档可见性**：`private`（仅自己）、`family_read`（家人可读）、`family_edit`（家人可读可改）。私密笔记（`is_locked`）**始终不参与共享**，即使标记为家人可见也不会泄露。
+- **三档可见性**：`private`（仅自己）、`family_read`（成员只读）、`family_edit`（成员可读可改）。私密笔记（`is_locked`）**始终不参与共享**，即使标记为共享也不会泄露。
 - **一次性邀请码**：管理员生成邀请（`POST /api/family/invites`），凭邀请码加入（`POST /api/family/join`）。邀请码以哈希入库（`code_hash` + 唯一索引），用过即失效。
 - **成员管理**：可修改成员角色、重置成员口令、撤销邀请与移除成员（`/api/family/members/:id`、`/api/family/invites/:id`）。
-- **家庭中转站**：中转文件同样支持 `private` / 家庭共享的可见性档位，家人之间可互传文件而不经过第三方。
+- **共享中转站**：中转文件同样支持 `private` / 共享空间的可见性档位，成员之间可互传文件而不经过第三方。
 - **按需开启**：个人版默认关闭（`family_enabled: false`），可在设置页开启后邀请成员；不启用时行为与个人版完全一致。
 
 > **升级提示**：v1.0.0 的数据库迁移为**纯增量**（新增 `users` / `family_config` / `family_invites` 表与 `owner_id` 列，无 `DROP` / `DELETE` / `RENAME`），现有笔记、附件、保险库与版本历史全部保留，`storage.key` 不会被重新生成。升级前仍建议先做一次备份。
@@ -490,7 +491,7 @@ cd apps/client/src-tauri && cargo test
 - **M6 同步与跨端 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`）、Tauri 2 移动端工程配置，以及 HarmonyOS NEXT（`apps/harmony`，ArkTS + ArkWeb + `AssetStoreKit`）原生壳工程编译就绪（尚未在真实 iOS / Android / HarmonyOS 物理设备运行联调）
 - **M7 协作与分发 ✅**：最小权限远程 MCP 协作（能力级授权与逐条吊销）、免鉴权公开分享（附件按 `sha256` 隔离、可撤销可过期）、文件中转站 Drop（全链路 SHA-256 校验、断点续传、TTL 过期）、客户端自动更新（minisign 签名校验 + 服务端 `/api/updates/*` 分发）
 - **M10 多平台与国际化 ✅**：中英双语界面（跟随系统 / 手动切换）、Linux（AppImage/deb）+ Windows（MSI/exe）+ macOS（dmg）+ Android（APK）多平台客户端发布与 `latest.json` 更新清单、GitHub Pages 官网与文档站、可选的公开演示模式
-- **M9 家庭协作版 ✅**：家庭空间多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`，私密笔记始终不共享）、一次性邀请码（哈希入库）、成员管理与家庭中转站；个人版默认关闭该能力
+- **M9 协作空间 ✅**：协作空间多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`，私密笔记始终不共享）、一次性邀请码（哈希入库）、成员管理与共享中转站；个人版默认关闭该能力
 - **M8 运维体验 ✅**：一键更新脚本体系（`deploy/update.sh` 服务端、`update-local.sh` 远端推送、`update-mac.sh` 本机自更新）、统一版本号管理（`deploy/bump-version.sh` 同步 Cargo / Web / 桌面端 / 鸿蒙端）、Linux 发布包与客户端安装包自动化流水线
 
 ---
@@ -501,9 +502,9 @@ cd apps/client/src-tauri && cargo test
 
 | 版本 | 主要内容 |
 |---|---|
-| **v1.1.1** | 中英双语（zh-CN / en-US，可跟随系统或手动切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留）；修复家庭邀请链接 origin 重复 |
+| **v1.1.1** | 中英双语（zh-CN / en-US，可跟随系统或手动切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留）；修复成员邀请链接 origin 重复 |
 | **v1.1.0** | 多平台客户端发布（Linux AppImage/deb、Windows MSI/exe、macOS dmg、Android APK）与 `latest.json` 更新清单；公开演示模式 `MOTELY_DEMO=1`；官网与文档站（GitHub Pages） |
-| **v1.0.0** | 个人版正式定版；新增**家庭协作版**：多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`）、一次性邀请码、成员管理与家庭中转站；数据库纯增量迁移，现有数据零丢失 |
+| **v1.0.0** | 个人版正式定版；新增**协作空间**：多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`）、一次性邀请码、成员管理与共享中转站；数据库纯增量迁移，现有数据零丢失 |
 | **v0.2.4** | 修复 macOS 中转站复制文件失败与分享外链预览无响应；修复公开取件页深浅色按钮错位与深色模式卡片样式 |
 | **v0.2.3** | 暗房显影灯箱；笔记与中转站双向流转；全端上传进度弹层与分享目标选择器；中转站预览修复；新增一键部署脚本 `deploy/deploy.sh`；README 补齐全部新功能说明并新增 CHANGELOG |
 | **v0.2.2** | 文件中转站 Drop（全链路 SHA-256 校验、断点续传）；移动端保存状态图标裁切修复；鸿蒙版本号补齐与外链打开修复；分享预览按钮与 Tauri 外链点击修复；CI 打包修复（含 `update.sh` 补入） |
@@ -530,13 +531,13 @@ cd apps/client/src-tauri && cargo test
 | `POST /api/drop/purge-expired` | 需登录 | 清理已过期中转文件 |
 | `GET /api/drop-share/:token` | 免鉴权 | 读取中转文件的公开分享页 |
 | `GET /api/updates/*file` | 公开只读 | 分发更新包 / 校验文件 / 签名 |
-| `GET /api/family/overview` | 需登录 | 家庭空间概览（成员、配置、统计） |
-| `GET /api/family/config` / `PATCH /api/family/config` | 需登录 | 读取 / 修改家庭空间配置 |
-| `GET /api/family/invites` | 需登录 | 列出家庭邀请 |
+| `GET /api/family/overview` | 需登录 | 协作空间概览（成员、配置、统计） |
+| `GET /api/family/config` / `PATCH /api/family/config` | 需登录 | 读取 / 修改协作空间配置 |
+| `GET /api/family/invites` | 需登录 | 列出邀请记录 |
 | `POST /api/family/invites` | 需登录 | 生成一次性邀请码 |
 | `DELETE /api/family/invites/:id` | 需登录 | 撤销邀请 |
 | `GET /api/family/invites/:id` | 免鉴权 | 加入页展示邀请信息 |
-| `POST /api/family/join` | 免鉴权 | 凭邀请码加入家庭空间 |
+| `POST /api/family/join` | 免鉴权 | 凭邀请码加入协作空间 |
 | `PATCH /api/family/members/:id` | 需登录 | 修改成员角色 / 状态 |
 | `POST /api/family/members/:id/reset-passphrase` | 需登录 | 重置指定成员口令 |
 

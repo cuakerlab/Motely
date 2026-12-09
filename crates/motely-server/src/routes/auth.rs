@@ -416,7 +416,7 @@ pub async fn login_passphrase(
     if user.status != "active" {
         return Ok((
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "该账号已被家庭管理员停用" })),
+            Json(json!({ "error": "该账号已被空间管理员停用" })),
         )
             .into_response());
     }

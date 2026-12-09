@@ -135,7 +135,7 @@ const BACKEND_ERROR_RULES: Array<[RegExp, string]> = [
   [/版本冲突|已被其他设备修改/, 'Version conflict: this note was modified elsewhere'],
   [/请求过于频繁|请稍后再试|rate limit/i, 'Too many attempts. Please wait a moment and try again'],
   [/分享链接不存在|已停止分享/, 'Share link does not exist, has expired, or was revoked'],
-  [/家庭协作.*未开启/, 'Family space is not enabled on this server'],
+  [/(?:家庭协作|协作空间).*未开启/, 'Collaboration space is not enabled on this server'],
   [/包含加密保险库引用/, 'Cannot share or collaborate on a note containing vault secret references'],
   [/网关暂时不可用/, 'Gateway temporarily unavailable, please retry'],
 ];

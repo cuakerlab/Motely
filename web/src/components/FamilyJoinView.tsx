@@ -1,6 +1,11 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, Check, Loader2, Users } from 'lucide-react';
-import { api, PublicInviteInfo } from '../api/client';
+import { useEffect, useRef, useState } from 'react';
+import { AlertCircle, ArrowRight, Check, Loader2, Users } from 'lucide-react';
+import {
+  api,
+  HttpStatusError,
+  PublicInviteInfo,
+  TunnelError,
+} from '../api/client';
 import { LanguageToggle, useI18n } from '../i18n';
 import { clearAllOfflineCache } from '../offline/offlineCache';
 import { clearAllImageCaches } from '../utils/imageCache';
@@ -14,6 +19,12 @@ const AVATAR_COLORS = [
   '#7c3aed',
   '#e11d48',
 ];
+
+interface JoinErrorState {
+  message: string;
+  detail?: string;
+  showLoginLink?: boolean;
+}
 
 interface Props {
   code: string;
@@ -31,7 +42,28 @@ export function FamilyJoinView({ code }: Props) {
   const [passphrase, setPassphrase] = useState('');
   const [confirmPassphrase, setConfirmPassphrase] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [submitErr, setSubmitErr] = useState<string | null>(null);
+  const [submitErr, setSubmitErr] = useState<JoinErrorState | null>(null);
+
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passphraseInputRef = useRef<HTMLInputElement | null>(null);
+  const confirmInputRef = useRef<HTMLInputElement | null>(null);
+  const errBoxRef = useRef<HTMLDivElement | null>(null);
+
+  const cleanUser = username.trim().toLowerCase();
+  const userValid = /^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleanUser);
+  const passLen = Array.from(passphrase).length;
+  const passReady = passLen >= 8;
+  const confirmReady = confirmPassphrase.length > 0 && confirmPassphrase === passphrase;
+
+  const clearSubmitErr = () => {
+    if (submitErr) setSubmitErr(null);
+  };
+
+  useEffect(() => {
+    if (submitErr) {
+      errBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [submitErr]);
 
   useEffect(() => {
     let active = true;
@@ -60,17 +92,60 @@ export function FamilyJoinView({ code }: Props) {
 
   const handleJoin = async () => {
     setSubmitErr(null);
-    const cleanUser = username.trim().toLowerCase();
-    if (!/^[a-z0-9][a-z0-9_-]{1,31}$/.test(cleanUser)) {
-      setSubmitErr(t('familyJoin.badUsername'));
+    if (!cleanUser) {
+      setSubmitErr({
+        message: t('familyJoin.emptyUsername'),
+        detail: 'VALIDATION_EMPTY_USERNAME',
+      });
+      usernameInputRef.current?.focus();
       return;
     }
-    if (passphrase.length < 8) {
-      setSubmitErr(t('familyJoin.shortPassphrase'));
+    if (!userValid) {
+      setSubmitErr({
+        message: t('familyJoin.badUsername'),
+        detail: 'VALIDATION_INVALID_USERNAME',
+      });
+      usernameInputRef.current?.focus();
+      return;
+    }
+    if (passLen === 0) {
+      setSubmitErr({
+        message: t('familyJoin.emptyPassphrase'),
+        detail: 'VALIDATION_EMPTY_PASSPHRASE',
+      });
+      passphraseInputRef.current?.focus();
+      return;
+    }
+    if (passLen < 8) {
+      setSubmitErr({
+        message: t('familyJoin.shortPassphraseDetail', { len: passLen }),
+        detail: `VALIDATION_PASSPHRASE_TOO_SHORT (len=${passLen}, min=8)`,
+      });
+      passphraseInputRef.current?.focus();
+      return;
+    }
+    if (passLen > 256) {
+      setSubmitErr({
+        message: t('familyJoin.longPassphrase'),
+        detail: `VALIDATION_PASSPHRASE_TOO_LONG (len=${passLen}, max=256)`,
+      });
+      passphraseInputRef.current?.focus();
+      return;
+    }
+    if (confirmPassphrase.length === 0) {
+      setSubmitErr({
+        message: t('familyJoin.emptyConfirm'),
+        detail: 'VALIDATION_EMPTY_CONFIRM',
+      });
+      confirmInputRef.current?.focus();
       return;
     }
     if (passphrase !== confirmPassphrase) {
-      setSubmitErr(t('familyJoin.passphraseMismatch'));
+      setSubmitErr({
+        message: t('familyJoin.passphraseMismatch'),
+        detail: 'VALIDATION_PASSPHRASE_MISMATCH',
+      });
+      confirmInputRef.current?.focus();
       return;
     }
 
@@ -93,9 +168,49 @@ export function FamilyJoinView({ code }: Props) {
       }
       clearAllImageCaches();
       await clearAllOfflineCache().catch(() => {});
+
+      // 注册后先验证浏览器是否成功保存登录会话 Cookie，避免盲目跳转回空白登录页
+      try {
+        const st = await api.authStatus();
+        if (!st.authenticated) {
+          setSubmitErr({
+            message: t('familyJoin.errCookieNotSaved', { username: cleanUser }),
+            detail:
+              'SESSION_COOKIE_NOT_SAVED · POST /api/family/join -> 201, GET /api/auth/status -> authenticated=false',
+            showLoginLink: true,
+          });
+          return;
+        }
+      } catch {
+        // 状态检查若遇瞬时网络抖动，保守放行跳转首页处理
+      }
+
       window.location.href = '/';
     } catch (e) {
-      setSubmitErr(e instanceof Error ? e.message : t('familyJoin.joinFailed'));
+      if (e instanceof TunnelError) {
+        setSubmitErr({
+          message: t('familyJoin.errGateway', { status: e.status }),
+          detail: `HTTP ${e.status} · ${e.message}`,
+        });
+      } else if (e instanceof HttpStatusError) {
+        setSubmitErr({
+          message: e.message || t('familyJoin.joinFailed'),
+          detail: `HTTP ${e.status} · POST /api/family/join`,
+        });
+      } else if (
+        e instanceof TypeError ||
+        (e instanceof Error && /Failed to fetch|Load failed|NetworkError/i.test(e.message))
+      ) {
+        setSubmitErr({
+          message: t('familyJoin.errNetwork'),
+          detail: `NETWORK_ERROR · ${e instanceof Error ? e.message : String(e)}`,
+        });
+      } else {
+        setSubmitErr({
+          message: e instanceof Error && e.message ? e.message : t('familyJoin.joinFailed'),
+          detail: `ERROR · ${e instanceof Error ? e.name : typeof e}`,
+        });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -141,7 +256,7 @@ export function FamilyJoinView({ code }: Props) {
           </>
         ) : (
           <>
-            <div className="k-label">// FAMILY INVITE</div>
+            <div className="k-label">{t('familyJoin.kicker')}</div>
             <h1 style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <Users size={22} style={{ color: 'var(--red)', flex: 'none' }} />
               <span>{t('familyJoin.joinTitle', { name: inviteInfo.family_name || t('auth.defaultFamilyName') })}</span>
@@ -151,21 +266,41 @@ export function FamilyJoinView({ code }: Props) {
               {inviteInfo.display_hint ? t('familyJoin.hintTag', { hint: inviteInfo.display_hint }) : ''}
             </p>
             {inviteInfo.expires_at && (
-              <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 14 }}>
+              <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 6 }}>
                 {t('familyJoin.expiresAt', { time: formatDateTime(inviteInfo.expires_at) })}
               </div>
             )}
 
+            <div className="auth-guide">
+              <div className="auth-guide-title">{t('familyJoin.guideTitle')}</div>
+              <ol className="auth-guide-list">
+                <li>{t('familyJoin.guideStep1')}</li>
+                <li>{t('familyJoin.guideStep2')}</li>
+                <li>{t('familyJoin.guideStep3')}</li>
+              </ol>
+            </div>
+
             <label className="auth-field">
               <span className="auth-field-lbl">
                 <span>{t('familyJoin.usernameLabel')}</span>
-                <span>{t('familyJoin.usernameHint')}</span>
+                <span className={cleanUser ? (userValid ? 'auth-hint-ok' : 'auth-hint-warn') : ''}>
+                  {cleanUser
+                    ? userValid
+                      ? t('familyJoin.usernameOk')
+                      : t('familyJoin.usernameInvalid')
+                    : t('familyJoin.usernameHint')}
+                </span>
               </span>
               <input
+                ref={usernameInputRef}
                 className="auth-input"
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  clearSubmitErr();
+                }}
                 placeholder={t('familyJoin.usernamePlaceholder')}
+                autoComplete="username"
                 autoFocus
                 spellCheck={false}
                 autoCapitalize="none"
@@ -180,7 +315,10 @@ export function FamilyJoinView({ code }: Props) {
               <input
                 className="auth-input"
                 value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  clearSubmitErr();
+                }}
                 placeholder={t('familyJoin.displayNamePlaceholder')}
                 maxLength={32}
               />
@@ -209,39 +347,78 @@ export function FamilyJoinView({ code }: Props) {
             <label className="auth-field">
               <span className="auth-field-lbl">
                 <span>{t('familyJoin.setPassphrase')}</span>
-                <span>{t('familyJoin.min8')}</span>
+                <span className={passLen > 0 ? (passReady ? 'auth-hint-ok' : 'auth-hint-warn') : ''}>
+                  {passLen === 0
+                    ? t('familyJoin.min8')
+                    : passReady
+                      ? t('familyJoin.passReady', { len: passLen })
+                      : t('familyJoin.passNeedMore', { remain: 8 - passLen })}
+                </span>
               </span>
               <input
+                ref={passphraseInputRef}
                 className="auth-input"
                 type="password"
                 value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
+                onChange={(e) => {
+                  setPassphrase(e.target.value);
+                  clearSubmitErr();
+                }}
                 placeholder={t('familyJoin.passphrasePlaceholder')}
+                autoComplete="new-password"
               />
             </label>
 
             <label className="auth-field">
               <span className="auth-field-lbl">
                 <span>{t('familyJoin.confirmPassphrase')}</span>
+                {confirmPassphrase.length > 0 && (
+                  <span className={confirmReady ? 'auth-hint-ok' : 'auth-hint-warn'}>
+                    {confirmReady ? t('familyJoin.confirmMatch') : t('familyJoin.confirmMismatch')}
+                  </span>
+                )}
               </span>
               <input
+                ref={confirmInputRef}
                 className="auth-input"
                 type="password"
                 value={confirmPassphrase}
-                onChange={(e) => setConfirmPassphrase(e.target.value)}
+                onChange={(e) => {
+                  setConfirmPassphrase(e.target.value);
+                  clearSubmitErr();
+                }}
                 placeholder={t('familyJoin.confirmPlaceholder')}
+                autoComplete="new-password"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleJoin();
                 }}
               />
             </label>
 
-            {submitErr && <div className="auth-err">{submitErr}</div>}
+            {submitErr && (
+              <div ref={errBoxRef} className="auth-err-box" role="alert">
+                <div className="auth-err-title">
+                  <AlertCircle size={15} style={{ flex: 'none' }} />
+                  <span>{t('familyJoin.errTitle')}</span>
+                </div>
+                <div className="auth-err-msg">{submitErr.message}</div>
+                {submitErr.detail && (
+                  <div className="auth-err-detail">
+                    {t('familyJoin.errDebugLabel', { detail: submitErr.detail })}
+                  </div>
+                )}
+                {submitErr.showLoginLink && (
+                  <div className="auth-err-action">
+                    <a href="/">{t('familyJoin.goLoginNow')}</a>
+                  </div>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
               className={`btn-red auth-btn${submitting ? ' is-busy' : ''}`}
-              disabled={submitting || !username.trim() || !passphrase}
+              disabled={submitting}
               onClick={() => void handleJoin()}
             >
               {submitting ? (

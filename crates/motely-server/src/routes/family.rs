@@ -37,7 +37,7 @@ fn map_auth_err(err: AuthError) -> ApiError {
 fn require_owner(session: &AuthedSession) -> Result<(), ApiError> {
     if !session.is_owner() {
         return Err(ApiError(CoreError::Forbidden(
-            "仅家庭管理员（Owner）可执行此操作".into(),
+            "仅空间管理员（Owner）可执行此操作".into(),
         )));
     }
     Ok(())
@@ -60,7 +60,7 @@ pub async fn get_public_invite(
     if !cfg.enabled {
         return Ok((
             StatusCode::NOT_FOUND,
-            Json(json!({ "valid": false, "error": "当前实例未开启家庭协作模式" })),
+            Json(json!({ "valid": false, "error": "当前实例未开启协作空间模式" })),
         )
             .into_response());
     }
@@ -123,7 +123,7 @@ pub async fn join_family(
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let cfg = get_family_config(db.conn()).map_err(map_auth_err)?;
         if !cfg.enabled {
-            return Err(CoreError::Forbidden("当前实例未开启家庭协作模式".into()).into());
+            return Err(CoreError::Forbidden("当前实例未开启协作空间模式".into()).into());
         }
         let user = match accept_family_invite(
             db.conn(),
@@ -155,7 +155,7 @@ pub async fn join_family(
         let _ = record_audit_for_user(
             db.conn(),
             Some(&user.id),
-            &format!("家庭成员加入: {} (@{})", user.display_name, user.username),
+            &format!("协作成员加入: {} (@{})", user.display_name, user.username),
             Some(&dev_id),
             Some(&ip),
             true,
@@ -257,7 +257,7 @@ pub async fn patch_family_config(
         db.conn(),
         Some(&session.user_id),
         &format!(
-            "更新家庭空间配置（{}，{}）",
+            "更新协作空间配置（{}，{}）",
             if cfg.enabled { "已开启" } else { "已关闭" },
             cfg.family_name
         ),
@@ -307,7 +307,7 @@ pub async fn post_family_invite(
             .map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let cfg = get_family_config(db.conn()).map_err(map_auth_err)?;
         if !cfg.enabled {
-            return Err(CoreError::InvalidInput("请先开启家庭协作模式后再生成邀请".into()).into());
+            return Err(CoreError::InvalidInput("请先开启协作空间后再生成邀请".into()).into());
         }
         let res = create_family_invite(db.conn(), &session.user_id, &req.display_hint, ttl_hours)
             .map_err(map_auth_err)?;
@@ -315,7 +315,7 @@ pub async fn post_family_invite(
             db.conn(),
             Some(&session.user_id),
             &format!(
-                "创建家庭成员邀请（备注: {}）",
+                "创建协作成员邀请（备注: {}）",
                 if res.0.display_hint.is_empty() {
                     "无"
                 } else {
@@ -363,7 +363,7 @@ pub async fn delete_family_invite(
     let _ = record_audit_for_user(
         db.conn(),
         Some(&session.user_id),
-        &format!("撤销家庭邀请: {id}"),
+        &format!("撤销协作空间邀请: {id}"),
         Some(&session.device_id),
         Some(&ip),
         true,
@@ -391,7 +391,7 @@ pub async fn patch_family_member(
         .into());
     }
     if id == OWNER_USER_ID || id == session.user_id {
-        return Err(CoreError::InvalidInput("不能停用家庭管理员账号本身".into()).into());
+        return Err(CoreError::InvalidInput("不能停用空间管理员账号本身".into()).into());
     }
     let ip = client_ip(&headers);
     let db = st
@@ -404,7 +404,7 @@ pub async fn patch_family_member(
         db.conn(),
         Some(&session.user_id),
         &format!(
-            "变更家庭成员状态: @{} -> {}",
+            "变更协作成员状态: @{} -> {}",
             updated.username, updated.status
         ),
         Some(&session.device_id),

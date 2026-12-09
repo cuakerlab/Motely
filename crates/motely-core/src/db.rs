@@ -366,7 +366,7 @@ impl Database {
             CREATE TABLE IF NOT EXISTS family_config (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 enabled INTEGER NOT NULL DEFAULT 0,
-                family_name TEXT NOT NULL DEFAULT '家庭空间',
+                family_name TEXT NOT NULL DEFAULT '协作空间',
                 updated_at INTEGER NOT NULL
             );
 
@@ -424,7 +424,7 @@ impl Database {
             ("work", "工作", 1, "personal"),
             ("life", "生活", 2, "personal"),
             ("read", "阅读", 3, "personal"),
-            ("family", "家庭共享", 90, "family"),
+            ("family", "共享空间", 90, "family"),
         ];
         for (id, name, sort, scope) in defaults {
             self.conn.execute(
@@ -440,7 +440,7 @@ impl Database {
         // 初始化家庭配置（默认关闭，保持个人版体验 100% 一致）
         let now = Utc::now().timestamp_millis();
         self.conn.execute(
-            "INSERT OR IGNORE INTO family_config (id, enabled, family_name, updated_at) VALUES (1, 0, '家庭空间', ?1)",
+            "INSERT OR IGNORE INTO family_config (id, enabled, family_name, updated_at) VALUES (1, 0, '协作空间', ?1)",
             params![now],
         )?;
 

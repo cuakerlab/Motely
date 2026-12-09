@@ -1055,7 +1055,7 @@ pub async fn purge_expired_drop(
     Extension(session): Extension<AuthedSession>,
 ) -> Result<impl IntoResponse, ApiError> {
     if !session.is_owner() {
-        return Err(CoreError::Forbidden("仅家庭管理员可执行过期文件清理".into()).into());
+        return Err(CoreError::Forbidden("仅空间管理员可执行过期文件清理".into()).into());
     }
     let core = st.core.clone();
     let purged = tokio::task::spawn_blocking(move || core.purge_expired_drop_files())
@@ -1253,7 +1253,7 @@ pub async fn create_drop_share(
     let info = tokio::task::spawn_blocking(move || -> Result<DropShareInfo, CoreError> {
         let drop = core.get_drop_file_for_user(&uid, &file_id)?;
         if !(drop.owner_id == uid || (is_owner && drop.visibility == "family")) {
-            return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可签发该中转文件提取链接".into()));
+            return Err(CoreError::Forbidden("仅上传者本人或空间管理员可签发该中转文件提取链接".into()));
         }
         let now = Utc::now().timestamp_millis();
         let ttl_hours = req.ttl_hours.unwrap_or(24).clamp(1, 24 * 365);
@@ -1302,7 +1302,7 @@ pub async fn revoke_drop_share(
     tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
         let drop = core.get_drop_file_for_user(&uid, &file_id)?;
         if !(drop.owner_id == uid || (is_owner && drop.visibility == "family")) {
-            return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可撤销该中转文件提取链接".into()));
+            return Err(CoreError::Forbidden("仅上传者本人或空间管理员可撤销该中转文件提取链接".into()));
         }
         let now = Utc::now().timestamp_millis();
         let db = core.db().lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;

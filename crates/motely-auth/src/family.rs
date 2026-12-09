@@ -132,7 +132,7 @@ pub fn get_family_config(conn: &Connection) -> Result<FamilyConfig, AuthError> {
         Ok(cfg) => Ok(cfg),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(FamilyConfig {
             enabled: false,
-            family_name: "家庭空间".to_string(),
+            family_name: "协作空间".to_string(),
             updated_at: 0,
         }),
         Err(e) => Err(AuthError::Db(e)),
@@ -247,7 +247,7 @@ pub fn find_user_for_login(
     let active_cnt = count_active_users(conn)?;
     if active_cnt > 1 {
         return Err(AuthError::InvalidInput(
-            "当前已加入多位家庭成员，请先选择或输入您的账号名".into(),
+            "当前已加入多位协作成员，请先选择或输入您的账号名".into(),
         ));
     }
     match get_user_by_id(conn, OWNER_USER_ID)? {
@@ -472,7 +472,7 @@ pub fn accept_family_invite(
 ) -> Result<PublicUserInfo, AuthError> {
     let cfg = get_family_config(conn)?;
     if !cfg.enabled {
-        return Err(AuthError::InvalidInput("家庭空间尚未开启".into()));
+        return Err(AuthError::InvalidInput("协作空间尚未开启".into()));
     }
     let clean_username = validate_username(username)?;
     let clean_display = display_name.trim();

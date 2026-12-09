@@ -857,7 +857,7 @@ impl MotelyCore {
             return Err(CoreError::NotFound(format!("中转文件不存在: {id}")));
         }
         if !can_modify_drop(user_id, is_owner, &existing) {
-            return Err(CoreError::Forbidden("无权修改其他成员的家庭中转文件".into()));
+            return Err(CoreError::Forbidden("无权修改其他成员的共享中转文件".into()));
         }
 
         let next_vis = match input.visibility.as_deref() {
@@ -929,7 +929,7 @@ impl MotelyCore {
                 return Ok(false);
             }
             if !can_modify_drop(user_id, is_owner, &existing) {
-                return Err(CoreError::Forbidden("仅上传者本人或家庭管理员可删除此中转文件".into()));
+                return Err(CoreError::Forbidden("仅上传者本人或空间管理员可删除此中转文件".into()));
             }
             db.conn().execute("DELETE FROM drop_files WHERE id = ?1", params![id])?
         };

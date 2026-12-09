@@ -337,7 +337,7 @@ pub fn reset_content(core: &MotelyCore) -> Result<(), DemoError> {
         )?;
         let now = Utc::now().timestamp_millis();
         tx.execute(
-            "UPDATE family_config SET enabled = 0, family_name = '家庭空间', updated_at = ?1 WHERE id = 1",
+            "UPDATE family_config SET enabled = 0, family_name = '协作空间', updated_at = ?1 WHERE id = 1",
             params![now],
         )?;
         let _codes = generate_and_store_recovery_codes_for_user(&tx, OWNER_USER_ID, 10)?;

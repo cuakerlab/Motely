@@ -779,7 +779,7 @@ impl MotelyCore {
             return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
         }
         if !can_edit_note(&owner_id, &cur_visibility, is_locked, user_id) {
-            return Err(CoreError::Forbidden("该笔记为家庭只读共享，仅作者可编辑".into()));
+            return Err(CoreError::Forbidden("该笔记为共享只读，仅作者可编辑".into()));
         }
         if owner_id != user_id && contains_secret_ref(&cur_body) {
             return Err(CoreError::Forbidden(
@@ -794,7 +794,7 @@ impl MotelyCore {
             }
             if is_locked && validated != "private" {
                 return Err(CoreError::InvalidInput(
-                    "已上锁的 E2EE 私密笔记不能设为家庭共享".into(),
+                    "已上锁的 E2EE 私密笔记不能设为共享空间可见".into(),
                 ));
             }
         }
@@ -1194,7 +1194,7 @@ impl MotelyCore {
                 return Err(CoreError::NotFound(format!("笔记不存在: {note_id}")));
             }
             if !can_edit_note(&owner_id, &visibility, is_locked, user_id) {
-                return Err(CoreError::Forbidden("该笔记为家庭只读共享，无权恢复历史版本".into()));
+                return Err(CoreError::Forbidden("该笔记为共享只读，无权恢复历史版本".into()));
             }
             db.conn()
                 .query_row(

@@ -262,13 +262,13 @@ export const copy: Record<'zh' | 'en', Copy> = {
     heroKicker: '开源加密笔记本 · MIT · 单二进制自托管',
     heroTitle: '数据留在家里的\n私人加密笔记与金库。',
     heroLead:
-      'Motely（私笺）不是公共云笔记，也没有复杂臃肿的团队流程。一个 Rust 单二进制搞定「写 · 收 · 藏 · 找」：Markdown 书写、加密附件与跨端文件中转、零知识密码保险库、中文全文检索。默认专为你一人使用，也支持按需开启家庭空间。',
+      'Motely（私笺）不是公共云笔记，也没有复杂臃肿的团队流程。一个 Rust 单二进制搞定「写 · 收 · 藏 · 找」：Markdown 书写、加密附件与跨端文件中转、零知识密码保险库、中文全文检索。默认专为你一人使用，也支持按需开启协作空间。',
     heroPrimary: '试用演示',
     heroSecondary: '查看部署流程',
     shotAlt: 'Motely Web 客户端的笔记工作区：左侧笔记本，中间笔记列表，右侧打开的 Markdown 笔记',
     shotCaption: 'Web 客户端真实界面 · 支持中英双语与深浅色主题',
     values: [
-      { n: '01', title: '一库侍一主', body: '默认只为一个人服务；家庭空间按需开启，上锁私密笔记永远不参与共享。' },
+      { n: '01', title: '一库侍一主', body: '默认只为一个人服务；协作空间按需开启，上锁私密笔记永远不参与共享。' },
       { n: '02', title: '单二进制落盘', body: '后端为单个 Rust 程序，笔记、附件与密钥全部收敛在一个 data/ 目录，无需外部数据库。' },
       { n: '03', title: '双层真加密', body: 'SQLCipher 全库 + 分块 AES-256-GCM 落盘；保险库与上锁笔记在浏览器本地端到端加密。' },
       { n: '04', title: '无状态公网入口', body: '推荐数据留在家里软路由或 NAS，公网 VPS 仅跑反代和加密隧道，不存任何笔记和密钥。' },
@@ -282,7 +282,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
     ],
     featuresKicker: '核心功能全景',
     featuresTitle: '每一项能力，都围绕私密、好用与可控设计。',
-    featuresLead: '不堆叠噱头功能。下面 8 个模块覆盖日常写作、检索、密码保管、跨端传输、分享与家庭协同的完整闭环。',
+    featuresLead: '不堆叠噱头功能。下面 8 个模块覆盖日常写作、检索、密码保管、跨端传输、分享与多成员协同的完整闭环。',
     features: [
       {
         id: 'markdown',
@@ -366,12 +366,12 @@ export const copy: Record<'zh' | 'en', Copy> = {
       {
         id: 'family',
         n: '07',
-        eyebrow: '个人优先 · 家庭空间',
-        title: '默认只服务你一人；需要时也能安全共享给家人',
-        body: '个人版默认关闭家庭模式，保持极简纯粹。开启家庭空间后，同一台主机上的多成员数据按 owner_id 逐行严格隔离，既能把家庭账本、旅行攻略设为共享，又守住各自私密内容。',
+        eyebrow: '个人优先 · 协作空间',
+        title: '默认只服务你一人；需要时也能安全开启协作空间',
+        body: '个人版默认关闭多成员模式，保持极简纯粹。开启协作空间后，同一台主机上可服务伴侣、家人、朋友或小团队，数据按 owner_id 逐行严格隔离，既能在共享空间协作记录，又守住各自私密内容。',
         points: [
-          '三档可见性：private（仅自己）/ family_read（家人可读）/ family_edit（家人可改）',
-          '已上锁的私密笔记始终不参与共享；家庭中转站支持成员间安全互传',
+          '三档可见性：private（仅自己）/ family_read（成员只读）/ family_edit（成员可改）',
+          '已上锁的私密笔记始终不参与共享；共享中转站支持成员间安全互传',
           '管理员生成一次性哈希邀请码（code_hash），用过即焚，支持重置口令与移除成员',
         ],
         diagramCaption: '图 07 · owner_id 行级隔离、三档可见性与一次性邀请码',
@@ -578,13 +578,13 @@ export const copy: Record<'zh' | 'en', Copy> = {
     heroKicker: 'Open source · MIT · Single-binary self-hosted',
     heroTitle: 'Private, encrypted notes\nthat stay at home.',
     heroLead:
-      'Motely is not a bloated team cloud wiki. One single Rust binary does four jobs well: Markdown writing, encrypted files & Drop transfer, a zero-knowledge password vault, and CJK full-text search. Single-owner by default, with optional family spaces when needed.',
+      'Motely is not a bloated team cloud wiki. One single Rust binary does four jobs well: Markdown writing, encrypted files & Drop transfer, a zero-knowledge password vault, and CJK full-text search. Single-owner by default, with optional collaboration spaces when needed.',
     heroPrimary: 'Try live demo',
     heroSecondary: 'See deploy flow',
     shotAlt: 'Motely web client workspace: notebooks on the left, a note list in the middle, and an open Markdown note on the right',
     shotCaption: 'Real web client · bilingual zh/en UI & light/dark themes',
     values: [
-      { n: '01', title: 'Single-owner first', body: 'Built for one person by default. Family space stays off until enabled, and locked notes never share.' },
+      { n: '01', title: 'Single-owner first', body: 'Built for one person by default. Collaboration space stays off until enabled, and locked notes never share.' },
       { n: '02', title: 'One binary & folder', body: 'Single Rust server binary with all notes, attachments, and keys inside one data/ directory—no external DB.' },
       { n: '03', title: 'Layered encryption', body: 'SQLCipher full DB + chunked AES-256-GCM at rest, plus browser-side E2EE for the vault and locked notes.' },
       { n: '04', title: 'Stateless public edge', body: 'Keep your data on a home NAS or mini-PC; a tiny public VPS only terminates HTTPS and forwards a TLS tunnel.' },
@@ -682,12 +682,12 @@ export const copy: Record<'zh' | 'en', Copy> = {
       {
         id: 'family',
         n: '07',
-        eyebrow: 'Personal first · Family space',
-        title: 'Private by default; flip on Family Space to share one server',
-        body: 'Family mode is disabled by default so personal setups stay dead simple. Turn it on when needed to host family members on one box—every row is checked by owner_id, and locked notes never leave your hands.',
+        eyebrow: 'Personal first · Collaboration space',
+        title: 'Private by default; flip on Collaboration Space to share one server',
+        body: 'Collaboration mode is disabled by default so personal setups stay dead simple. Turn it on anytime to host partners, family, friends, or a small team on one box—every row is checked by owner_id, and locked notes never leave your hands.',
         points: [
           'Three visibility levels: private, family_read, and family_edit',
-          'One-time hashed invite codes (code_hash), member management, and family Drop transfers',
+          'One-time hashed invite codes (code_hash), member management, and Shared Drop transfers',
           'Purely additive database migration—existing personal notes and keys stay untouched',
         ],
         diagramCaption: 'Fig 07 · Row-level owner_id isolation, visibility tiers, and one-time invites',

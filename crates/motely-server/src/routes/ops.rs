@@ -22,7 +22,7 @@ use crate::routes::{ApiError, AppState};
 fn require_owner(session: &AuthedSession) -> Result<(), ApiError> {
     if !session.is_owner() {
         return Err(ApiError(CoreError::Forbidden(
-            "仅家庭管理员可执行系统维护或全量备份操作".into(),
+            "仅空间管理员可执行系统维护或全量备份操作".into(),
         )));
     }
     Ok(())

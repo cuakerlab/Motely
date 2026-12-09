@@ -639,7 +639,7 @@ function throwHttpError(status: number, text: string, notifyAuth = true): never 
 }
 
 /** 携带 HTTP 状态码的业务错误：用于区分「可重试的网关错误」与「业务错误」 */
-class HttpStatusError extends Error {
+export class HttpStatusError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -653,7 +653,7 @@ class HttpStatusError extends Error {
  * 此刻正在传输的请求会被网关回 502（连接被 reset）。
  * 这类错误是可恢复的：隧道一般 2~3 秒即可重连，客户端退避重试即可成功。
  */
-class TunnelError extends Error {
+export class TunnelError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
