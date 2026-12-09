@@ -1015,7 +1015,9 @@ export function SettingsView({
                     </div>
                     {familyOverview.invites.map((inv) => {
                       const used = Boolean(inv.used_by);
-                      const expired = !used && inv.expires_at <= Math.floor(Date.now() / 1000);
+                      const expiresAtMs =
+                        inv.expires_at < 1e12 ? inv.expires_at * 1000 : inv.expires_at;
+                      const expired = !used && expiresAtMs <= Date.now();
                       return (
                         <div key={inv.id} className="fam-invite-row">
                           <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
@@ -1025,7 +1027,7 @@ export function SettingsView({
                             {used ? t('settings.fam.invUsed') : expired ? t('settings.fam.invExpired') : t('settings.fam.invPending')}
                           </span>
                           <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', flex: 1 }}>
-                            {t('settings.fam.invExpiresAt', { time: formatDateTime(inv.expires_at * 1000) })}
+                            {t('settings.fam.invExpiresAt', { time: formatDateTime(expiresAtMs) })}
                           </span>
                           {!used && (
                             <button
