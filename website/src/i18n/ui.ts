@@ -2,8 +2,6 @@ export const repoUrl = 'https://github.com/cuakerlab/Motely';
 export const releasesUrl = 'https://github.com/cuakerlab/Motely/releases';
 export const releaseTagUrl = 'https://github.com/cuakerlab/Motely/releases/tag/v1.1.1';
 export const licenseUrl = 'https://github.com/cuakerlab/Motely/blob/main/LICENSE';
-export const afdianUrl = 'https://ifdian.net/a/cuakerlab';
-export const readmeUrl = 'https://github.com/cuakerlab/Motely/blob/main/README.md';
 export const harmonyUrl = 'https://github.com/cuakerlab/Motely/blob/main/apps/harmony/README.md';
 export const clientRepoUrl = 'https://github.com/cuakerlab/Motely/tree/main/apps/client';
 
@@ -23,35 +21,35 @@ export interface LinkItem {
   external?: boolean;
 }
 
-export interface FlowStep {
-  title: string;
-  sub: string;
-}
+export type FeatureId =
+  | 'markdown'
+  | 'search'
+  | 'vault'
+  | 'drop'
+  | 'share'
+  | 'sync'
+  | 'family'
+  | 'backup';
 
-export interface Highlight {
-  id: string;
-  kicker: string;
+export interface FeatureItem {
+  id: FeatureId;
+  n: string;
+  eyebrow: string;
   title: string;
   body: string;
-  flow: FlowStep[];
-  points?: string[];
-  aside?: string;
+  points: string[];
+  diagramCaption: string;
+  tokens?: string[];
 }
 
-export interface Snippet {
-  id: string;
+export interface DeployMethod {
+  id: 'frp' | 'linux' | 'macos' | 'docker';
   label: string;
-  code: string;
-}
-
-export interface ServerPlatform {
-  id: string;
-  role: string;
-  name: string;
+  badge?: string;
   summary: string;
-  note: string;
-  snippets: Snippet[];
-  links: LinkItem[];
+  fileLabel: string;
+  code: string;
+  tip: string;
 }
 
 export interface ClientFile {
@@ -89,6 +87,8 @@ export interface Copy {
   menuClose: string;
   nav: LinkItem[];
   demo: string;
+  demoTodo: string;
+  demoHint: string;
   source: string;
   themeToDark: string;
   themeToLight: string;
@@ -96,19 +96,23 @@ export interface Copy {
   heroTitle: string;
   heroLead: string;
   heroPrimary: string;
-  heroDownload: string;
-  heroDeploy: string;
-  heroPoints: { title: string; body: string }[];
+  heroSecondary: string;
   shotAlt: string;
   shotCaption: string;
-  shotBadge: string;
-  highlightsKicker: string;
-  highlightsTitle: string;
-  highlightsLead: string;
-  highlights: Highlight[];
-  moreKicker: string;
-  moreTitle: string;
-  more: { title: string; body: string }[];
+  values: { n: string; title: string; body: string }[];
+  verbsLabel: string;
+  verbs: { word: string; sub: string }[];
+  featuresKicker: string;
+  featuresTitle: string;
+  featuresLead: string;
+  features: FeatureItem[];
+  previewKicker: string;
+  previewTitle: string;
+  previewLead: string;
+  darkAlt: string;
+  darkCaption: string;
+  phoneAlt: string;
+  phoneCaption: string;
   securityKicker: string;
   securityTitle: string;
   securityLead: string;
@@ -117,24 +121,22 @@ export interface Copy {
   arch: { zone: string; title: string; body: string }[];
   honestTitle: string;
   honest: string[];
-  serverKicker: string;
-  serverTitle: string;
-  serverLead: string;
-  servers: ServerPlatform[];
+  hostKicker: string;
+  hostTitle: string;
+  hostBody: string;
+  deployFlowTitle: string;
+  deployFlowLead: string;
+  deployMethodsLabel: string;
+  deployMethods: DeployMethod[];
   copyLabel: string;
   copiedLabel: string;
+  hostLinks: LinkItem[];
   downloadKicker: string;
   downloadTitle: string;
   downloadLead: string;
   releaseTagLabel: string;
   releaseAllLabel: string;
   clients: ClientPlatform[];
-  webKicker: string;
-  webTitle: string;
-  webBody: string;
-  webDemo: string;
-  phoneAlt: string;
-  phoneCaption: string;
   deferred: DeferredClient[];
   downloadNote: string;
   ossKicker: string;
@@ -142,33 +144,64 @@ export interface Copy {
   ossBody: string;
   ossStar: string;
   ossMeta: string[];
-  sponsorKicker: string;
-  sponsorTitle: string;
-  sponsorLead: string;
-  sponsorCta: string;
-  sponsorHost: string;
   footerBlurb: string;
   footerColumns: { title: string; links: LinkItem[] }[];
   copyright: string;
 }
 
 const navZh: LinkItem[] = [
-  { href: '#highlights', label: '能力' },
-  { href: '#security', label: '安全' },
-  { href: '#server', label: '服务端' },
-  { href: '#download', label: '客户端' },
-  { href: afdianUrl, label: '爱发电', external: true },
+  { href: '#features', label: '核心功能' },
+  { href: '#security', label: '安全架构' },
+  { href: '#deploy', label: '部署流程' },
+  { href: '#download', label: '多端下载' },
 ];
 
 const navEn: LinkItem[] = [
-  { href: '#highlights', label: 'Product' },
+  { href: '#features', label: 'Features' },
   { href: '#security', label: 'Security' },
-  { href: '#server', label: 'Server' },
-  { href: '#download', label: 'Clients' },
-  { href: afdianUrl, label: 'Afdian', external: true },
+  { href: '#deploy', label: 'Deploy' },
+  { href: '#download', label: 'Download' },
 ];
 
-const macSnippetZh = `# Mac mini / launchd
+const frpCodeZh = `# 第 1 步：在公网 VPS 执行，向导选 1) 公网 VPS 服务端（自动配 Caddy HTTPS + frps）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# 第 2 步：在家里内网 Linux 设备执行，向导选 2) 家里内网电脑（顺带安装 Motely 与每日热备）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# 后续一键升级（自动备份 -> 替换 -> 健康检查 -> 失败自动回滚）
+sudo motely-update`;
+
+const frpCodeEn = `# Step 1: On the public VPS, choose 1) Public VPS server (sets up Caddy HTTPS + frps)
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# Step 2: On your home Linux box, choose 2) Home LAN machine (also installs Motely & daily backup)
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# Later one-command upgrade (auto-backup -> swap -> health check -> rollback on failure)
+sudo motely-update`;
+
+const linuxCodeZh = `# 交互式安装向导（支持 Debian/Ubuntu/RHEL/Rocky/Fedora/openSUSE，amd64 & arm64）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh
+
+# 国内服务器加速访问 GitHub 可附加代理前缀
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- --github-proxy https://ghfast.top/
+
+# 后续一键升级与运维
+sudo motely-update --check
+sudo motely-update`;
+
+const linuxCodeEn = `# Interactive installer (Debian/Ubuntu/RHEL/Rocky/Fedora/openSUSE, amd64 & arm64)
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh
+
+# Optional mirror prefix if GitHub access is slow
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh -s -- --github-proxy https://ghfast.top/
+
+# Check for updates & upgrade with automatic rollback
+sudo motely-update --check
+sudo motely-update`;
+
+const macCodeZh = `# Mac mini / launchd
 # 拉取最新代码 → 构建 → 签名 → 部署 → 重启 → 健康检查 → 失败自动回滚
 ./deploy/deploy.sh
 
@@ -179,7 +212,7 @@ motely-deploy
 ./deploy/deploy.sh --status
 ./deploy/deploy.sh --backup-only`;
 
-const macSnippetEn = `# Mac mini / launchd
+const macCodeEn = `# Mac mini / launchd
 # pull → build → sign → deploy → restart → health check → roll back on failure
 ./deploy/deploy.sh
 
@@ -190,46 +223,19 @@ motely-deploy
 ./deploy/deploy.sh --status
 ./deploy/deploy.sh --backup-only`;
 
-const linuxInstallZh = `# Debian / Ubuntu / RHEL / Alma / Rocky / Fedora / openSUSE
-# x86_64 与 arm64。不必预先安装 Rust、Node.js 或 Docker
-curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh`;
-
-const linuxInstallEn = `# Debian / Ubuntu / RHEL / Alma / Rocky / Fedora / openSUSE
-# x86_64 and arm64. Rust, Node.js, and Docker are not required
-curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh`;
-
-const linuxDockerZh = `cd deploy
-# 默认只监听 127.0.0.1:8080，数据在命名卷 motely_data
+const dockerCodeZh = `cd deploy
+# 默认仅监听 127.0.0.1:8080，数据持久化在命名卷 motely_data
 MOTELY_DOMAIN=notes.example.com docker compose up -d --build
 
-# 同时启动内置 Caddy，自动签发 HTTPS 证书
+# 同时启动内置 Caddy 自动签发 HTTPS 证书
 MOTELY_DOMAIN=notes.example.com docker compose --profile caddy up -d --build`;
 
-const linuxDockerEn = `cd deploy
-# Listens on 127.0.0.1:8080 by default. Data stays in the motely_data volume.
+const dockerCodeEn = `cd deploy
+# Listens on 127.0.0.1:8080 by default; data lives in the motely_data named volume
 MOTELY_DOMAIN=notes.example.com docker compose up -d --build
 
-# Also start the bundled Caddy service and issue an HTTPS certificate.
+# Also start bundled Caddy to issue HTTPS certificates automatically
 MOTELY_DOMAIN=notes.example.com docker compose --profile caddy up -d --build`;
-
-const linuxFrpZh = `# 公网 VPS 与家里的 Linux 各执行一次，在向导里选择对应角色
-# VPS 安全组只放行 80 / 443 / 7000，不要放行 8080 或 18080
-curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh`;
-
-const linuxFrpEn = `# Run once on the public VPS and once on the Linux machine at home.
-# Open 80, 443, and 7000 on the VPS. Do not open 8080 or 18080.
-curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh`;
-
-const serverLinksMac: LinkItem[] = [
-  { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/deploy.sh', label: 'deploy.sh', external: true },
-  { href: `${readmeUrl}#部署方案`, label: 'README', external: true },
-];
-
-const serverLinksLinux: LinkItem[] = [
-  { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/install.sh', label: 'install.sh', external: true },
-  { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/docker-compose.yml', label: 'docker-compose.yml', external: true },
-  { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: 'FRP_DEPLOY.md', external: true },
-];
 
 export const copy: Record<'zh' | 'en', Copy> = {
   zh: {
@@ -240,218 +246,244 @@ export const copy: Record<'zh' | 'en', Copy> = {
     switchHref: 'en/',
     switchLabel: 'EN',
     switchAria: '切换到英文',
-    title: 'Motely — 自托管私人笔记，AI 只拿到最小权限',
+    title: 'Motely — 数据留在家里的私人加密笔记与密码金库',
     description:
-      'Motely 是开源的自托管私人笔记。远程 MCP 让 AI 按最小权限速记，公开分享免登录，家庭空间可按需打开。SQLCipher 落盘，保险库在客户端零知识加密。数据留在你自己的服务器上。',
+      'Motely（私笺）是开源自托管加密笔记本。专注写（Markdown）、收（加密附件与文件中转）、藏（零知识密码保险库）、找（中文全文检索），主推家里内网存数据 + 公网无状态穿透。',
     skip: '跳到正文',
     menuOpen: '打开菜单',
     menuClose: '关闭菜单',
     nav: navZh,
     demo: '试用演示',
+    demoTodo: '试用演示 · TODO',
+    demoHint: '演示地址还没定。在 website/site.config.ts 设置 demoUrl。',
     source: '源码',
     themeToDark: '深色',
     themeToLight: '浅色',
-    heroKicker: '开源私人笔记 · MIT · 自托管',
-    heroTitle: '自己的笔记服务器。\nAI 只写你允许的笔记。',
+    heroKicker: '开源加密笔记本 · MIT · 单二进制自托管',
+    heroTitle: '数据留在家里的\n私人加密笔记与金库。',
     heroLead:
-      'Motely 是自托管的私人笔记。服务端跑在你自己的 Mac 或 Linux 上，客户端用来读和写。远程 MCP 只给 AI 最小权限，可以速记进库，却拿不到主口令。需要给人看时发一条免登录链接。家庭空间默认关着，上锁的笔记不参与共享。',
+      'Motely（私笺）不是公共云笔记，也没有复杂臃肿的团队流程。一个 Rust 单二进制搞定「写 · 收 · 藏 · 找」：Markdown 书写、加密附件与跨端文件中转、零知识密码保险库、中文全文检索。默认专为你一人使用，也支持按需开启家庭空间。',
     heroPrimary: '试用演示',
-    heroDownload: '下载客户端',
-    heroDeploy: '部署服务端',
-    heroPoints: [
-      { title: 'MCP 速记', body: 'AI 写笔记，不拿主口令' },
-      { title: '公开分享', body: '读者免登录，附件按 sha256' },
-      { title: '家庭空间', body: '按需打开，上锁笔记不共享' },
-      { title: '数据在你手里', body: '家里存笔记，VPS 只做隧道' },
-    ],
+    heroSecondary: '查看部署流程',
     shotAlt: 'Motely Web 客户端的笔记工作区：左侧笔记本，中间笔记列表，右侧打开的 Markdown 笔记',
-    shotCaption: 'Web 客户端 · 示例笔记 · 界面为简体中文',
-    shotBadge: 'MCP · 会话与主口令隔离',
-    highlightsKicker: '先看这四件',
-    highlightsTitle: '速记、分享、家人，以及数据到底在谁手里。',
-    highlightsLead: '下面每件都能在仓库的服务端里找到。普通笔记的加密边界也写在卡片上。',
-    highlights: [
+    shotCaption: 'Web 客户端真实界面 · 支持中英双语与深浅色主题',
+    values: [
+      { n: '01', title: '一库侍一主', body: '默认只为一个人服务；家庭空间按需开启，上锁私密笔记永远不参与共享。' },
+      { n: '02', title: '单二进制落盘', body: '后端为单个 Rust 程序，笔记、附件与密钥全部收敛在一个 data/ 目录，无需外部数据库。' },
+      { n: '03', title: '双层真加密', body: 'SQLCipher 全库 + 分块 AES-256-GCM 落盘；保险库与上锁笔记在浏览器本地端到端加密。' },
+      { n: '04', title: '无状态公网入口', body: '推荐数据留在家里软路由或 NAS，公网 VPS 仅跑反代和加密隧道，不存任何笔记和密钥。' },
+    ],
+    verbsLabel: '只专注做好这四件事',
+    verbs: [
+      { word: '写', sub: 'Markdown · 版本防丢' },
+      { word: '收', sub: '附件加密 · Drop 中转' },
+      { word: '藏', sub: '零知识密码保险库' },
+      { word: '找', sub: '中文单字全文检索' },
+    ],
+    featuresKicker: '核心功能全景',
+    featuresTitle: '每一项能力，都围绕私密、好用与可控设计。',
+    featuresLead: '不堆叠噱头功能。下面 8 个模块覆盖日常写作、检索、密码保管、跨端传输、分享与家庭协同的完整闭环。',
+    features: [
       {
-        id: 'mcp',
-        kicker: '01 · AI · 远程 MCP',
-        title: '跟 AI 说一句，笔记落进 Motely。',
-        body: '服务端暴露一个最小权限的远程 MCP。助手可以新建笔记，继续改自己写下的那篇，或打开你单独发出的单篇协作链接。它读不了库里的其他笔记，删不了笔记，也进不了上锁笔记和保险库。授权按能力拆开，可以逐条吊销。MCP 令牌和主口令分开保存。AI 写下或改过的笔记会带上 #AI。',
-        flow: [
-          { title: '你', sub: '对 AI 说' },
-          { title: '令牌', sub: '不是主口令' },
-          { title: '笔记', sub: '只写入这一笔' },
+        id: 'markdown',
+        n: '01',
+        eyebrow: '写作与防丢失',
+        title: 'Markdown 沉浸写作，版本可追溯、导出不绑定',
+        body: '基于 CodeMirror 6 的编辑与即时预览体验，拖拽图片或文件自动加密并用 attachment://<sha256> 内联引用。多端同时编辑通过 base_version 乐观锁防止静默覆盖，哪怕误删也可从 30 天历史版本或回收站找回。',
+        points: [
+          '内置「暗房显影灯箱」，图片缩放浏览接近原生相册',
+          '附件严格白名单隔离：仅位图内联预览，SVG/PDF/ZIP 等强制 sandbox 安全下载',
+          '支持随时离线或在线导出兼容 Obsidian 目录结构的 Markdown 与 ZIP',
         ],
-        points: ['create_note', '单篇协作链接', '逐条吊销', '#AI'],
-        aside: '把令牌交给助手，交不出整站权限。协作链接默认 24 小时过期，首次使用后绑定到当前令牌。',
+        diagramCaption: '图 01 · CodeMirror 6 双栏编辑预览、安全附件内联与版本追溯',
+      },
+      {
+        id: 'search',
+        n: '02',
+        eyebrow: '中文全文检索',
+        title: '1 个字也能搜到，⌘K 一步定位到行',
+        body: '传统自建笔记搜中文经常“搜单字搜不到、搜短词漏结果”。Motely 基于 SQLite FTS5 构建中文分字索引，支持 1~N 字精确匹配并直接标出所在行号，按下 ⌘K 或 Ctrl+K 即可秒级筛选定位。',
+        points: [
+          '中文分字索引覆盖标题与正文，命中结果高亮并显示行号',
+          '支持多条件语法组合过滤，快速收窄笔记本、附件类型与置顶状态',
+          '上锁的私密笔记正文不进入服务端索引，守住零知识边界',
+        ],
+        diagramCaption: '图 02 · ⌘K 全局命令面板 · 中文分字高亮与语法过滤',
+        tokens: ['#标签', 'in:笔记本', 'has:image', 'has:file', 'is:pinned'],
+      },
+      {
+        id: 'vault',
+        n: '03',
+        eyebrow: '零知识加密',
+        title: '密码保险库与私密笔记：服务器只见密文',
+        body: '账号密码、API 密钥和敏感笔记在你的浏览器或客户端内用 PBKDF2 + AES-256-GCM（带 AAD）完成端到端加密后再上传。主密语不离开本机，服务端既拿不到钥匙，也看不到明文。',
+        points: [
+          '保险库每条记录自动保留 5 次密文历史版本与回收站，改错可回滚',
+          '普通笔记正文中可通过 secret: 引用保险库条目，解锁后方能查看',
+          '支持对单篇敏感笔记及附件单独上锁，与普通笔记物理隔离',
+        ],
+        diagramCaption: '图 03 · 浏览器本机加解密、服务端零知识存密文与 secret: 引用',
+      },
+      {
+        id: 'drop',
+        n: '04',
+        eyebrow: '文件中转站 Drop',
+        title: '手机电脑互传大文件，不经过第三方网盘',
+        body: '随手把手机里的安装包、文档或截图甩给电脑，或从桌面端送文件到手机。自建中转站采用分片上传，逐片与合并全链路校验 SHA-256，网络抖动断掉后只需补传缺失分片。',
+        points: [
+          '支持断点续传、置顶、写备注以及默认 7 天 TTL 自动过期清理',
+          '全端统一上传进度条反馈，传输过程明确可控，杜绝静默损坏',
+          '中转文件与笔记加密附件支持一键双向互转，流转全程加密',
+        ],
+        diagramCaption: '图 04 · 分片 SHA-256 校验、断点续传与笔记附件双向流转',
       },
       {
         id: 'share',
-        kicker: '02 · 笔记分享',
-        title: '一条链接，读者不用登录。',
-        body: '单篇笔记可以生成公开只读链接。附件只按这篇笔记引用的 sha256 放行，带不出库里的其他文件。可以设置过期时间，也可以随时撤销。',
-        flow: [
-          { title: '链接', sub: '读者免登录' },
-          { title: 'sha256', sub: '附件单独放行' },
-          { title: '收回', sub: '过期或撤销' },
+        n: '05',
+        eyebrow: '免登录公开分享',
+        title: '对外发文章，只放行这一篇用到的附件',
+        body: '想把某篇教程或中转文件发给朋友看，不必让他们注册账号。右键一键生成公开只读链接，外部访客仅能读取当前分享页面渲染后的内容与明确关联的附件，库里其他笔记丝毫不暴露。',
+        points: [
+          '附件按 sha256 精确白名单放行（/api/share/:token/a/:sha256），绝不越权泄露',
+          '可设置链接有效期，并在设置面板集中查看和一键撤销全部历史分享',
+          '中转站 Drop 同样支持独立的 /api/drop-share/:token 取件链接',
         ],
-        aside: '分享页渲染的是已经解密的正文。不要用它分享私密笔记或保险库条目。',
+        diagramCaption: '图 05 · 公开分享闸门：单篇正文与关联附件精准放行',
+      },
+      {
+        id: 'sync',
+        n: '06',
+        eyebrow: '全端协同与离线',
+        title: '桌面、手机、鸿蒙同源协作，断网照样写',
+        body: 'Web 端在桌面为三栏工作区，在手机浏览器自动切换为抽屉式全屏交互并自带 PWA 外壳；Tauri 2 客户端和 HarmonyOS NEXT 原生壳将凭据存入系统级安全硬件，支持增量同步与离线队列。',
+        points: [
+          'Tauri 2 桌面端：系统钥匙串快速解锁、⌥Space 全局呼出速记、断网只读与待发队列',
+          'HarmonyOS NEXT 原生壳：ArkTS + ArkWeb 集成 AssetStoreKit 凭据保护与加密附件代理',
+          '基于单调递增 sync_seq 游标双向增量同步，重连后自动合并并提示条目冲突',
+        ],
+        diagramCaption: '图 06 · Web / Tauri 桌面 / 鸿蒙多端增量同步（sync_seq）',
       },
       {
         id: 'family',
-        kicker: '03 · 家庭空间',
-        title: '需要时，再开一间家庭空间。',
-        body: '默认仍是一个人用。打开之后，笔记、保险库、附件和中转文件都带 owner_id，服务端逐行核对。成员之间默认互不可见。可见性只有三档。',
-        flow: [
-          { title: 'private', sub: '仅自己' },
-          { title: 'family_read', sub: '家人可读' },
-          { title: 'family_edit', sub: '家人可改' },
+        n: '07',
+        eyebrow: '个人优先 · 家庭空间',
+        title: '默认只服务你一人；需要时也能安全共享给家人',
+        body: '个人版默认关闭家庭模式，保持极简纯粹。开启家庭空间后，同一台主机上的多成员数据按 owner_id 逐行严格隔离，既能把家庭账本、旅行攻略设为共享，又守住各自私密内容。',
+        points: [
+          '三档可见性：private（仅自己）/ family_read（家人可读）/ family_edit（家人可改）',
+          '已上锁的私密笔记始终不参与共享；家庭中转站支持成员间安全互传',
+          '管理员生成一次性哈希邀请码（code_hash），用过即焚，支持重置口令与移除成员',
         ],
-        aside: '上锁笔记永远不参与共享，即使标成家人可见也不会泄露。邀请码以哈希入库，只用一次。',
+        diagramCaption: '图 07 · owner_id 行级隔离、三档可见性与一次性邀请码',
       },
       {
-        id: 'security',
-        kicker: '04 · 私有部署',
-        title: '数据留在你运行它的那台机器上。',
-        body: '数据库是 SQLCipher。保险库和上锁笔记在客户端再加密，服务端只存密文。主推的接法是家里放全部数据和密钥，公网 VPS 只终结 HTTPS、转发 frp 隧道。那台 VPS 上没有数据库、没有附件、没有 storage.key。',
-        flow: [
-          { title: '家里', sub: '数据与密钥' },
-          { title: 'VPS', sub: '无状态隧道' },
-          { title: '客户端', sub: '保险库零知识' },
+        id: 'backup',
+        n: '08',
+        eyebrow: '加密热备与远程 MCP',
+        title: '单目录好备份，连 AI 协作也有最小权限锁',
+        body: '全部状态都在一个 data/ 目录内。通过设置页二次验证即可生成包含数据库与全部密文附件的 .motelybak（MBK2）热备并支持原子恢复；远程 MCP 则按细粒度能力单独授权，用完即撤。',
+        points: [
+          '基于 SQLite VACUUM INTO 的每日定时热备，支持 age 公钥或独立口令加密',
+          '跨机恢复自动留底 pre-restore-*.db 并校验存储密钥，避免误操作覆盖数据',
+          '远程 MCP 会话与主口令严格隔离，可按单项能力授予并逐条随时吊销',
         ],
-        points: ['SQLCipher', 'AES-256-GCM', 'storage.key'],
-        aside: '这是主推架构。单台服务器直装时，加密库就在那台机器上。普通笔记是服务端持有密钥的落盘加密，不是端到端加密。',
+        diagramCaption: '图 08 · 单目录加密热备（MBK2 / age）与能力级 MCP 授权隔离',
       },
     ],
-    moreKicker: '笔记本身',
-    moreTitle: '写、收、藏、找，还在这台服务器上。',
-    more: [
-      {
-        title: 'Markdown',
-        body: 'CodeMirror 6，编辑和预览切换。保存带版本历史和回收站，也能导出兼容 Obsidian 的 Markdown。',
-      },
-      {
-        title: '中文全文检索',
-        body: 'SQLite FTS5 分字索引。⌘K / Ctrl+K 可以组合 #标签、in:笔记本、has:image、has:file、is:pinned。',
-      },
-      {
-        title: '零知识保险库',
-        body: '条目在浏览器里用 PBKDF2 和 AES-256-GCM（带 AAD）加密后再上传。笔记里可以用 secret: 引用。',
-      },
-      {
-        title: '文件中转站',
-        body: '手机、平板和电脑互传，不经过第三方网盘。分片校验 SHA-256，默认 7 天后过期。',
-      },
-      {
-        title: '离线与同步',
-        body: '浏览器带 PWA。桌面客户端断网只读、联网再补发。多端按 sync_seq 增量同步。',
-      },
-    ],
-    securityKicker: '安全边界',
-    securityTitle: '公网那台机器不存笔记。',
+    previewKicker: '真实客户端画面',
+    previewTitle: '深浅随心，桌面与手机打开的是同一套真界面。',
+    previewLead: '不拿渲染图充数——下面是本仓库 Web 客户端实际运行的深色桌面端与 390px 移动端画面，原生支持简体中文与英文即时切换。',
+    darkAlt: 'Motely Web 客户端的深色笔记工作区',
+    darkCaption: '深色模式 · 桌面三栏工作区（真实 Web UI）',
+    phoneAlt: 'Motely Web 客户端在手机宽度下的笔记列表',
+    phoneCaption: '390px 窄屏 · 自动抽屉与全屏切换（真实 Web UI）',
+    securityKicker: '四层安全纵深',
+    securityTitle: '数据留在家里。公网那台机器只做“瞎子通道”。',
     securityLead:
-      '家里的 Mac 或 Linux 保存 motely.db、附件和密钥。公网 VPS 只做 Caddy 或 Nginx，加上 frps。隧道由家里主动连出，Motely 只监听 127.0.0.1。如果你改成单台服务器直装，加密数据库就在那台机器上：它仍然是你的，只是不再是「公网无数据」。',
+      '普通自建笔记把数据库直接放在公网 VPS 上；Motely 主推「家里存数据 + 公网无状态穿透」——即使公网 VPS 停服、重置或被攻破，上面也没有你的数据库、附件和任何密钥。',
     layers: [
-      {
-        n: '01',
-        title: '落盘',
-        body: 'motely.db 使用 SQLCipher（AES-256）加密整库。附件按 SHA-256 分桶，流式分块 AES-256-GCM。密钥在 storage.key，或由 MOTELY_STORAGE_KEY 注入，不写入数据库。',
-      },
-      {
-        n: '02',
-        title: '零知识',
-        body: '保险库条目和上锁笔记在客户端用 PBKDF2 与 AES-256-GCM（带 AAD）加密后再上传。服务端拿不到主密语，也看不到这些明文。每条保险库保留 5 次密文历史。',
-      },
-      {
-        n: '03',
-        title: '通路',
-        body: '主推家里的 frpc 主动连出，隧道走 TLS。Motely 不监听公网网卡。公网侧是 Caddy 或 Nginx 加上 frps，只负责 HTTPS 和转发。',
-      },
-      {
-        n: '04',
-        title: '入口',
-        body: '访问口令用 Argon2id 保存，登录失败会退避。可以加 TOTP、6 位配对码和 10 个一次性恢复码。首次启动时终端打印 15 分钟有效的 SETUP TOKEN。改口令、开关 TOTP、吊销设备和恢复备份之前，要再验一次口令。',
-      },
+      { n: '01', title: '落盘静态防拖库', body: 'SQLCipher（AES-256）全库加密 motely.db；附件按 SHA-256 分桶并以流式分块 AES-256-GCM 加密，密钥存于独立 storage.key，不写入数据库。' },
+      { n: '02', title: '客户端零知识加密', body: '密码保险库条目与单篇上锁笔记在浏览器或客户端本地完成 PBKDF2 + AES-256-GCM + AAD 加密，服务端只负责保管密文。' },
+      { n: '03', title: 'TLS 隧道隔离公网', body: '家里的 frpc 主动向外发起 TLS 穿透连接到公网 frps。Motely 服务端仅监听 127.0.0.1:8080，不直接暴露公网端口，也无需家庭公网 IP。' },
+      { n: '04', title: '自适应认证与审计', body: '首次启动生成 15 分钟有效 SETUP TOKEN；口令用 Argon2id 存储并带防爆破退避；支持 TOTP、6 位配对码 + 4 Emoji 校验、10 个恢复码与敏感操作二次验证（Step-up）。' },
     ],
-    archTitle: '一次请求经过哪里',
+    archTitle: '数据与风险边界',
     arch: [
-      {
-        zone: '你的设备',
-        title: '浏览器、桌面客户端',
-        body: '会话留在本地。保险库明文只在解锁之后出现在这台设备上。',
-      },
-      {
-        zone: '公网 · 无状态',
-        title: 'Caddy 或 Nginx，加上 frps',
-        body: '负责 HTTPS 和加密转发。这里没有 motely.db，没有附件，也没有密钥。',
-      },
-      {
-        zone: '家里 · 全部数据',
-        title: 'Motely 与一个加密目录',
-        body: 'motely.db（SQLCipher）、attachments/（AES-256-GCM）、storage.key，以及 backups/ 里的 age 或 MBK2 快照。',
-      },
+      { zone: '你的终端', title: '浏览器、Tauri 桌面端、鸿蒙原生壳', body: '会话凭据与本地缓存留在本机；保险库与上锁笔记的明文仅在解锁后短暂存在于设备内存中。' },
+      { zone: '公网 · 完全无状态', title: 'Caddy / Nginx 反代 + frps 服务端', body: '仅处理域名 HTTPS 证书与加密隧道转发。无数据库、无附件、无 storage.key、无用户口令。' },
+      { zone: '家里内网 · 唯一数据源', title: 'frpc + Motely + 单一加密 data/ 目录', body: '容纳 motely.db、加密 attachments/、storage.key 与每日 age/MBK2 加密快照，方便冷热双备。' },
     ],
-    honestTitle: '边界，写在这里',
+    honestTitle: '把安全边界直接说透',
     honest: [
-      '主推架构里，公网 VPS 不存笔记。单台服务器直接安装时，SQLCipher 数据库在那台机器上，请把它当成你要自己守护的主机。',
-      '普通笔记是服务端持有密钥的落盘加密，不是端到端加密。零知识覆盖的是保险库和上锁笔记。',
-      '公开分享页渲染的是已经解密的正文。不要用它分享私密笔记或保险库条目。',
-      '丢掉 storage.key，数据库和附件都解不开。请离线保管这把密钥、恢复码，以及 age 备份私钥。',
-      '远程 MCP 按能力授权，令牌和主口令隔离，可以逐条吊销。它不能搜索其他笔记、不能删除，也不能打开上锁笔记和保险库。桌面更新包用 minisign 签名，签名不对就拒绝安装。',
+      '普通未上锁笔记采用「服务端持有 storage.key 的静态加密」，以支持服务端中文全文检索与多端同步；真正零知识端到端加密的是「密码保险库」和「单篇上锁笔记」。',
+      '免登录公开分享页渲染的是已解密正文，因此千万不要对隐私笔记或保险库内容开启公开分享。',
+      '丢失 storage.key 将无法解密历史数据库与附件；忘记恢复码和备份私钥也将无法找回。请务必离线抄写或保存备份。',
+      '桌面端自动更新采用 minisign 非对称签名验证，签名校验不通过的安装包会被直接拒绝，防止升级链路被投毒。',
     ],
-    serverKicker: '私有部署 · 服务端',
-    serverTitle: '要自己托管的是服务端。',
-    serverLead:
-      '笔记、附件和 storage.key 在服务端的数据目录里。客户端只是连上去的壳，安装包在下一节。服务端只写两条路：macOS 用 launchd，Linux 用 install.sh、Docker Compose，或可选的家里数据加 VPS 穿透。',
-    servers: [
+    hostKicker: '部署指南',
+    hostTitle: '一张图看懂怎么装，几分钟跑起来。',
+    hostBody: '无论你想把数据锁在家里软路由/NAS（主推方案），还是直接在单台 Linux 云主机、Mac mini 或 Docker 上起服务，都已备好开箱即用的脚本与自动回滚升级工具。',
+    deployFlowTitle: '推荐上线流程（家里内网存数据 + 公网 VPS 穿透）',
+    deployFlowLead: '全程无需家庭宽带公网 IP，也不用在路由器映射 80/443 端口；装好后用 sudo motely-update 即可一键热升级。',
+    deployMethodsLabel: '选择你的部署方式',
+    deployMethods: [
       {
-        id: 'macos',
-        role: 'macOS · launchd',
-        name: 'macOS 服务器',
-        summary:
-          '适合 Mac mini 这类一直开着的 Mac。在仓库里执行 deploy.sh：拉取代码、构建、签名、用 launchd 部署并做健康检查，失败会自动回滚。装好以后可以直接用 motely-deploy。',
-        note: '默认数据目录 /data/Motely，监听 127.0.0.1:8080。可用 MOTELY_DATA_DIR 和 MOTELY_ADDR 覆盖。',
-        snippets: [{ id: 'mac-deploy', label: 'deploy/deploy.sh', code: macSnippetZh }],
-        links: [
-          { ...serverLinksMac[0], label: 'deploy.sh' },
-          { ...serverLinksMac[1], label: '部署说明' },
-        ],
+        id: 'frp',
+        label: '家里内网 + VPS 穿透',
+        badge: '推荐',
+        summary: '最安全也最省钱的方案：1 台最低配公网 VPS 只做 HTTPS 入口，所有笔记、附件与密钥留在家里 MiniPC / NAS / 软路由里。',
+        fileLabel: 'deploy/install-frp.sh（交互式向导）',
+        code: frpCodeZh,
+        tip: '安全组只需放行公网 VPS 的 TCP 80、443、7000；切勿对外放行 8080 或 18080。',
       },
       {
         id: 'linux',
-        role: 'Linux · systemd / Docker',
-        name: 'Linux 服务器',
-        summary:
-          '适合云主机，或家里的 Linux。install.sh 是交互式一条命令，支持 Debian、Ubuntu、RHEL、Alma、Rocky、Fedora、openSUSE，x86_64 和 arm64。已经在用容器，就用 Docker Compose。想让公网机器不碰数据，就走可选的 frp：VPS 只做 HTTPS 和隧道，笔记留在家里。',
-        note: 'install.sh 会把数据放在这台 Linux 上。frp 那条路才是「家里存数据，VPS 无状态」。',
-        snippets: [
-          { id: 'linux-install', label: 'deploy/install.sh', code: linuxInstallZh },
-          { id: 'linux-docker', label: 'deploy/docker-compose.yml', code: linuxDockerZh },
-          { id: 'linux-frp', label: 'deploy/install-frp.sh', code: linuxFrpZh },
-        ],
-        links: [
-          { ...serverLinksLinux[0], label: 'install.sh' },
-          { ...serverLinksLinux[1], label: 'docker-compose.yml' },
-          { ...serverLinksLinux[2], label: '内网穿透指南' },
-        ],
+        label: '单台 Linux 一键安装',
+        badge: '直连',
+        summary: '适合把服务直接装在一台云主机或仅限局域网访问的设备上，无需提前安装 Rust、Node.js 或 Docker，自动配好 systemd 与每日加密热备。',
+        fileLabel: 'deploy/install.sh（x86_64 / arm64）',
+        code: linuxCodeZh,
+        tip: '支持 status / upgrade / reconfigure / backup / restore / uninstall 等完整子命令管理。',
+      },
+      {
+        id: 'macos',
+        label: 'macOS 服务器',
+        badge: 'launchd',
+        summary: '适合 Mac mini 等常开的 Mac 主机。在仓库运行 deploy.sh 自动完成拉取、构建、签名、launchd 部署与健康检查，失败自动回滚。',
+        fileLabel: 'deploy/deploy.sh（Mac mini / launchd）',
+        code: macCodeZh,
+        tip: '默认数据目录 /data/Motely，监听 127.0.0.1:8080，可通过 MOTELY_DATA_DIR 与 MOTELY_ADDR 覆盖。',
+      },
+      {
+        id: 'docker',
+        label: 'Docker Compose',
+        summary: '适合已经习惯容器编排的环境。默认仅绑定 127.0.0.1:8080，数据持久化在命名卷 motely_data，可选一键拉起内置 Caddy。',
+        fileLabel: 'deploy/docker-compose.yml',
+        code: dockerCodeZh,
+        tip: '发布标签会自动推送多架构镜像至 ghcr.io/cuakerlab/motely，小内存机器建议直接拉取镜像。',
       },
     ],
-    copyLabel: '复制',
+    copyLabel: '复制命令',
     copiedLabel: '已复制',
-    downloadKicker: '客户端',
+    hostLinks: [
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: '内网穿透完全指南 (FRP_DEPLOY.md)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: '完整安装与备份文档 (README)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/docker-compose.yml', label: '查看 docker-compose.yml', external: true },
+    ],
+    downloadKicker: '客户端下载 · v1.1.1',
     downloadTitle: '下载安装包，连上你的服务器。',
-    downloadLead:
-      '当前发布是 v1.1.1。下面每个链接都指向这一版的文件。服务端不在这里安装，部署方式在上一节。应用商店还没有这些包，所以这里只放 GitHub Releases。',
+    downloadLead: '当前发布版本为 v1.1.1。下方链接直接指向 GitHub Releases 对应安装包，服务端部署方式见上一节。',
     releaseTagLabel: '发布页 v1.1.1',
     releaseAllLabel: '全部发布',
     clients: [
       {
         name: 'macOS',
-        summary: 'Apple 芯片与 Intel',
+        summary: 'Apple 芯片与 Intel · Tauri 2（钥匙串解锁 / ⌥Space 速记）',
         files: [
-          { label: 'Apple 芯片', file: 'motely-client-1.1.1-macos-arm64.dmg' },
-          { label: 'Intel', file: 'motely-client-1.1.1-macos-x64.dmg' },
+          { label: 'Apple 芯片 (.dmg)', file: 'motely-client-1.1.1-macos-arm64.dmg' },
+          { label: 'Intel (.dmg)', file: 'motely-client-1.1.1-macos-x64.dmg' },
         ],
-        note: '若打开时提示「Motely.app 已损坏，无法打开」，安装包并没有坏。这一版 .dmg 还没有 Developer ID 签名和公证，浏览器下载还会带上隔离属性，Apple 芯片上更常见。拖进「应用程序」后执行第一条，再打开。应用还在磁盘映像里时用第二条。签名和公证是以后发布才会做的，这一版没有。',
+        note: '若打开时提示「Motely.app 已损坏，无法打开」，安装包并没有坏。这一版 .dmg 还没有 Developer ID 签名和公证，浏览器下载还会带上隔离属性，Apple 芯片上更常见。拖进「应用程序」后执行第一条，再打开。应用还在磁盘映像里时用第二条。',
         commands: [
           'sudo xattr -cr /Applications/Motely.app',
           'sudo xattr -cr "/Volumes/Motely/Motely.app"',
@@ -459,15 +491,15 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'Windows',
-        summary: 'x64 桌面安装包',
+        summary: 'x64 桌面安装包 · 离线缓存与签名更新校验',
         files: [
-          { label: '安装程序', file: 'motely-client-1.1.1-windows-x64-setup.exe' },
-          { label: 'MSI', file: 'motely-client-1.1.1-windows-x64.msi' },
+          { label: '安装程序 (.exe)', file: 'motely-client-1.1.1-windows-x64-setup.exe' },
+          { label: 'MSI 安装包 (.msi)', file: 'motely-client-1.1.1-windows-x64.msi' },
         ],
       },
       {
         name: 'Linux',
-        summary: '桌面 amd64',
+        summary: '桌面 amd64 · 轻量跨端壳',
         files: [
           { label: 'AppImage', file: 'motely-client-1.1.1-linux-amd64.AppImage' },
           { label: 'deb', file: 'motely-client-1.1.1-linux-amd64.deb' },
@@ -475,70 +507,48 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'Android',
-        summary: 'APK，自行安装',
-        files: [{ label: 'APK', file: 'motely-client-1.1.1-android.apk' }],
+        summary: 'APK · 自行侧载安装',
+        files: [{ label: 'APK (.apk)', file: 'motely-client-1.1.1-android.apk' }],
       },
     ],
-    webKicker: '浏览器也是客户端',
-    webTitle: '对着你自己的服务器打开网页。',
-    webBody:
-      '不必先装客户端。桌面是三栏工作区，宽度不超过 900px 时改成笔记列表和编辑器的全屏切换，并带 PWA。演示站可以先看界面。要让笔记留在自己手里，还是得把服务端部署到你的机器上。',
-    webDemo: '打开演示',
-    phoneAlt: 'Motely Web 客户端在手机宽度下的笔记列表',
-    phoneCaption: '390px · 手机浏览器',
     deferred: [
       {
         name: 'iOS',
-        body: '这一版没有 iOS 安装包，也不作为主下载。Tauri 工程在 apps/client，上架之前不放商店徽章。',
+        body: 'v1.1.1 暂未附带 iOS 安装包，Tauri 工程位于 apps/client，上架 App Store 之前暂不放商店徽章。',
         href: clientRepoUrl,
-        hrefLabel: '查看 apps/client',
+        hrefLabel: '查看 apps/client 工程',
       },
       {
-        name: 'HarmonyOS',
-        body: '鸿蒙壳是 ArkTS 和 ArkWeb 工程，凭据进 AssetStoreKit。v1.1.1 发布页没有已签名安装包，签好之后再侧载。这里不放商店徽章。',
+        name: 'HarmonyOS NEXT',
+        body: 'ArkTS + ArkWeb 原生壳（凭据接入 AssetStoreKit），v1.1.1 暂无已签名分发包，完成签名后开放侧载。',
         href: harmonyUrl,
         hrefLabel: '查看鸿蒙工程说明',
       },
     ],
-    downloadNote: '桌面更新包用 minisign 签名，签名不对就拒绝安装。若以后某个文件名有变，以 GitHub Releases 上的附件为准。',
-    ossKicker: '开源',
-    ossTitle: 'MIT。CuakerLab 出品。',
-    ossBody:
-      'Motely 由 CuakerLab（歘客实验室）出品，协议是 MIT。服务端是 Rust 与 Axum，Web 端是 React 与 Vite，桌面和 Android 客户端是 Tauri 2，鸿蒙壳是 ArkTS 工程。欢迎提 Issue 和 Pull Request。',
+    downloadNote: '桌面端自动更新包均经过 minisign 公钥签名验证，签名不匹配将拒绝安装。若后续版本号或文件名变更，请以 GitHub Releases 附件为准。',
+    ossKicker: '开放源代码',
+    ossTitle: 'MIT 协议，完全开源在 GitHub。',
+    ossBody: 'Motely 由 CuakerLab（歘客实验室）出品。无闭源核心、无付费墙、无第三方遥测。后端基于 Rust + Axum + SQLCipher，前端基于 React 19 + CodeMirror 6，欢迎提交 Issue 或 Pull Request。',
     ossStar: '在 GitHub 上 Star',
-    ossMeta: ['MIT License', 'Rust + Axum', 'SQLCipher', 'Tauri 2', '远程 MCP'],
-    sponsorKicker: '爱发电',
-    sponsorTitle: '如果它帮你把笔记留在了自己手里。',
-    sponsorLead: '开发在爱发电上支持。点进去就是维护者的主页。',
-    sponsorCta: '去爱发电支持',
-    sponsorHost: 'ifdian.net/a/cuakerlab',
-    footerBlurb: '开源、自托管的私人笔记。数据留在你运行服务端的那台机器上。',
+    ossMeta: ['MIT License', 'Rust + Axum', 'SQLCipher', 'React 19', 'Tauri 2', 'HarmonyOS ArkTS'],
+    footerBlurb: '开源、私有、可完全掌控的加密笔记与密码金库。数据永远留在你自己的机器上。',
     footerColumns: [
       {
         title: '产品',
         links: [
-          { href: '#highlights', label: '能力' },
-          { href: '#security', label: '安全' },
-          { href: '#download', label: '客户端' },
-          { href: afdianUrl, label: '爱发电', external: true },
-        ],
-      },
-      {
-        title: '部署',
-        links: [
-          { href: '#server', label: '服务端' },
-          { href: '#server-macos', label: 'macOS 服务器' },
-          { href: '#server-linux', label: 'Linux 服务器' },
-          { href: `${readmeUrl}#部署方案`, label: '部署文档', external: true },
+          { href: '#features', label: '核心功能' },
+          { href: '#security', label: '安全架构' },
+          { href: '#deploy', label: '部署流程' },
+          { href: '#download', label: '多端下载' },
         ],
       },
       {
         title: '项目',
         links: [
-          { href: repoUrl, label: 'GitHub', external: true },
-          { href: releaseTagUrl, label: 'v1.1.1', external: true },
-          { href: licenseUrl, label: 'MIT 协议', external: true },
-          { href: 'https://github.com/cuakerlab/Motely/blob/main/CHANGELOG.md', label: '更新日志', external: true },
+          { href: repoUrl, label: 'GitHub 仓库', external: true },
+          { href: releaseTagUrl, label: 'v1.1.1 发布页', external: true },
+          { href: licenseUrl, label: 'MIT 开源协议', external: true },
+          { href: 'https://github.com/cuakerlab/Motely/blob/main/CHANGELOG.md', label: '版本更新日志', external: true },
         ],
       },
     ],
@@ -552,211 +562,244 @@ export const copy: Record<'zh' | 'en', Copy> = {
     switchHref: '',
     switchLabel: '中文',
     switchAria: 'Switch to Simplified Chinese',
-    title: 'Motely — self-hosted private notes, with a minimal-permission MCP',
+    title: 'Motely — Private, encrypted notes & vault hosted at home',
     description:
-      'Motely is an open-source, self-hosted private notebook. A remote MCP lets an AI capture notes without your passphrase. Public links need no login. Family sharing is optional. SQLCipher at rest, and a zero-knowledge vault on the client. The data stays on your server.',
+      'Motely is an open-source self-hosted encrypted notebook. Focus on four things: write in Markdown, keep encrypted files & Drop transfers, lock secrets in a zero-knowledge vault, and find anything with CJK full-text search.',
     skip: 'Skip to content',
     menuOpen: 'Open menu',
     menuClose: 'Close menu',
     nav: navEn,
-    demo: 'Try the demo',
+    demo: 'Live demo',
+    demoTodo: 'Demo · TODO',
+    demoHint: 'No demo host yet. Set demoUrl in website/site.config.ts.',
     source: 'Source',
     themeToDark: 'Dark',
     themeToLight: 'Light',
-    heroKicker: 'Open source · MIT · Self-hosted',
-    heroTitle: 'Your own notes server.\nThe AI only writes what you allow.',
+    heroKicker: 'Open source · MIT · Single-binary self-hosted',
+    heroTitle: 'Private, encrypted notes\nthat stay at home.',
     heroLead:
-      'Motely is a self-hosted private notebook. Run the server on a Mac or a Linux machine you control, and use the clients to read and write. A minimal-permission MCP lets an assistant capture notes without your passphrase. Share a public link when a page should be readable without login. The family space stays off until you open it, and locked notes are never shared.',
-    heroPrimary: 'Try the demo',
-    heroDownload: 'Download',
-    heroDeploy: 'Deploy the server',
-    heroPoints: [
-      { title: 'MCP capture', body: 'The AI writes. It does not get the passphrase.' },
-      { title: 'Public sharing', body: 'No login for readers. Attachments by sha256.' },
-      { title: 'Family space', body: 'Optional. Locked notes are never shared.' },
-      { title: 'Private deploy', body: 'Notes at home. The VPS is a tunnel.' },
-    ],
+      'Motely is not a bloated team cloud wiki. One single Rust binary does four jobs well: Markdown writing, encrypted files & Drop transfer, a zero-knowledge password vault, and CJK full-text search. Single-owner by default, with optional family spaces when needed.',
+    heroPrimary: 'Try live demo',
+    heroSecondary: 'See deploy flow',
     shotAlt: 'Motely web client workspace: notebooks on the left, a note list in the middle, and an open Markdown note on the right',
-    shotCaption: 'Web client · sample notes · the app UI is Simplified Chinese',
-    shotBadge: 'MCP · not your passphrase',
-    highlightsKicker: 'Four things first',
-    highlightsTitle: 'Capture, share, household, and where the data actually sits.',
-    highlightsLead: 'Each of these is implemented in the server in this repository. The encryption boundary is on the card, not in a footnote.',
-    highlights: [
+    shotCaption: 'Real web client · bilingual zh/en UI & light/dark themes',
+    values: [
+      { n: '01', title: 'Single-owner first', body: 'Built for one person by default. Family space stays off until enabled, and locked notes never share.' },
+      { n: '02', title: 'One binary & folder', body: 'Single Rust server binary with all notes, attachments, and keys inside one data/ directory—no external DB.' },
+      { n: '03', title: 'Layered encryption', body: 'SQLCipher full DB + chunked AES-256-GCM at rest, plus browser-side E2EE for the vault and locked notes.' },
+      { n: '04', title: 'Stateless public edge', body: 'Keep your data on a home NAS or mini-PC; a tiny public VPS only terminates HTTPS and forwards a TLS tunnel.' },
+    ],
+    verbsLabel: 'Focused on four jobs',
+    verbs: [
+      { word: 'Write', sub: 'Markdown & history' },
+      { word: 'Keep', sub: 'Files & Drop transfer' },
+      { word: 'Lock', sub: 'Zero-knowledge vault' },
+      { word: 'Find', sub: 'CJK full-text search' },
+    ],
+    featuresKicker: 'Core capabilities',
+    featuresTitle: 'Eight focused pillars, built for privacy and daily speed.',
+    featuresLead: 'Every capability below maps directly to real code in this repository—no vaporware, no team bloat.',
+    features: [
       {
-        id: 'mcp',
-        kicker: '01 · AI · Remote MCP',
-        title: 'Tell your AI. The note lands in Motely.',
-        body: 'The server exposes a remote MCP with a small surface. An agent can create a note, keep editing notes it created, or open a single note you explicitly grant. It cannot search the rest of the library, delete notes, or open locked notes and the vault. Grants are capability-scoped and revoked one by one. The MCP token is not your passphrase. Notes the agent creates or edits are tagged #AI.',
-        flow: [
-          { title: 'You', sub: 'Say it' },
-          { title: 'Token', sub: 'Not the passphrase' },
-          { title: 'Note', sub: 'Only this one' },
+        id: 'markdown',
+        n: '01',
+        eyebrow: 'Writing & durability',
+        title: 'Focused Markdown editing with history and clean export',
+        body: 'Powered by CodeMirror 6 with instant edit/preview switching. Dragged images and files encrypt on disk and embed via attachment://<sha256>. Optimistic locking (base_version) prevents silent overwrites across devices.',
+        points: [
+          'Built-in darkroom lightbox for smooth full-screen image inspection',
+          'Strict attachment isolation: only safe bitmap images preview inline; SVG/PDF/ZIP force sandboxed download',
+          '30-day revision history, trash recovery, and Obsidian-compatible Markdown/ZIP export',
         ],
-        points: ['create_note', 'Per-note grant', 'Revoke one by one', '#AI'],
-        aside: 'Handing over the token does not hand over the account. A collaboration link expires in 24 hours by default and binds to the first token that uses it.',
+        diagramCaption: 'Fig 01 · CodeMirror 6 split edit/preview, inline attachments, and revisions',
+      },
+      {
+        id: 'search',
+        n: '02',
+        eyebrow: 'CJK full-text search',
+        title: 'Match even a single character and jump right to the line (⌘K)',
+        body: 'Standard search often misses short CJK queries. Motely builds a per-character SQLite FTS5 index so 1-to-N character Chinese queries and English keywords return exact matches with line numbers in milliseconds.',
+        points: [
+          'Press ⌘K / Ctrl+K anywhere to search titles, bodies, and jump to matched lines',
+          'Combine structured filters to narrow down notebooks, tags, attachments, or pins',
+          'Locked E2EE note bodies stay excluded from server-side search indexes',
+        ],
+        diagramCaption: 'Fig 02 · ⌘K command palette with CJK character matches and filter tokens',
+        tokens: ['#tag', 'in:notebook', 'has:image', 'has:file', 'is:pinned'],
+      },
+      {
+        id: 'vault',
+        n: '03',
+        eyebrow: 'Zero-knowledge E2EE',
+        title: 'Password vault & locked notes: the server sees only ciphertext',
+        body: 'Credentials, API keys, and sensitive notes are encrypted right inside your browser or client using PBKDF2 + AES-256-GCM with AAD before upload. Your master passphrase never leaves your device.',
+        points: [
+          'Every vault item keeps 5 encrypted historical revisions plus a vault trash',
+          'Reference secrets safely inside ordinary notes using secret: placeholders',
+          'Lock individual notes and their attachments independently with client-side keys',
+        ],
+        diagramCaption: 'Fig 03 · Client-side E2EE, ciphertext-only server storage, and secret: links',
+      },
+      {
+        id: 'drop',
+        n: '04',
+        eyebrow: 'Drop file transfer',
+        title: 'Send large files between phone and desktop without cloud drives',
+        body: 'Need to move an installer, archive, or photo across devices? Drop uploads in chunks, verifies SHA-256 on every chunk and on final merge, and resumes cleanly from the exact missing chunks after a disconnect.',
+        points: [
+          'Chunked resumable transfer, pin support, notes, and automatic 7-day TTL cleanup',
+          'Unified upload progress overlay across Web, desktop, and HarmonyOS clients',
+          'One-click encrypted conversion between Drop items and note attachments',
+        ],
+        diagramCaption: 'Fig 04 · Per-chunk SHA-256 check, resume support, and note attachment bridge',
       },
       {
         id: 'share',
-        kicker: '02 · Sharing',
-        title: 'A public link. Readers don’t log in.',
-        body: 'A note can have a read-only link. Attachments on that page are served only by the sha256 that note references, so the rest of the library stays put. Set an expiry, or revoke the link when you want it gone.',
-        flow: [
-          { title: 'Link', sub: 'No login' },
-          { title: 'sha256', sub: 'That file only' },
-          { title: 'Revoke', sub: 'Expiry, or now' },
+        n: '05',
+        eyebrow: 'Unauthenticated sharing',
+        title: 'Share one note publicly without exposing the rest of your library',
+        body: 'Generate a read-only public link for any non-locked note so readers do not need an account. Only the exact attachments referenced by that note are reachable via their sha256 hash—nothing else leaks.',
+        points: [
+          'Attachment gate (/api/share/:token/a/:sha256) strictly scopes access per note',
+          'Set optional expiration times and inspect or revoke any share link from Settings',
+          'Drop files also support standalone /api/drop-share/:token public pickup links',
         ],
-        aside: 'The shared page is decrypted text. Don’t use it for a locked note or a vault item.',
+        diagramCaption: 'Fig 05 · Public share gate allowing only one note and its referenced assets',
+      },
+      {
+        id: 'sync',
+        n: '06',
+        eyebrow: 'Cross-device & offline',
+        title: 'Web, desktop, mobile, and HarmonyOS synced incrementally',
+        body: 'The web app adapts from a three-pane desktop workspace to a full-screen drawer layout under 900px with PWA support. Tauri 2 and HarmonyOS NEXT native shells store credentials in OS hardware keychains.',
+        points: [
+          'Tauri 2 desktop: keychain unlock, global ⌥Space quick capture, offline read cache & write queue',
+          'HarmonyOS NEXT shell: ArkTS + ArkWeb wired to AssetStoreKit and encrypted asset proxy',
+          'Monotonic sync_seq pull/push cursor syncs changes incrementally with conflict alerts',
+        ],
+        diagramCaption: 'Fig 06 · Multi-client incremental sync around monotonic sync_seq cursor',
       },
       {
         id: 'family',
-        kicker: '03 · Household',
-        title: 'A family space, only if you turn it on.',
-        body: 'Motely stays single-owner until you enable it. Notes, vault items, attachments, and drop files then carry an owner_id, and the server checks every row. Members do not see each other by default. Visibility has three settings.',
-        flow: [
-          { title: 'private', sub: 'Only you' },
-          { title: 'family_read', sub: 'Family can read' },
-          { title: 'family_edit', sub: 'Family can edit' },
+        n: '07',
+        eyebrow: 'Personal first · Family space',
+        title: 'Private by default; flip on Family Space to share one server',
+        body: 'Family mode is disabled by default so personal setups stay dead simple. Turn it on when needed to host family members on one box—every row is checked by owner_id, and locked notes never leave your hands.',
+        points: [
+          'Three visibility levels: private, family_read, and family_edit',
+          'One-time hashed invite codes (code_hash), member management, and family Drop transfers',
+          'Purely additive database migration—existing personal notes and keys stay untouched',
         ],
-        aside: 'Locked notes are never shared, even if marked visible to the family. Invite codes are stored as a hash and work once.',
+        diagramCaption: 'Fig 07 · Row-level owner_id isolation, visibility tiers, and one-time invites',
       },
       {
-        id: 'security',
-        kicker: '04 · Private deploy',
-        title: 'The data stays on hardware you run.',
-        body: 'The database is SQLCipher. The vault and locked notes are encrypted again on the client, and the server stores ciphertext. The preferred setup keeps every note and key at home. A public VPS only terminates HTTPS and forwards an frp tunnel: no database, no attachments, no storage.key.',
-        flow: [
-          { title: 'Home', sub: 'Notes and keys' },
-          { title: 'VPS', sub: 'Stateless tunnel' },
-          { title: 'Client', sub: 'Zero-knowledge vault' },
+        id: 'backup',
+        n: '08',
+        eyebrow: 'Encrypted backups & MCP',
+        title: 'Single-folder hot backups & capability-scoped remote MCP',
+        body: 'Because everything lives in data/, backing up or migrating takes one step. Create full .motelybak (MBK2) archives in Settings after step-up auth, schedule daily age snapshots, and grant remote AI tools only least-privilege MCP capabilities.',
+        points: [
+          'Consistent SQLite VACUUM INTO daily snapshots encrypted via age or passphrase',
+          'Atomic hot restore automatically keeps a pre-restore-*.db safety copy',
+          'Remote MCP isolates sessions from your master passphrase with per-grant revocation',
         ],
-        points: ['SQLCipher', 'AES-256-GCM', 'storage.key'],
-        aside: 'That split is the preferred architecture. A single-server install keeps the encrypted database on that machine. Ordinary notes are encrypted at rest with a server-held key. They are not end-to-end encrypted.',
+        diagramCaption: 'Fig 08 · Single-folder encrypted backups (MBK2 / age) & scoped MCP grants',
       },
     ],
-    moreKicker: 'The notebook',
-    moreTitle: 'Write, keep, lock, and find — still on this server.',
-    more: [
-      {
-        title: 'Markdown',
-        body: 'CodeMirror 6, with edit and preview. History, trash, and an Obsidian-compatible Markdown export are included.',
-      },
-      {
-        title: 'CJK search',
-        body: 'SQLite FTS5 with a per-character Chinese index. ⌘K / Ctrl+K combines #tag, in:notebook, has:image, has:file, and is:pinned.',
-      },
-      {
-        title: 'Zero-knowledge vault',
-        body: 'Items are encrypted in the browser with PBKDF2 and AES-256-GCM plus AAD before upload. Notes can reference one with secret:.',
-      },
-      {
-        title: 'Drop transfer',
-        body: 'Move files between phone, tablet, and desktop without a third-party drive. Chunks are checked with SHA-256. The default expiry is seven days.',
-      },
-      {
-        title: 'Offline and sync',
-        body: 'The browser ships a PWA. The desktop client stays read-only offline and flushes the queue later. Devices sync with sync_seq.',
-      },
-    ],
-    securityKicker: 'Security boundary',
-    securityTitle: 'The public machine stores no notes.',
+    previewKicker: 'Real client UI',
+    previewTitle: 'One cohesive interface across dark desktops and narrow phones.',
+    previewLead: 'Actual screenshots from the web client in this repo—not mockups. Bilingual Chinese/English UI and light/dark themes switch on the fly.',
+    darkAlt: 'Motely web client workspace in dark mode',
+    darkCaption: 'Dark mode · three-pane desktop workspace (real web UI)',
+    phoneAlt: 'Motely web client note list at phone width',
+    phoneCaption: '390px mobile · responsive drawer & full-screen editor (real web UI)',
+    securityKicker: 'Four-layer defense',
+    securityTitle: 'Keep the vault at home. Leave the public VPS stateless.',
     securityLead:
-      'A Mac or Linux machine at home keeps motely.db, the attachments, and the keys. The public VPS runs Caddy or Nginx plus frps. The tunnel dials out from home, and Motely listens on 127.0.0.1. If you install onto a single server instead, the encrypted database lives on that machine: it is still yours, and it is no longer an empty public hop.',
+      'Most self-hosted apps put your database directly on a public VPS. Motely favors keeping all data and keys on home hardware while a tiny VPS acts purely as an encrypted TLS entry point.',
     layers: [
-      {
-        n: '01',
-        title: 'At rest',
-        body: 'motely.db is SQLCipher (AES-256). Attachments are content-addressed by SHA-256 and stored as chunked AES-256-GCM. The key sits in storage.key, or is injected with MOTELY_STORAGE_KEY. It is not inside the database.',
-      },
-      {
-        n: '02',
-        title: 'Zero knowledge',
-        body: 'Vault items and locked notes are encrypted on the client with PBKDF2 and AES-256-GCM plus AAD before upload. The server never sees the passphrase or that plaintext. Each vault item keeps five ciphertext revisions.',
-      },
-      {
-        n: '03',
-        title: 'Path',
-        body: 'In the preferred setup, frpc dials out from home over TLS. Motely is not bound to a public interface. The public side is Caddy or Nginx plus frps: HTTPS and a forward.',
-      },
-      {
-        n: '04',
-        title: 'Door',
-        body: 'The passphrase is stored with Argon2id, and failures back off. Optional TOTP, a 6-digit pairing code, and 10 one-time recovery codes. First boot prints a SETUP TOKEN that lasts 15 minutes. Changing the passphrase, TOTP, devices, or restoring a backup requires the passphrase again.',
-      },
+      { n: '01', title: 'Encryption at rest', body: 'SQLCipher (AES-256) encrypts motely.db. Attachments live in two-level SHA-256 buckets with chunked AES-256-GCM; storage.key stays outside the database.' },
+      { n: '02', title: 'Zero-knowledge client', body: 'Vault entries and locked notes encrypt locally via PBKDF2 + AES-256-GCM + AAD before hitting the wire. Plaintext never reaches the server.' },
+      { n: '03', title: 'TLS tunnel isolation', body: 'Home frpc dials outbound to frps over TLS. Motely binds strictly to 127.0.0.1:8080—no public port exposure or home public IP required.' },
+      { n: '04', title: 'Adaptive auth & step-up', body: '15-minute first-boot SETUP TOKEN, Argon2id passphrase with backoff, optional TOTP, 6-digit + 4-emoji pairing, 10 recovery codes, and step-up checks before sensitive actions.' },
     ],
-    archTitle: 'Where a request goes',
+    archTitle: 'Trust zones & data ownership',
     arch: [
-      {
-        zone: 'Your device',
-        title: 'Browser and desktop client',
-        body: 'The session stays local. Vault plaintext exists only on this device, after you unlock it.',
-      },
-      {
-        zone: 'Public · stateless',
-        title: 'Caddy or Nginx, plus frps',
-        body: 'HTTPS and an encrypted forward. No motely.db, no attachments, no keys.',
-      },
-      {
-        zone: 'Home · all of the data',
-        title: 'Motely and one encrypted directory',
-        body: 'motely.db (SQLCipher), attachments/ (AES-256-GCM), storage.key, and age or MBK2 snapshots in backups/.',
-      },
+      { zone: 'Your device', title: 'Browser, Tauri desktop, HarmonyOS shell', body: 'Holds local session and unlocks vault / locked-note plaintext strictly in memory.' },
+      { zone: 'Public · stateless', title: 'Caddy or Nginx + frps', body: 'Terminates HTTPS and forwards the TLS tunnel. Holds zero databases, attachments, or keys.' },
+      { zone: 'Home LAN · source of truth', title: 'frpc + Motely + encrypted data/ folder', body: 'Stores motely.db, encrypted attachments/, storage.key, and daily age / MBK2 backups.' },
     ],
-    honestTitle: 'The boundary, stated here',
+    honestTitle: 'Clear security boundaries',
     honest: [
-      'In the preferred architecture the public VPS stores no notes. A single-server install keeps the SQLCipher database on that machine. Treat that host as equipment you have to defend.',
-      'Ordinary notes are encrypted at rest with a key the server holds. They are not end-to-end encrypted. Zero knowledge covers the vault and locked notes.',
-      'A public share renders decrypted text. Don’t use it for a locked note or a vault item.',
-      'If storage.key is lost, the database and attachments cannot be decrypted. Keep that key, the recovery codes, and the age backup key offline.',
-      'Remote MCP access is granted per capability. The token is isolated from the passphrase and can be revoked one grant at a time. It cannot search other notes, delete them, or open locked notes and the vault. Desktop updates are minisign-signed and rejected when the signature does not match.',
+      'Regular unlocked notes use server-side encryption at rest (with storage.key) to enable CJK full-text search and fast sync. True client-side E2EE covers the password vault and locked notes.',
+      'Public share links render decrypted text for visitors—never enable public sharing on sensitive content.',
+      'If you lose storage.key, recovery codes, and your age backup key, historical data cannot be decrypted. Keep offline copies.',
+      'Desktop auto-updates are verified with minisign public-key signatures; tampered packages are rejected automatically.',
     ],
-    serverKicker: 'Private deploy · Server',
-    serverTitle: 'The thing you self-host is the server.',
-    serverLead:
-      'Notes, attachments, and storage.key live in the server’s data directory. Clients are the shell that connects to it — those downloads are in the next section. The server has two paths: macOS with launchd, and Linux with install.sh, Docker Compose, or an optional home-plus-VPS tunnel.',
-    servers: [
+    hostKicker: 'Deploy flow',
+    hostTitle: 'See the full path, then deploy in minutes.',
+    hostBody: 'Pick the setup that fits your hardware: keep everything at home behind a stateless VPS tunnel (recommended), install on a single Linux host, run on an always-on Mac mini, or spin up Docker Compose.',
+    deployFlowTitle: 'Recommended flow: Home data + stateless VPS tunnel',
+    deployFlowLead: 'No home public IP or router port forwarding needed. Once installed, upgrade anytime with a single sudo motely-update.',
+    deployMethodsLabel: 'Choose a deployment method',
+    deployMethods: [
       {
-        id: 'macos',
-        role: 'macOS · launchd',
-        name: 'macOS server',
-        summary:
-          'A good fit for a Mac that stays on, such as a Mac mini. From the repo, deploy.sh pulls, builds, signs, installs a launchd service, and checks health. If the check fails, it rolls back. After --install you can run motely-deploy from anywhere.',
-        note: 'The default data directory is /data/Motely. It listens on 127.0.0.1:8080. Override either with MOTELY_DATA_DIR or MOTELY_ADDR.',
-        snippets: [{ id: 'mac-deploy', label: 'deploy/deploy.sh', code: macSnippetEn }],
-        links: serverLinksMac,
+        id: 'frp',
+        label: 'Home LAN + VPS Tunnel',
+        badge: 'Recommended',
+        summary: 'Strongest isolation and lowest cost: a tiny public VPS serves HTTPS only, while every note, attachment, and key stays on your home mini-PC, NAS, or router.',
+        fileLabel: 'deploy/install-frp.sh (interactive wizard)',
+        code: frpCodeEn,
+        tip: 'Only open TCP 80, 443, and 7000 on the public VPS firewall; never expose 8080 or 18080 publicly.',
       },
       {
         id: 'linux',
-        role: 'Linux · systemd / Docker',
-        name: 'Linux server',
-        summary:
-          'A cloud VM, or a Linux machine at home. install.sh is one interactive command for Debian, Ubuntu, RHEL, Alma, Rocky, Fedora, and openSUSE, on x86_64 and arm64. If you already use containers, use Docker Compose. To keep the public machine away from the data, use the optional frp path: the VPS only does HTTPS and the tunnel, and the notes stay at home.',
-        note: 'install.sh stores the data on that Linux machine. The frp path is the one where home holds the data and the VPS stays stateless.',
-        snippets: [
-          { id: 'linux-install', label: 'deploy/install.sh', code: linuxInstallEn },
-          { id: 'linux-docker', label: 'deploy/docker-compose.yml', code: linuxDockerEn },
-          { id: 'linux-frp', label: 'deploy/install-frp.sh', code: linuxFrpEn },
-        ],
-        links: serverLinksLinux,
+        label: 'Single Linux Host',
+        badge: 'Direct',
+        summary: 'Install directly on one Linux VPS or LAN box with zero Rust, Node.js, or Docker prerequisites. Configures systemd and daily encrypted hot backups.',
+        fileLabel: 'deploy/install.sh (x86_64 / arm64)',
+        code: linuxCodeEn,
+        tip: 'Supports status, upgrade, reconfigure, backup, restore, and uninstall subcommands out of the box.',
+      },
+      {
+        id: 'macos',
+        label: 'macOS Server',
+        badge: 'launchd',
+        summary: 'For an always-on Mac such as a Mac mini. Run deploy.sh from the repository to pull, build, sign, deploy under launchd, health-check, and auto-rollback on failure.',
+        fileLabel: 'deploy/deploy.sh (Mac mini / launchd)',
+        code: macCodeEn,
+        tip: 'Defaults to /data/Motely and 127.0.0.1:8080; override via MOTELY_DATA_DIR and MOTELY_ADDR.',
+      },
+      {
+        id: 'docker',
+        label: 'Docker Compose',
+        summary: 'Containerized deployment from deploy/docker-compose.yml. Binds 127.0.0.1:8080 by default with persistent named volume motely_data and optional Caddy profile.',
+        fileLabel: 'deploy/docker-compose.yml',
+        code: dockerCodeEn,
+        tip: 'Release tags push multi-arch images to ghcr.io/cuakerlab/motely so small hosts do not need to compile.',
       },
     ],
     copyLabel: 'Copy',
     copiedLabel: 'Copied',
-    downloadKicker: 'Clients',
-    downloadTitle: 'Download a client. Point it at your server.',
-    downloadLead:
-      'The current release is v1.1.1. Every link below is a file from that release. The server is not installed from this list — that is the previous section. These packages are on GitHub Releases, not in an app store.',
+    hostLinks: [
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: 'frp Tunnel Guide (FRP_DEPLOY.md)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: 'Install & Backup Docs (README)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/docker-compose.yml', label: 'docker-compose.yml', external: true },
+    ],
+    downloadKicker: 'Clients · v1.1.1',
+    downloadTitle: 'Download an installer and point it at your server.',
+    downloadLead: 'Current release is v1.1.1. The buttons below link directly to GitHub Releases artifacts; see the section above for server deployment.',
     releaseTagLabel: 'Release v1.1.1',
     releaseAllLabel: 'All releases',
     clients: [
       {
         name: 'macOS',
-        summary: 'Apple silicon and Intel',
+        summary: 'Apple silicon & Intel · Tauri 2 (Keychain unlock / ⌥Space capture)',
         files: [
-          { label: 'Apple silicon', file: 'motely-client-1.1.1-macos-arm64.dmg' },
-          { label: 'Intel', file: 'motely-client-1.1.1-macos-x64.dmg' },
+          { label: 'Apple silicon (.dmg)', file: 'motely-client-1.1.1-macos-arm64.dmg' },
+          { label: 'Intel (.dmg)', file: 'motely-client-1.1.1-macos-x64.dmg' },
         ],
-        note: 'If macOS says “Motely.app is damaged and can’t be opened. You should move it to the Trash,” the package is not corrupt. This .dmg is not Developer ID signed or notarized, and browsers add a quarantine attribute. It shows up most often on Apple silicon. After dragging Motely.app to Applications, run the first command, then open it. Use the second path if the app is still on the mounted volume. Signing and notarization come in a later release; this build does not have them.',
+        note: 'If macOS says “Motely.app is damaged and can’t be opened. You should move it to the Trash,” the package is not corrupt. This .dmg is not Developer ID signed or notarized, and browsers add a quarantine attribute—most common on Apple silicon. After dragging Motely.app to Applications, run the first command; use the second if still mounted.',
         commands: [
           'sudo xattr -cr /Applications/Motely.app',
           'sudo xattr -cr "/Volumes/Motely/Motely.app"',
@@ -764,15 +807,15 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'Windows',
-        summary: 'x64 desktop installers',
+        summary: 'x64 desktop installers · offline cache & signed updates',
         files: [
-          { label: 'Setup', file: 'motely-client-1.1.1-windows-x64-setup.exe' },
-          { label: 'MSI', file: 'motely-client-1.1.1-windows-x64.msi' },
+          { label: 'Setup (.exe)', file: 'motely-client-1.1.1-windows-x64-setup.exe' },
+          { label: 'MSI (.msi)', file: 'motely-client-1.1.1-windows-x64.msi' },
         ],
       },
       {
         name: 'Linux',
-        summary: 'Desktop amd64',
+        summary: 'Desktop amd64 · Tauri 2 client',
         files: [
           { label: 'AppImage', file: 'motely-client-1.1.1-linux-amd64.AppImage' },
           { label: 'deb', file: 'motely-client-1.1.1-linux-amd64.deb' },
@@ -780,62 +823,39 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'Android',
-        summary: 'APK, sideload',
-        files: [{ label: 'APK', file: 'motely-client-1.1.1-android.apk' }],
+        summary: 'APK · sideload installer',
+        files: [{ label: 'APK (.apk)', file: 'motely-client-1.1.1-android.apk' }],
       },
     ],
-    webKicker: 'The browser is a client too',
-    webTitle: 'Open your own server in a browser.',
-    webBody:
-      'You don’t have to install a client first. Desktop width is a three-column workspace. At 900px and below it becomes a full-screen list and editor, with a PWA shell. The demo is a place to look at the UI. The notes are yours once the server runs on your machine.',
-    webDemo: 'Open the demo',
-    phoneAlt: 'Motely web client note list at phone width',
-    phoneCaption: '390px · phone browser',
     deferred: [
       {
         name: 'iOS',
-        body: 'This release has no iOS installer, and iOS is not a primary download. The Tauri project lives in apps/client. There is no store badge while it is unpublished.',
+        body: 'No iOS binary ships in v1.1.1. The Tauri project lives in apps/client; no store badge is shown until published.',
         href: clientRepoUrl,
         hrefLabel: 'View apps/client',
       },
       {
-        name: 'HarmonyOS',
-        body: 'The HarmonyOS shell is an ArkTS and ArkWeb project, with credentials in AssetStoreKit. The v1.1.1 release has no signed package. Sideload comes later, when a signed build exists. There is no store badge here.',
+        name: 'HarmonyOS NEXT',
+        body: 'ArkTS + ArkWeb native shell backed by AssetStoreKit. No signed v1.1.1 package is attached yet; sideload builds follow once signed.',
         href: harmonyUrl,
-        hrefLabel: 'View the HarmonyOS notes',
+        hrefLabel: 'View HarmonyOS notes',
       },
     ],
-    downloadNote:
-      'Desktop updates must match a minisign signature or they are refused. If a filename changes later, the files attached to GitHub Releases are the source of truth.',
+    downloadNote: 'Desktop updates are verified against a minisign public key; mismatched packages are rejected. GitHub Releases attachments remain the source of truth if filenames change later.',
     ossKicker: 'Open source',
-    ossTitle: 'MIT. Made by CuakerLab.',
-    ossBody:
-      'Motely is made by CuakerLab and licensed under MIT. The server is Rust and Axum, the web client is React and Vite, desktop and Android clients are Tauri 2, and the HarmonyOS shell is an ArkTS project. Issues and pull requests are welcome.',
+    ossTitle: 'MIT licensed. Every line on GitHub.',
+    ossBody: 'Created by CuakerLab with zero paywalls, zero closed-source core, and zero telemetry. Built with Rust + Axum + SQLCipher, React 19 + CodeMirror 6, Tauri 2, and ArkTS. Issues and PRs welcome.',
     ossStar: 'Star on GitHub',
-    ossMeta: ['MIT License', 'Rust + Axum', 'SQLCipher', 'Tauri 2', 'Remote MCP'],
-    sponsorKicker: 'Afdian',
-    sponsorTitle: 'If it kept your notes on hardware you control.',
-    sponsorLead: 'Development is supported on Afdian. The link goes to the maintainer’s page.',
-    sponsorCta: 'Support on Afdian',
-    sponsorHost: 'ifdian.net/a/cuakerlab',
-    footerBlurb: 'Open-source, self-hosted private notes. The data stays on the machine that runs the server.',
+    ossMeta: ['MIT License', 'Rust + Axum', 'SQLCipher', 'React 19', 'Tauri 2', 'HarmonyOS ArkTS'],
+    footerBlurb: 'Open-source, self-hosted private notes and zero-knowledge vault. Your data never leaves hardware you control.',
     footerColumns: [
       {
         title: 'Product',
         links: [
-          { href: '#highlights', label: 'Product' },
+          { href: '#features', label: 'Features' },
           { href: '#security', label: 'Security' },
-          { href: '#download', label: 'Clients' },
-          { href: afdianUrl, label: 'Afdian', external: true },
-        ],
-      },
-      {
-        title: 'Deploy',
-        links: [
-          { href: '#server', label: 'Server' },
-          { href: '#server-macos', label: 'macOS server' },
-          { href: '#server-linux', label: 'Linux server' },
-          { href: `${readmeUrl}#部署方案`, label: 'Deploy docs', external: true },
+          { href: '#deploy', label: 'Deploy' },
+          { href: '#download', label: 'Download' },
         ],
       },
       {

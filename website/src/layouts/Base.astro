@@ -21,7 +21,7 @@ const jsonLd = {
   '@type': 'SoftwareApplication',
   name: 'Motely',
   applicationCategory: 'ProductivityApplication',
-  operatingSystem: 'Self-hosted server (macOS, Linux); clients for macOS, Windows, Linux, Android',
+  operatingSystem: 'macOS, Windows, iOS, Android, HarmonyOS, Linux',
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   description: copy.description,
   url: zh,
@@ -124,6 +124,39 @@ const jsonLd = {
           link.addEventListener('click', function () {
             var box = document.getElementById('nav-toggle');
             if (box) box.checked = false;
+          });
+        });
+        document.querySelectorAll('[data-deploy-tabs]').forEach(function (group) {
+          var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
+          var panels = Array.prototype.slice.call(group.querySelectorAll('[role="tabpanel"]'));
+          function activate(targetId) {
+            tabs.forEach(function (tab) {
+              var active = tab.getAttribute('data-tab-target') === targetId;
+              tab.classList.toggle('is-active', active);
+              tab.setAttribute('aria-selected', active ? 'true' : 'false');
+              tab.setAttribute('tabindex', active ? '0' : '-1');
+            });
+            panels.forEach(function (panel) {
+              panel.hidden = panel.getAttribute('data-tab-panel') !== targetId;
+            });
+          }
+          tabs.forEach(function (tab, index) {
+            tab.addEventListener('click', function () {
+              var id = tab.getAttribute('data-tab-target');
+              if (id) activate(id);
+            });
+            tab.addEventListener('keydown', function (ev) {
+              var nextIndex = -1;
+              if (ev.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+              if (ev.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+              if (nextIndex >= 0) {
+                ev.preventDefault();
+                var nextTab = tabs[nextIndex];
+                var id = nextTab.getAttribute('data-tab-target');
+                if (id) activate(id);
+                nextTab.focus();
+              }
+            });
           });
         });
       })();

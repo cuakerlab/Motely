@@ -1,0 +1,174 @@
+---
+interface Props {
+  lang: 'zh' | 'en';
+}
+
+const { lang } = Astro.props;
+const zh = lang === 'zh';
+
+const steps = zh
+  ? [
+      {
+        n: '01',
+        where: 'DNS & 防火墙',
+        title: '准备域名与安全组',
+        detail: 'A 记录指向公网 VPS；安全组只放行 TCP 80 / 443 / 7000，切勿暴露 8080 与 18080。',
+      },
+      {
+        n: '02',
+        where: '公网 VPS',
+        title: '安装 frps + HTTPS',
+        detail: '运行 install-frp.sh 选「公网服务端」，自动配置 Caddy 与 48 位 auth.token。',
+      },
+      {
+        n: '03',
+        where: '家里内网主机',
+        title: '安装 frpc + Motely',
+        detail: '内网机运行 install-frp.sh 选「家里内网」，自动装上只监听 127.0.0.1:8080 的 Motely。',
+      },
+      {
+        n: '04',
+        where: '首次打开',
+        title: '凭 SETUP TOKEN 初始化',
+        detail: '访问 https://你的域名，输入 15 分钟一次性令牌设口令，离线保存恢复码与 storage.key。',
+      },
+      {
+        n: '05',
+        where: '后续升级',
+        title: '一条命令热更新',
+        detail: '运行 sudo motely-update：自动备份 → 替换 → 重启 → 健康检查 → 失败自动回滚。',
+      },
+    ]
+  : [
+      {
+        n: '01',
+        where: 'DNS & Firewall',
+        title: 'Domain & ports',
+        detail: 'Point an A record to your public VPS. Only open TCP 80, 443, and 7000—never 8080 or 18080.',
+      },
+      {
+        n: '02',
+        where: 'Public VPS',
+        title: 'Install frps + Caddy',
+        detail: 'Run install-frp.sh and pick option 1 to set up automatic HTTPS and a 48-char auth.token.',
+      },
+      {
+        n: '03',
+        where: 'Home LAN Box',
+        title: 'Install frpc + Motely',
+        detail: 'Run install-frp.sh and pick option 2; Motely binds strictly to 127.0.0.1:8080.',
+      },
+      {
+        n: '04',
+        where: 'First Boot',
+        title: 'Setup Token & keys',
+        detail: 'Visit https://your-domain, enter the 15-min SETUP TOKEN, and store recovery codes + storage.key offline.',
+      },
+      {
+        n: '05',
+        where: 'Day-2 Ops',
+        title: 'One-command upgrade',
+        detail: 'Run sudo motely-update to back up, swap binaries, health-check, and auto-rollback on error.',
+      },
+    ];
+---
+
+<div class="deploy-flow-wrap">
+  <ol class="deploy-steps" aria-label={zh ? 'Motely 推荐部署五步流程' : 'Motely five-step deployment flow'}>
+    {steps.map((step) => (
+      <li class="deploy-step">
+        <div class="deploy-step-head">
+          <span class="deploy-step-n">{step.n}</span>
+          <span class="deploy-step-where">{step.where}</span>
+        </div>
+        <h4>{step.title}</h4>
+        <p>{step.detail}</p>
+      </li>
+    ))}
+  </ol>
+
+  <figure class="diagram-frame deploy-topo-frame">
+    <svg
+      class="diagram-svg"
+      viewBox="0 0 960 228"
+      role="img"
+      aria-label={zh
+        ? 'Motely 内网穿透架构图：终端 HTTPS 访问无状态公网 VPS，家里内网设备通过 TLS 隧道连接并独占全部数据与密钥'
+        : 'Motely tunnel topology: devices reach a stateless public VPS over HTTPS while all data and keys stay inside the home LAN'}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <defs>
+        <marker id="dp-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--red)" />
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="960" height="228" fill="var(--bg)" />
+
+      <rect x="16" y="24" width="214" height="180" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="32" y="48" fill="var(--faint)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? 'ZONE 1 · 你的终端设备' : 'ZONE 1 · YOUR DEVICES'}
+      </text>
+      <text x="32" y="72" fill="var(--text)" font-size="14" font-family="var(--sans)" font-weight="700">
+        {zh ? '浏览器 / 桌面 / 鸿蒙' : 'Web / Desktop / Harmony'}
+      </text>
+      <rect x="32" y="88" width="182" height="36" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="42" y="110" fill="var(--muted)" font-size="11" font-family="var(--sans)">
+        {zh ? '保险库本地 E2EE 加解密' : 'Local vault & lock E2EE'}
+      </text>
+      <rect x="32" y="134" width="182" height="52" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="42" y="155" fill="var(--text)" font-size="10.5" font-family="var(--mono)">https://notes.example.com</text>
+      <text x="42" y="173" fill="var(--faint)" font-size="10" font-family="var(--sans)">
+        {zh ? '任意外网随时读写与同步' : 'Access anywhere safely'}
+      </text>
+
+      <line x1="234" y1="114" x2="294" y2="114" stroke="var(--red)" stroke-width="2" marker-end="url(#dp-arr)" />
+      <text x="264" y="102" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">HTTPS</text>
+      <text x="264" y="132" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">:443</text>
+
+      <rect x="300" y="24" width="268" height="180" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="316" y="48" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? 'ZONE 2 · 公网无状态 VPS' : 'ZONE 2 · STATELESS VPS'}
+      </text>
+      <text x="316" y="72" fill="var(--text)" font-size="14" font-family="var(--sans)" font-weight="700">
+        Caddy / Nginx → frps
+      </text>
+      <rect x="316" y="88" width="236" height="44" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="326" y="107" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">443 → 127.0.0.1:18080</text>
+      <text x="326" y="123" fill="var(--faint)" font-size="10" font-family="var(--mono)">frps :7000 (48-char token)</text>
+      <rect x="316" y="142" width="236" height="46" rx="3" fill="var(--chip)" stroke="var(--red)" stroke-dasharray="4 3" />
+      <text x="434" y="162" text-anchor="middle" fill="var(--red)" font-size="11" font-family="var(--sans)" font-weight="700">
+        {zh ? '无数据库 · 无附件 · 无密钥' : 'Zero DB · Zero files · Zero keys'}
+      </text>
+      <text x="434" y="179" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--sans)">
+        {zh ? '1C512M 即可；停服或被破不丢笔记' : '1C512M enough; no data loss if lost'}
+      </text>
+
+      <line x1="654" y1="114" x2="574" y2="114" stroke="var(--red)" stroke-width="2" marker-end="url(#dp-arr)" />
+      <text x="614" y="100" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? 'TLS 穿透' : 'TLS tunnel'}
+      </text>
+      <text x="614" y="132" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--sans)">
+        {zh ? '内网主动连出' : 'Outbound dial'}
+      </text>
+
+      <rect x="660" y="24" width="284" height="180" rx="4" fill="var(--surface)" stroke="var(--red)" />
+      <text x="676" y="48" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? 'ZONE 3 · 家里内网主机（唯一数据源）' : 'ZONE 3 · HOME LAN (ALL DATA)'}
+      </text>
+      <text x="676" y="72" fill="var(--text)" font-size="14" font-family="var(--sans)" font-weight="700">
+        {zh ? 'frpc → Motely (127.0.0.1:8080)' : 'frpc → Motely (127.0.0.1:8080)'}
+      </text>
+      <rect x="676" y="88" width="252" height="100" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="688" y="108" fill="var(--text)" font-size="11" font-family="var(--mono)" font-weight="600">/var/lib/motely/</text>
+      <text x="688" y="128" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">├── motely.db     (SQLCipher)</text>
+      <text x="688" y="146" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">├── attachments/  (AES-GCM)</text>
+      <text x="688" y="164" fill="var(--red)" font-size="10.5" font-family="var(--mono)">├── storage.key   (Master)</text>
+      <text x="688" y="180" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">└── backups/      (age / MBK2)</text>
+    </svg>
+    <figcaption>
+      {zh
+        ? '数据与密钥流向图 · 公网 VPS 仅负责 HTTPS 与加密转发，所有落盘数据与主密钥均留在家中内网'
+        : 'Data & trust flow · Public VPS handles HTTPS & TLS tunnel only; every note, asset, and key stays at home'}
+    </figcaption>
+  </figure>
+</div>

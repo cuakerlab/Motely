@@ -1,0 +1,598 @@
+---
+import type { FeatureId } from '../i18n/ui';
+
+interface Props {
+  kind: FeatureId;
+  lang: 'zh' | 'en';
+}
+
+const { kind, lang } = Astro.props;
+const zh = lang === 'zh';
+
+const ariaMap: Record<FeatureId, string> = zh
+  ? {
+      markdown: 'Markdown 双栏编辑、预览、图片灯箱与乐观锁版本历史示意图',
+      search: 'Command+K 中文分字检索与条件过滤命令行面板示意图',
+      vault: '浏览器本机零知识加解密、服务端仅存密文与 secret 引用示意图',
+      drop: '文件中转站 Drop 分片 SHA-256 校验、断点续传与笔记双向流转示意图',
+      share: '免登录公开分享按 sha256 精确隔离放行附件的示意图',
+      sync: 'Web、Tauri 桌面端与鸿蒙原生壳通过 sync_seq 增量同步示意图',
+      family: '个人默认关闭、按需开启家庭空间与 owner_id 隔离示意图',
+      backup: 'data 单目录加密热备与能力级最小权限 MCP 授权示意图',
+    }
+  : {
+      markdown: 'Diagram of split Markdown editor, inline encrypted image preview, and revision locking',
+      search: 'Diagram of Command+K full-text CJK search palette with filter tokens and line numbers',
+      vault: 'Diagram of client-side zero-knowledge encryption, ciphertext server storage, and secret: references',
+      drop: 'Diagram of Drop chunked SHA-256 verification, resume support, and note attachment bridge',
+      share: 'Diagram of public share gate exposing only one note and its sha256-referenced assets',
+      sync: 'Diagram of Web, Tauri desktop, and HarmonyOS incremental sync via sync_seq cursor',
+      family: 'Diagram of optional Family Space with owner_id isolation and visibility tiers',
+      backup: 'Diagram of single-folder encrypted backups and least-privilege MCP capability grants',
+    };
+---
+
+<svg
+  class="diagram-svg"
+  viewBox="0 0 560 350"
+  role="img"
+  aria-label={ariaMap[kind]}
+  xmlns="http://www.w3.org/2000/svg"
+>
+  <defs>
+    <marker id={`fd-arr-${kind}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--red)" />
+    </marker>
+    <marker id={`fd-arr-muted-${kind}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--faint)" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="560" height="350" fill="var(--bg)" />
+
+  {kind === 'markdown' && (
+    <g>
+      <rect x="18" y="18" width="524" height="270" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <line x1="18" y1="50" x2="542" y2="50" stroke="var(--line)" />
+      <circle cx="34" cy="34" r="4" fill="var(--red)" />
+      <circle cx="48" cy="34" r="4" fill="var(--line-strong)" />
+      <circle cx="62" cy="34" r="4" fill="var(--line-strong)" />
+      <text x="80" y="38" fill="var(--muted)" font-size="11.5" font-family="var(--mono)">
+        {zh ? '// 工作 / 架构手记.md' : '// work / architecture-notes.md'}
+      </text>
+      <rect x="444" y="25" width="84" height="18" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="486" y="37" text-anchor="middle" fill="var(--red)" font-size="10" font-family="var(--mono)" font-weight="600">
+        {zh ? '乐观锁 v7' : 'LOCK v7'}
+      </text>
+
+      <line x1="278" y1="50" x2="278" y2="288" stroke="var(--line)" />
+      <text x="32" y="72" fill="var(--faint)" font-size="10" font-family="var(--mono)">MARKDOWN</text>
+      <text x="32" y="96" fill="var(--text)" font-size="12" font-family="var(--mono)" font-weight="600">
+        {zh ? '## 家里这台服务器' : '## Home Notes Node'}
+      </text>
+      <text x="32" y="120" fill="var(--muted)" font-size="11" font-family="var(--mono)">
+        {zh ? '- [x] SQLCipher 落盘' : '- [x] SQLCipher at rest'}
+      </text>
+      <text x="32" y="140" fill="var(--muted)" font-size="11" font-family="var(--mono)">
+        {zh ? '- [ ] 导出 Obsidian ZIP' : '- [ ] Export Obsidian ZIP'}
+      </text>
+      <rect x="30" y="156" width="234" height="44" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="40" y="175" fill="var(--red)" font-size="10.5" font-family="var(--mono)">![diagram](</text>
+      <text x="40" y="191" fill="var(--text)" font-size="10.5" font-family="var(--mono)">  attachment://8f2c...a91d)</text>
+      <text x="32" y="226" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '> 仅白名单位图内联预览' : '> Bitmap-only inline preview'}
+      </text>
+      <text x="32" y="246" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '> SVG/PDF 强制 sandbox 下载' : '> SVG/PDF sandbox download'}
+      </text>
+
+      <text x="294" y="72" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '实时预览 & 暗房灯箱' : 'PREVIEW & LIGHTBOX'}
+      </text>
+      <text x="294" y="98" fill="var(--text)" font-size="15" font-family="var(--sans)" font-weight="700">
+        {zh ? '家里这台服务器' : 'Home Notes Node'}
+      </text>
+      <rect x="294" y="114" width="12" height="12" rx="2" fill="var(--red)" />
+      <path d="M297 120l2.5 2.5 4.5-5" stroke="#fff" stroke-width="1.6" fill="none" />
+      <text x="313" y="124" fill="var(--muted)" font-size="11.5" font-family="var(--sans)">
+        {zh ? 'SQLCipher 落盘加密' : 'SQLCipher encrypted DB'}
+      </text>
+      <rect x="294" y="140" width="232" height="114" rx="4" fill="var(--bg)" stroke="var(--line-strong)" />
+      <path d="M312 232l44-48 36 32 30-24 54 40z" fill="var(--chip)" stroke="var(--line-strong)" />
+      <circle cx="348" cy="170" r="10" fill="var(--red)" opacity="0.85" />
+      <rect x="444" y="150" width="72" height="20" rx="2" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="480" y="164" text-anchor="middle" fill="var(--text)" font-size="10" font-family="var(--mono)">
+        {zh ? '灯箱放大' : 'Lightbox'}
+      </rect>
+      <text x="306" y="244" fill="var(--faint)" font-size="10" font-family="var(--mono)">PNG / WebP / AVIF</text>
+
+      <rect x="18" y="302" width="166" height="30" rx="3" fill="var(--surface)" stroke="var(--line)" />
+      <text x="101" y="321" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? 'base_version 冲突防护' : 'base_version lock'}
+      </text>
+      <rect x="197" y="302" width="166" height="30" rx="3" fill="var(--surface)" stroke="var(--line)" />
+      <text x="280" y="321" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '30 天版本历史 / 回收站' : '30d history & trash'}
+      </text>
+      <rect x="376" y="302" width="166" height="30" rx="3" fill="var(--surface)" stroke="var(--line)" />
+      <text x="459" y="321" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? 'Obsidian MD / ZIP 导出' : 'Obsidian MD / ZIP'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'search' && (
+    <g>
+      <rect x="30" y="22" width="500" height="306" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <line x1="30" y1="74" x2="530" y2="74" stroke="var(--line)" />
+      <rect x="46" y="36" width="28" height="24" rx="3" fill="var(--red)" />
+      <text x="60" y="52" text-anchor="middle" fill="#fff" font-size="11.5" font-family="var(--mono)" font-weight="700">⌘K</text>
+      <text x="86" y="53" fill="var(--text)" font-size="14" font-family="var(--sans)" font-weight="600">
+        {zh ? '内网穿透  in:工作  has:image' : 'tunnel  in:work  has:image'}
+      </text>
+      <rect x="418" y="38" width="96" height="20" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="466" y="51" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">
+        {zh ? 'FTS5 · 3 条命中' : 'FTS5 · 3 hits'}
+      </text>
+
+      <text x="46" y="98" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '快捷过滤语法' : 'FILTER TOKENS'}
+      </text>
+      <rect x="132" y="84" width="58" height="20" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="161" y="98" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '#架构' : '#arch'}
+      </text>
+      <rect x="198" y="84" width="76" height="20" rx="2" fill="var(--chip)" stroke="var(--red)" />
+      <text x="236" y="98" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)">
+        {zh ? 'in:工作' : 'in:work'}
+      </text>
+      <rect x="282" y="84" width="84" height="20" rx="2" fill="var(--chip)" stroke="var(--red)" />
+      <text x="324" y="98" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)">has:image</text>
+      <rect x="374" y="84" width="74" height="20" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="411" y="98" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="var(--mono)">is:pinned</text>
+
+      <rect x="46" y="118" width="468" height="62" rx="3" fill="var(--bg)" stroke="var(--red)" />
+      <rect x="46" y="118" width="4" height="62" fill="var(--red)" />
+      <text x="62" y="139" fill="var(--text)" font-size="13.5" font-family="var(--sans)" font-weight="700">
+        {zh ? '家里这台笔记服务器 · frp 穿透配置' : 'Home Notes Server · frp Tunnel Guide'}
+      </text>
+      <text x="62" y="162" fill="var(--muted)" font-size="12" font-family="var(--sans)">
+        {zh ? '...frpc 仅连接 127.0.0.1:8080，完成 [内网穿透] TLS 隧道...' : '...frpc dials out over TLS [tunnel] to public frps node...'}
+      </text>
+      <rect x="460" y="128" width="42" height="20" rx="2" fill="var(--red)" />
+      <text x="481" y="142" text-anchor="middle" fill="#fff" font-size="10.5" font-family="var(--mono)" font-weight="700">L14</text>
+
+      <rect x="46" y="190" width="468" height="58" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="62" y="211" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="600">
+        {zh ? '家庭网络拓扑与安全组端口清单' : 'Home LAN Topology & Firewall Ports'}
+      </text>
+      <text x="62" y="232" fill="var(--muted)" font-size="11.5" font-family="var(--sans)">
+        {zh ? '...公网 VPS 放行 80/443/7000，单字“穿”“透”也可精准命中...' : '...per-character CJK index hits even single-character queries...'}
+      </text>
+      <rect x="460" y="200" width="42" height="20" rx="2" fill="var(--chip)" stroke="var(--line-strong)" />
+      <text x="481" y="214" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="var(--mono)">L28</text>
+
+      <rect x="46" y="258" width="468" height="54" rx="3" fill="var(--chip)" stroke="var(--line)" stroke-dasharray="4 3" />
+      <text x="62" y="281" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="600">
+        {zh ? '🔒 已上锁私密笔记（零知识隔离）' : '🔒 Locked E2EE Notes (Zero-Knowledge)'}
+      </text>
+      <text x="62" y="299" fill="var(--faint)" font-size="11" font-family="var(--sans)">
+        {zh ? '正文在客户端加密，不进入服务端 FTS5 索引库' : 'Encrypted client-side; bodies never enter server FTS5 index'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'vault' && (
+    <g>
+      <rect x="18" y="20" width="230" height="232" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="42" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? '你的设备 · 明文仅在内存' : 'YOUR DEVICE · IN-MEMORY ONLY'}
+      </text>
+      <rect x="34" y="56" width="198" height="44" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="44" y="74" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '保险库条目 / 上锁笔记' : 'VAULT ENTRY / LOCKED NOTE'}
+      </text>
+      <text x="44" y="91" fill="var(--text)" font-size="11.5" font-family="var(--mono)">root / sk-live-94a2...</text>
+
+      <rect x="34" y="112" width="198" height="36" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="133" y="134" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '主密语 → PBKDF2 派生密钥' : 'Passphrase -> PBKDF2 Key'}
+      </text>
+
+      <rect x="34" y="160" width="198" height="76" rx="3" fill="var(--bg)" stroke="var(--red)" />
+      <text x="133" y="184" text-anchor="middle" fill="var(--red)" font-size="11.5" font-family="var(--mono)" font-weight="700">
+        AES-256-GCM + AAD
+      </text>
+      <text x="133" y="204" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '客户端完成加密后再发出' : 'Encrypted locally before upload'}
+      </text>
+      <text x="133" y="222" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '主密语永不上传' : 'Master passphrase stays local'}
+      </text>
+
+      <line x1="252" y1="136" x2="306" y2="136" stroke="var(--red)" stroke-width="2" marker-end={`url(#fd-arr-${kind})`} />
+      <text x="279" y="124" text-anchor="middle" fill="var(--red)" font-size="10" font-family="var(--mono)" font-weight="600">
+        {zh ? '仅密文' : 'Cipher'}
+      </text>
+
+      <rect x="312" y="20" width="230" height="232" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="328" y="42" fill="var(--faint)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? '服务端 · 零知识盲存' : 'SERVER · ZERO KNOWLEDGE'}
+      </text>
+      <rect x="328" y="58" width="198" height="80" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="338" y="78" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">nonce: 7f91c08a3b...</text>
+      <text x="338" y="96" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">blob:  9eA4#kL0!xP2...</text>
+      <text x="338" y="114" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">tag:   4c1d882e...</text>
+      <text x="338" y="130" fill="var(--red)" font-size="10" font-family="var(--sans)">
+        {zh ? '服务端无钥匙，无法解密明文' : 'No key on server to decrypt'}
+      </text>
+
+      <rect x="328" y="152" width="198" height="40" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="427" y="176" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '每条保留 5 次密文历史' : '5x ciphertext revisions'}
+      </text>
+      <rect x="328" y="200" width="198" height="36" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="427" y="222" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '单篇私密笔记独立上锁' : 'Per-note E2EE lock'}
+      </text>
+
+      <rect x="18" y="268" width="524" height="62" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="293" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="700">
+        {zh ? '普通笔记内安全引用' : 'Safe inline reference'}
+      </text>
+      <rect x="190" y="278" width="142" height="24" rx="2" fill="var(--chip)" stroke="var(--red)" />
+      <text x="261" y="294" text-anchor="middle" fill="var(--red)" font-size="11.5" font-family="var(--mono)" font-weight="600">
+        secret:prod-db
+      </text>
+      <text x="346" y="294" fill="var(--muted)" font-size="11.5" font-family="var(--sans)">
+        {zh ? '→ 解锁保险库后点击即拷贝' : '-> unlocks locally on click'}
+      </text>
+      <text x="34" y="317" fill="var(--faint)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '笔记正文无需硬编码明文密码，导出与分享都不会泄露密钥' : 'Never paste raw secrets in note text—safe across exports and previews'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'drop' && (
+    <g>
+      <rect x="18" y="28" width="118" height="172" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="77" y="54" text-anchor="middle" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '手机 / 平板' : 'Phone / Tablet'}
+      </text>
+      <rect x="34" y="72" width="86" height="58" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="77" y="96" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">backup.zip</text>
+      <text x="77" y="114" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">248 MB</text>
+      <text x="77" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '浏览器 / 鸿蒙壳' : 'Browser / Harmony'}
+      </text>
+      <text x="77" y="176" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '全端上传进度' : 'Live progress'}
+      </text>
+
+      <line x1="140" y1="114" x2="176" y2="114" stroke="var(--red)" stroke-width="2" marker-end={`url(#fd-arr-${kind})`} />
+
+      <rect x="182" y="20" width="196" height="188" rx="4" fill="var(--surface)" stroke="var(--red)" />
+      <text x="280" y="42" text-anchor="middle" fill="var(--red)" font-size="11" font-family="var(--mono)" font-weight="700">
+        {zh ? '自建文件中转站 DROP' : 'SELF-HOSTED DROP HUB'}
+      </text>
+
+      <rect x="198" y="54" width="164" height="26" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="208" y="71" fill="var(--text)" font-size="10.5" font-family="var(--mono)">Chunk #1  SHA-256 ✓</text>
+
+      <rect x="198" y="86" width="164" height="26" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="208" y="103" fill="var(--text)" font-size="10.5" font-family="var(--mono)">Chunk #2  SHA-256 ✓</text>
+
+      <rect x="198" y="118" width="164" height="26" rx="2" fill="var(--chip)" stroke="var(--red)" stroke-dasharray="3 2" />
+      <text x="208" y="135" fill="var(--red)" font-size="10.5" font-family="var(--mono)">
+        {zh ? 'Chunk #3  断点续传中' : 'Chunk #3  Resuming'}
+      </text>
+
+      <text x="280" y="167" text-anchor="middle" fill="var(--text)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '合并后再校验整文件摘要' : 'Full-file SHA-256 on merge'}
+      </text>
+      <text x="280" y="188" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '置顶 · 备注 · 默认 7d TTL' : 'Pin · Note · 7d TTL expiry'}
+      </text>
+
+      <line x1="382" y1="114" x2="418" y2="114" stroke="var(--red)" stroke-width="2" marker-end={`url(#fd-arr-${kind})`} />
+
+      <rect x="424" y="28" width="118" height="172" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="483" y="54" text-anchor="middle" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '电脑 / 访客' : 'Desktop / Share'}
+      </text>
+      <rect x="440" y="72" width="86" height="58" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="483" y="96" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '100% 完整' : 'Verified'}
+      </text>
+      <text x="483" y="114" text-anchor="middle" fill="var(--red)" font-size="10" font-family="var(--mono)">SHA-256 OK</text>
+      <text x="483" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '不经第三方网盘' : 'Zero cloud drive'}
+      </text>
+      <text x="483" y="176" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '支持生成取件外链' : '/api/drop-share'}
+      </text>
+
+      <rect x="18" y="232" width="524" height="96" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="280" y="256" text-anchor="middle" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '与笔记仓库一键双向流转（全程加密）' : 'ENCRYPTED TWO-WAY BRIDGE WITH NOTES'}
+      </text>
+      <rect x="42" y="272" width="190" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="137" y="296" text-anchor="middle" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="600">
+        {zh ? '笔记加密附件' : 'Encrypted Note Assets'}
+      </text>
+      <line x1="238" y1="285" x2="322" y2="285" stroke="var(--red)" stroke-width="1.6" marker-end={`url(#fd-arr-${kind})`} />
+      <line x1="322" y1="299" x2="238" y2="299" stroke="var(--faint)" stroke-width="1.6" marker-end={`url(#fd-arr-muted-${kind})`} />
+      <rect x="328" y="272" width="190" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="423" y="296" text-anchor="middle" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="600">
+        {zh ? '中转站 Drop 文件' : 'Drop Transfer Items'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'share' && (
+    <g>
+      <rect x="18" y="26" width="186" height="298" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="48" fill="var(--faint)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? '你的笔记库' : 'PRIVATE LIBRARY'}
+      </text>
+
+      <rect x="30" y="64" width="162" height="74" rx="3" fill="var(--bg)" stroke="var(--red)" />
+      <text x="42" y="86" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="700">
+        {zh ? '✓ 部署复盘文章' : '✓ Deploy Post'}
+      </text>
+      <text x="42" y="106" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">+ img: a91f.webp</text>
+      <text x="42" y="124" fill="var(--red)" font-size="10" font-family="var(--mono)">
+        {zh ? '已创建公开链接' : 'Share enabled'}
+      </text>
+
+      <rect x="30" y="150" width="162" height="68" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="42" y="174" fill="var(--muted)" font-size="12" font-family="var(--sans)" font-weight="600">
+        {zh ? '✕ 其他日常笔记' : '✕ Other Notes'}
+      </text>
+      <text x="42" y="196" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '完全不可访问 (403)' : 'Isolated (403)'}
+      </text>
+
+      <rect x="30" y="230" width="162" height="74" rx="3" fill="var(--chip)" stroke="var(--line)" stroke-dasharray="4 3" />
+      <text x="42" y="254" fill="var(--red)" font-size="12" font-family="var(--sans)" font-weight="600">
+        {zh ? '🔒 上锁笔记 / 保险库' : '🔒 Locked / Vault'}
+      </text>
+      <text x="42" y="274" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '禁止公开分享' : 'Sharing blocked'}
+      </text>
+      <text x="42" y="290" fill="var(--faint)" font-size="10" font-family="var(--mono)">E2EE ciphertext</text>
+
+      <line x1="208" y1="101" x2="246" y2="101" stroke="var(--red)" stroke-width="2" marker-end={`url(#fd-arr-${kind})`} />
+
+      <rect x="252" y="48" width="114" height="254" rx="4" fill="var(--surface)" stroke="var(--red)" />
+      <text x="309" y="74" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? '精准放行闸门' : 'SHARE GATE'}
+      </text>
+      <rect x="264" y="88" width="90" height="44" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="309" y="106" text-anchor="middle" fill="var(--text)" font-size="10" font-family="var(--mono)">/api/share/</text>
+      <text x="309" y="122" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">:token</text>
+
+      <rect x="264" y="144" width="90" height="44" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="309" y="162" text-anchor="middle" fill="var(--text)" font-size="10" font-family="var(--mono)">/a/:sha256</text>
+      <text x="309" y="178" text-anchor="middle" fill="var(--red)" font-size="9.5" font-family="var(--sans)">
+        {zh ? '仅限本文附件' : 'Scoped assets'}
+      </text>
+
+      <text x="309" y="216" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '支持设置有效期' : 'Expiry timer'}
+      </text>
+      <text x="309" y="236" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '设置页一键撤销' : 'One-click revoke'}
+      </text>
+      <text x="309" y="274" text-anchor="middle" fill="var(--faint)" font-size="9.5" font-family="var(--mono)">
+        {zh ? 'Drop 亦可外链' : '+ Drop share'}
+      </text>
+
+      <line x1="370" y1="101" x2="396" y2="101" stroke="var(--red)" stroke-width="2" marker-end={`url(#fd-arr-${kind})`} />
+
+      <rect x="402" y="48" width="140" height="254" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="472" y="72" text-anchor="middle" fill="var(--text)" font-size="12" font-family="var(--sans)" font-weight="700">
+        {zh ? '免登录只读页' : 'Public Reader'}
+      </text>
+      <rect x="416" y="88" width="112" height="196" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <rect x="426" y="102" width="76" height="8" rx="1" fill="var(--text)" />
+      <rect x="426" y="120" width="92" height="5" rx="1" fill="var(--muted)" opacity="0.5" />
+      <rect x="426" y="132" width="84" height="5" rx="1" fill="var(--muted)" opacity="0.5" />
+      <rect x="426" y="150" width="92" height="58" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="472" y="182" text-anchor="middle" fill="var(--red)" font-size="10" font-family="var(--mono)">a91f.webp</text>
+      <rect x="426" y="220" width="92" height="5" rx="1" fill="var(--muted)" opacity="0.5" />
+      <rect x="426" y="232" width="68" height="5" rx="1" fill="var(--muted)" opacity="0.5" />
+      <text x="472" y="268" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--sans)">
+        {zh ? '无需账号即可阅读' : 'No login required'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'sync' && (
+    <g>
+      <rect x="190" y="22" width="180" height="72" rx="4" fill="var(--surface)" stroke="var(--red)" />
+      <text x="280" y="46" text-anchor="middle" fill="var(--red)" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        {zh ? '单调增量同步游标' : 'INCREMENTAL SYNC HUB'}
+      </text>
+      <text x="280" y="68" text-anchor="middle" fill="var(--text)" font-size="15" font-family="var(--mono)" font-weight="700">
+        sync_seq #108
+      </text>
+      <text x="280" y="84" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        /api/sync/pull ⇄ push
+      </text>
+
+      <line x1="220" y1="98" x2="100" y2="152" stroke="var(--red)" stroke-width="1.6" marker-end={`url(#fd-arr-${kind})`} marker-start={`url(#fd-arr-${kind})`} />
+      <line x1="280" y1="98" x2="280" y2="152" stroke="var(--red)" stroke-width="1.6" marker-end={`url(#fd-arr-${kind})`} marker-start={`url(#fd-arr-${kind})`} />
+      <line x1="340" y1="98" x2="460" y2="152" stroke="var(--red)" stroke-width="1.6" marker-end={`url(#fd-arr-${kind})`} marker-start={`url(#fd-arr-${kind})`} />
+
+      <rect x="18" y="158" width="164" height="164" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="32" y="182" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? 'Web & PWA' : 'Web & PWA'}
+      </text>
+      <text x="32" y="202" fill="var(--faint)" font-size="10" font-family="var(--mono)">React 19 + Vite</text>
+      <rect x="32" y="218" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="40" y="234" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '桌面三栏工作区' : '3-pane desktop UI'}
+      </text>
+      <rect x="32" y="248" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="40" y="264" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '≤900px 手机抽屉' : '≤900px drawer mode'}
+      </text>
+      <rect x="32" y="278" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="40" y="294" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? 'PWA 离线外壳' : 'PWA offline shell'}
+      </text>
+
+      <rect x="198" y="158" width="164" height="164" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="212" y="182" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? 'Tauri 2 轻客户端' : 'Tauri 2 Client'}
+      </text>
+      <text x="212" y="202" fill="var(--faint)" font-size="10" font-family="var(--mono)">macOS / Win / Mobile</text>
+      <rect x="212" y="218" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="220" y="234" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '系统钥匙串解锁' : 'OS Keychain unlock'}
+      </text>
+      <rect x="212" y="248" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--red)" />
+      <text x="220" y="264" fill="var(--red)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '⌥Space 全局速记' : '⌥Space capture'}
+      </text>
+      <rect x="212" y="278" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="220" y="294" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '断网缓存 & 待发队列' : 'Offline queue sync'}
+      </text>
+
+      <rect x="378" y="158" width="164" height="164" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="392" y="182" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        HarmonyOS NEXT
+      </text>
+      <text x="392" y="202" fill="var(--faint)" font-size="10" font-family="var(--mono)">ArkTS + ArkWeb</text>
+      <rect x="392" y="218" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="400" y="234" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">AssetStoreKit</text>
+      <rect x="392" y="248" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="400" y="264" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '加密附件拦截代理' : 'Encrypted asset proxy'}
+      </text>
+      <rect x="392" y="278" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="400" y="294" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '定时清空剪贴板' : 'Auto-clear clipboard'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'family' && (
+    <g>
+      <rect x="18" y="18" width="524" height="52" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="42" fill="var(--text)" font-size="12.5" font-family="var(--sans)" font-weight="700">
+        {zh ? '个人版默认关闭 (family_enabled: false)' : 'Off by default (family_enabled: false)'}
+      </text>
+      <text x="34" y="59" fill="var(--faint)" font-size="10.5" font-family="var(--sans)">
+        {zh ? '开启后通过一次性哈希邀请码 (code_hash) 邀请家人加入同一台服务器' : 'Turn on anytime via one-time hashed invites (code_hash)'}
+      </text>
+      <rect x="422" y="31" width="104" height="26" rx="2" fill="var(--red)" />
+      <text x="474" y="48" text-anchor="middle" fill="#fff" font-size="10.5" font-family="var(--mono)" font-weight="700">
+        owner_id 隔离
+      </text>
+
+      <rect x="18" y="86" width="254" height="172" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="110" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '空间 A · 管理员 (Owner)' : 'Space A · Owner'}
+      </text>
+      <rect x="34" y="124" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="44" y="144" fill="var(--muted)" font-size="11" font-family="var(--mono)">private · {zh ? '仅自己可见' : 'Owner only'}</text>
+      <rect x="34" y="164" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--red)" />
+      <text x="44" y="184" fill="var(--red)" font-size="11" font-family="var(--mono)">family_edit · {zh ? '家庭旅行计划' : 'Trip plan'}</text>
+      <rect x="34" y="204" width="222" height="38" rx="2" fill="var(--chip)" stroke="var(--red)" stroke-dasharray="4 3" />
+      <text x="44" y="227" fill="var(--red)" font-size="11" font-family="var(--sans)" font-weight="600">
+        {zh ? '🔒 上锁私密笔记：始终不共享' : '🔒 Locked notes: Never shared'}
+      </text>
+
+      <rect x="288" y="86" width="254" height="172" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="304" y="110" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '空间 B · 家人成员' : 'Space B · Family Member'}
+      </text>
+      <rect x="304" y="124" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="314" y="144" fill="var(--muted)" font-size="11" font-family="var(--mono)">private · {zh ? '默认互不可见' : 'Isolated private'}</text>
+      <rect x="304" y="164" width="222" height="32" rx="2" fill="var(--bg)" stroke="var(--line-strong)" />
+      <text x="314" y="184" fill="var(--text)" font-size="11" font-family="var(--mono)">family_read · {zh ? '家庭证件清单' : 'Shared docs'}</text>
+      <rect x="304" y="204" width="222" height="38" rx="2" fill="var(--chip)" stroke="var(--line)" />
+      <text x="314" y="227" fill="var(--muted)" font-size="11" font-family="var(--sans)">
+        {zh ? '✓ 仅可读/改授权范围与家庭 Drop' : '✓ Scoped notes & Family Drop'}
+      </text>
+
+      <rect x="18" y="274" width="524" height="56" rx="4" fill="var(--surface)" stroke="var(--line)" />
+      <text x="34" y="298" fill="var(--text)" font-size="11.5" font-family="var(--mono)" font-weight="600">
+        {zh ? '纯增量迁移（无 DROP / DELETE）' : 'Additive DB migration'}
+      </text>
+      <text x="276" y="298" fill="var(--muted)" font-size="11.5" font-family="var(--sans)">
+        {zh ? '支持成员管理、重置口令、撤销邀请与家庭中转站' : 'Manage members, reset passphrases & revoke invites'}
+      </text>
+      <text x="34" y="317" fill="var(--faint)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '原有个人笔记、附件、保险库与 storage.key 零改动保留' : 'Existing notes, vault & storage.key stay untouched'}
+      </text>
+    </g>
+  )}
+
+  {kind === 'backup' && (
+    <g>
+      <rect x="18" y="32" width="196" height="286" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="34" y="56" fill="var(--red)" font-size="11" font-family="var(--mono)" font-weight="700">
+        {zh ? '单一状态目录 data/' : 'SINGLE FOLDER data/'}
+      </text>
+      <rect x="34" y="72" width="164" height="44" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="44" y="92" fill="var(--text)" font-size="11.5" font-family="var(--mono)" font-weight="600">motely.db</text>
+      <text x="44" y="108" fill="var(--faint)" font-size="10" font-family="var(--mono)">SQLCipher AES-256</text>
+
+      <rect x="34" y="126" width="164" height="44" rx="3" fill="var(--bg)" stroke="var(--line)" />
+      <text x="44" y="146" fill="var(--text)" font-size="11.5" font-family="var(--mono)" font-weight="600">attachments/</text>
+      <text x="44" y="162" fill="var(--faint)" font-size="10" font-family="var(--mono)">Chunked AES-256-GCM</text>
+
+      <rect x="34" y="180" width="164" height="44" rx="3" fill="var(--bg)" stroke="var(--red)" />
+      <text x="44" y="200" fill="var(--red)" font-size="11.5" font-family="var(--mono)" font-weight="600">storage.key</text>
+      <text x="44" y="216" fill="var(--faint)" font-size="10" font-family="var(--sans)">
+        {zh ? '独立静态主密钥（请离线备份）' : 'Offline backup required'}
+      </text>
+
+      <rect x="34" y="234" width="164" height="68" rx="3" fill="var(--chip)" stroke="var(--line)" />
+      <text x="44" y="254" fill="var(--text)" font-size="11" font-family="var(--mono)">backups/</text>
+      <text x="44" y="272" fill="var(--muted)" font-size="10" font-family="var(--mono)">VACUUM INTO</text>
+      <text x="44" y="288" fill="var(--muted)" font-size="10" font-family="var(--mono)">pre-restore-*.db</text>
+
+      <line x1="218" y1="106" x2="262" y2="92" stroke="var(--red)" stroke-width="1.8" marker-end={`url(#fd-arr-${kind})`} />
+      <line x1="218" y1="226" x2="262" y2="246" stroke="var(--faint)" stroke-width="1.8" marker-end={`url(#fd-arr-muted-${kind})`} />
+
+      <rect x="268" y="32" width="274" height="134" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="284" y="56" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '加密热备与原子恢复' : 'Encrypted Hot Backup & Restore'}
+      </text>
+      <rect x="284" y="70" width="114" height="36" rx="2" fill="var(--bg)" stroke="var(--red)" />
+      <text x="341" y="92" text-anchor="middle" fill="var(--red)" font-size="11" font-family="var(--mono)">.motelybak</text>
+      <rect x="410" y="70" width="116" height="36" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="468" y="92" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">
+        {zh ? '每日 age 快照' : 'Daily age'}
+      </text>
+      <text x="284" y="128" fill="var(--muted)" font-size="11" font-family="var(--sans)">
+        {zh ? '设置页 Step-up 二次验证后一键创建/恢复' : 'Create & hot-restore after step-up check'}
+      </text>
+      <text x="284" y="148" fill="var(--faint)" font-size="10" font-family="var(--mono)">
+        {zh ? '恢复前自动留底 · 跨机迁移可填旧 key' : 'Keeps pre-restore copy automatically'}
+      </text>
+
+      <rect x="268" y="182" width="274" height="136" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
+      <text x="284" y="206" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
+        {zh ? '最小权限远程 MCP 协作' : 'Capability-Scoped Remote MCP'}
+      </text>
+      <rect x="284" y="220" width="242" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="294" y="236" fill="var(--text)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '✓ notes:read       [可单独吊销]' : '✓ notes:read       [Revocable]'}
+      </text>
+      <rect x="284" y="250" width="242" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
+      <text x="294" y="266" fill="var(--text)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '✓ inbox:capture    [仅写速记]' : '✓ inbox:capture    [Write-only]'}
+      </text>
+      <rect x="284" y="280" width="242" height="24" rx="2" fill="var(--chip)" stroke="var(--red)" stroke-dasharray="3 2" />
+      <text x="294" y="296" fill="var(--red)" font-size="10.5" font-family="var(--mono)">
+        {zh ? '✕ vault / admin    [会话严格隔离]' : '✕ vault / admin    [Isolated]'}
+      </text>
+    </g>
+  )}
+</svg>

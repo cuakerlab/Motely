@@ -84,10 +84,14 @@ node website/scripts/capture-product-ui.mjs
 
 The script starts a tiny sample API on port 8080 and the Vite dev server, then writes WebP files. It is not part of `npm run build`.
 
+## Diagrams & layout components
+
+- `src/components/FeatureDiagram.astro`: theme-aware, bilingual inline SVG illustrations for the 8 core product features (`markdown`, `search`, `vault`, `drop`, `share`, `sync`, `family`, `backup`).
+- `src/components/DeployFlowDiagram.astro`: 5-step deployment flow and network trust-zone topology diagram (`frps` stateless VPS + home LAN `Motely`).
+
 ## Before calling the site finished
 
 - Set `demoUrl` when a demo host exists.
-- Replace the sponsor `REPLACE_ME` links (GitHub Sponsors and 爱发电).
 - Swap in screenshots from a real vault if these sample notes should not ship.
 - The product UI still says 「私笺」 in places, and older docs say 「微记」. This site uses **Motely** only.
 
