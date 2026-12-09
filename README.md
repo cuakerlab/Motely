@@ -117,7 +117,6 @@ sudo xattr -cr "/Volumes/Motely/Motely.app"
 - **安全研究友好**：为自动化研究场景提供受控的远程调用入口，而不必开放整个管理面。
 
 ### 9. 家庭协作版（v1.0.0+）
-
 个人版之外新增**家庭空间**，让同一台服务器安全地服务几位家人，同时保持各自数据的私密边界：
 
 - **多成员数据隔离**：所有笔记、保险库条目、附件与中转文件都带 `owner_id`，服务端逐行校验访问权，成员之间**默认互不可见**。
@@ -128,6 +127,12 @@ sudo xattr -cr "/Volumes/Motely/Motely.app"
 - **按需开启**：个人版默认关闭（`family_enabled: false`），可在设置页开启后邀请成员；不启用时行为与个人版完全一致。
 
 > **升级提示**：v1.0.0 的数据库迁移为**纯增量**（新增 `users` / `family_config` / `family_invites` 表与 `owner_id` 列，无 `DROP` / `DELETE` / `RENAME`），现有笔记、附件、保险库与版本历史全部保留，`storage.key` 不会被重新生成。升级前仍建议先做一次备份。
+
+### 10. 中英双语与多平台客户端（v1.1.0+）
+
+- **界面双语**：Web 与桌面端可「跟随系统 / 简体中文 / English」三档切换，文案集中维护在 `web/src/i18n/{zh-CN,en-US}.ts`，选择结果记在本地 `motely_locale`。
+- **多平台安装包**：Release 同时提供 Linux（AppImage / deb）、Windows（MSI / setup.exe）、macOS（dmg）与 Android（APK）客户端，并附带统一更新清单 `latest.json` 供自动更新使用。
+- **公开演示模式**（可选）：设置 `MOTELY_DEMO=1` 可启用只读体验实例——固定口令、灌入示例笔记、每晚 UTC 重置并限制上传体积，适合放在小规格公网机器上做公开演示。**该模式下口令是公开的，不可用于存放真实数据**；个人部署默认关闭（`/api/health` 会返回 `demo: false`）。
 
 ---
 
@@ -484,6 +489,7 @@ cd apps/client/src-tauri && cargo test
 - **M5 桌面端 ✅**：Tauri 2 轻客户端（系统钥匙串快速解锁、`⌥Space` 全局速记、断网只读缓存与待发队列；未做 macOS `.dmg` 公证签名）
 - **M6 同步与跨端 ✅**：基于 `sync_seq` 的多端增量双向同步（`GET /api/sync/pull`、`POST /api/sync/push`）、Tauri 2 移动端工程配置，以及 HarmonyOS NEXT（`apps/harmony`，ArkTS + ArkWeb + `AssetStoreKit`）原生壳工程编译就绪（尚未在真实 iOS / Android / HarmonyOS 物理设备运行联调）
 - **M7 协作与分发 ✅**：最小权限远程 MCP 协作（能力级授权与逐条吊销）、免鉴权公开分享（附件按 `sha256` 隔离、可撤销可过期）、文件中转站 Drop（全链路 SHA-256 校验、断点续传、TTL 过期）、客户端自动更新（minisign 签名校验 + 服务端 `/api/updates/*` 分发）
+- **M10 多平台与国际化 ✅**：中英双语界面（跟随系统 / 手动切换）、Linux（AppImage/deb）+ Windows（MSI/exe）+ macOS（dmg）+ Android（APK）多平台客户端发布与 `latest.json` 更新清单、GitHub Pages 官网与文档站、可选的公开演示模式
 - **M9 家庭协作版 ✅**：家庭空间多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`，私密笔记始终不共享）、一次性邀请码（哈希入库）、成员管理与家庭中转站；个人版默认关闭该能力
 - **M8 运维体验 ✅**：一键更新脚本体系（`deploy/update.sh` 服务端、`update-local.sh` 远端推送、`update-mac.sh` 本机自更新）、统一版本号管理（`deploy/bump-version.sh` 同步 Cargo / Web / 桌面端 / 鸿蒙端）、Linux 发布包与客户端安装包自动化流水线
 
@@ -495,7 +501,8 @@ cd apps/client/src-tauri && cargo test
 
 | 版本 | 主要内容 |
 |---|---|
-| **v1.1.1** | Web 与桌面端中英双语（zh-CN / en-US，可跟随系统或在设置中切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留） |
+| **v1.1.1** | 中英双语（zh-CN / en-US，可跟随系统或手动切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留）；修复家庭邀请链接 origin 重复 |
+| **v1.1.0** | 多平台客户端发布（Linux AppImage/deb、Windows MSI/exe、macOS dmg、Android APK）与 `latest.json` 更新清单；公开演示模式 `MOTELY_DEMO=1`；官网与文档站（GitHub Pages） |
 | **v1.0.0** | 个人版正式定版；新增**家庭协作版**：多成员数据隔离（`owner_id` 逐行校验）、三档可见性（`private` / `family_read` / `family_edit`）、一次性邀请码、成员管理与家庭中转站；数据库纯增量迁移，现有数据零丢失 |
 | **v0.2.4** | 修复 macOS 中转站复制文件失败与分享外链预览无响应；修复公开取件页深浅色按钮错位与深色模式卡片样式 |
 | **v0.2.3** | 暗房显影灯箱；笔记与中转站双向流转；全端上传进度弹层与分享目标选择器；中转站预览修复；新增一键部署脚本 `deploy/deploy.sh`；README 补齐全部新功能说明并新增 CHANGELOG |

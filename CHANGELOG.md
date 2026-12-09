@@ -4,21 +4,27 @@
 
 ---
 
+
 ## [v1.1.1] — 2026-12-08
 
-v1.1.0 标签已经带上中英双语，但 `build-windows-client` 编译失败，Release 里没有 Windows 安装包，也没有 `latest.json`。本版本修好 Windows 桌面端编译，并把仓库版本号对齐到 1.1.1（此前 Cargo / Web / Tauri / 鸿蒙源码里仍是 1.0.0，安装包文件名来自 git tag）。
-
 ### 新增
-- **中英双语（zh-CN / en-US）**：Web 与桌面端界面可跟随系统语言，也可在设置里切换「跟随系统 / 简体中文 / English」。
+- **中英双语（zh-CN / en-US）**：Web 与桌面端界面可跟随系统语言，也可在设置里切换「跟随系统 / 简体中文 / English」。文案集中于 `web/src/i18n/{zh-CN,en-US}.ts`
 
 ### 修复
-- **Windows 桌面端编译**：`GlobalHotKeyManager` 在 Windows 上持有 HWND（`*mut c_void`），不是 `Send + Sync`，放进 Tauri 的 `app.manage` 会触发 `error[E0277]`。热键管理器改为留在创建它的主线程上，Alt+Space 全局速记仍然注册；事件仍从 `GlobalHotKeyEvent` 通道分发。
+- **Windows 桌面端编译**：`GlobalHotKeyManager` 在 Windows 上持有 HWND（`*mut c_void`），不满足 `Send + Sync`，放入 Tauri 的 `app.manage` 会触发 `error[E0277]`。热键管理器改为留在创建它的主线程上，`Alt+Space` 全局速记仍正常注册
+- **家庭邀请链接 origin 重复**：拼接邀请 URL 时不再重复追加 origin 前缀
+
+> v1.1.0 标签已带上中英双语，但 `build-windows-client` 编译失败，Release 里没有 Windows 安装包与 `latest.json`。本版本修好 Windows 桌面端编译，并把仓库版本号对齐到 1.1.1（此前 Cargo / Web / Tauri / 鸿蒙源码里仍是 1.0.0，安装包文件名来自 git tag）。
 
 ---
 
-## [v1.0.0] — 2026-12-08
+## [v1.1.0] — 2026-12-08
 
-Motely 个人版正式定版里程碑：集私密 Markdown 笔记、零知识加密保险库（E2EE）、全端桌面/鸿蒙原生体验、文件中转站（Drop）、免鉴权公开分享与远程 MCP 协作为一体的完整个人知识与传输中枢。
+### 新增
+- **多平台客户端发布**：CI 同时产出 Linux（AppImage / deb）、Windows（MSI / setup.exe）、macOS（dmg）、Android（APK）安装包与统一更新清单 `latest.json`
+- **公开演示模式**：`MOTELY_DEMO=1` 启用只读体验实例（固定口令、示例笔记、每晚 UTC 重置、上传体积限制）；个人部署默认关闭（`/api/health` 返回 `demo: false`）
+- **官网与文档站**（GitHub Pages）：`website/` 目录，含中英双语文案、功能图示与部署流程说明
+- 补充 macOS Gatekeeper「应用已损坏」提示的说明文档
 
 ---
 
