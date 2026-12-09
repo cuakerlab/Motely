@@ -4,6 +4,7 @@ export const releaseTagUrl = 'https://github.com/cuakerlab/Motely/releases/tag/v
 export const licenseUrl = 'https://github.com/cuakerlab/Motely/blob/main/LICENSE';
 export const harmonyUrl = 'https://github.com/cuakerlab/Motely/blob/main/apps/harmony/README.md';
 export const clientRepoUrl = 'https://github.com/cuakerlab/Motely/tree/main/apps/client';
+export const cuakerLabUrl = 'https://github.com/cuakerlab';
 
 export const linuxDoUrl = 'https://linux.do/';
 export const linuxDoBadge =

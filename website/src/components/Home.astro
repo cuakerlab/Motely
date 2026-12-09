@@ -1,9 +1,11 @@
 ---
 import Base from '../layouts/Base.astro';
 import Logo from './Logo.astro';
+import CuakerLabBadge from './CuakerLabBadge.astro';
 import FeatureDiagram from './FeatureDiagram.astro';
 import DeployFlowDiagram from './DeployFlowDiagram.astro';
 import {
+  cuakerLabUrl,
   linuxDoBadge,
   linuxDoUrl,
   releaseAsset,
@@ -389,6 +391,15 @@ function ext(item: LinkItem) {
       </div>
       <div class="legal">
         <span>{copy.copyright}</span>
+        <a
+          class="cuakerlab-badge"
+          href={cuakerLabUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={copy.lang === 'zh' ? 'CuakerLab 歘客实验室' : 'CuakerLab — Subtraction Lab'}
+        >
+          <CuakerLabBadge lang={copy.lang} />
+        </a>
         <a class="linuxdo-badge" href={linuxDoUrl} target="_blank" rel="noopener noreferrer" aria-label="LINUX DO">
           <img src={linuxDoBadge} alt="LINUX DO" height="20" loading="lazy" />
         </a>

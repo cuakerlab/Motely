@@ -5,6 +5,7 @@ import { LanguageToggle, useI18n } from '../i18n';
 import { copyTextSafely } from '../utils/mcpPrompt';
 import { formatShareMarkdown } from '../utils/shareUtils';
 import { BrandLogo } from './BrandLogo';
+import { CuakerLabIcon } from './CuakerLabIcon';
 import { ImageLightbox, type LightboxPayload } from './ImageLightbox';
 import { MarkdownPreview } from './MarkdownPreview';
 
@@ -162,7 +163,8 @@ export function SharedNoteView({ token }: Props) {
       </main>
 
       <footer className="share-footer mono">
-        {t('shareNote.footer')}
+        <CuakerLabIcon size={14} />
+        <span>{t('shareNote.footer')}</span>
       </footer>
 
       <ImageLightbox

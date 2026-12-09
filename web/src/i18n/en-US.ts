@@ -1321,4 +1321,7 @@ export const enUS: Record<MessageKey, string> = {
   'settings.s06.aboutDescPre': 'Created by CuakerLab',
   'settings.s06.aboutDescPost': ' · Private self-hosted encrypted notebook and zero-knowledge vault. Your data stays on your server.',
   'settings.s06.repoBtn': 'GitHub Repo',
+  'settings.s06.studioBadge': 'SUBTRACTION LAB',
+  'settings.s06.studioDesc': 'Subtraction engineering with an AI scalpel — cut away bloat, carve out precision. Less is more.',
+  'settings.s06.studioBtn': 'Organization',
 };

@@ -10,6 +10,7 @@ import { LanguageToggle, useI18n } from '../i18n';
 import { clearAllOfflineCache } from '../offline/offlineCache';
 import { clearAllImageCaches } from '../utils/imageCache';
 import { BrandLogo } from './BrandLogo';
+import { CuakerLabIcon } from './CuakerLabIcon';
 
 const AVATAR_COLORS = [
   '#f43d3f',
@@ -440,7 +441,10 @@ export function FamilyJoinView({ code }: Props) {
       </div>
 
       <div className="auth-foot">
-        <span>{t('common.brandFooter')}</span>
+        <span className="auth-foot-brand">
+          <CuakerLabIcon size={14} />
+          <span>{t('common.brandFooter')}</span>
+        </span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

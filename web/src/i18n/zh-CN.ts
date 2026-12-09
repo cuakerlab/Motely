@@ -1319,6 +1319,9 @@ export const zhCN = {
   'settings.s06.aboutDescPre': 'CuakerLab（歘客实验室）出品',
   'settings.s06.aboutDescPost': ' · 专为你一人而设的私有加密笺簿与零知识金库，数据留于内网，思想只归自己。',
   'settings.s06.repoBtn': '开源仓库',
+  'settings.s06.studioBadge': '歘客实验室',
+  'settings.s06.studioDesc': '主做减法工程，执 AI 手术刀，切掉大而杂，削出小而精——少即是多，极简即原则。',
+  'settings.s06.studioBtn': '访问主页',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

@@ -65,6 +65,7 @@ import {
 } from '../utils/mcpPrompt';
 import { buildPublicShareUrl } from '../utils/shareUtils';
 import { LocalePreference, useI18n } from '../i18n';
+import { CuakerLabIcon } from './CuakerLabIcon';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -2124,6 +2125,27 @@ export function SettingsView({
                   rel="noreferrer"
                 >
                   <ExternalLink size={13} /> {t('settings.s06.repoBtn')}
+                </a>
+              </div>
+            </div>
+            <div className="st-row">
+              <span className="st-ico st-ico-brand">
+                <CuakerLabIcon size={24} />
+              </span>
+              <div className="st-main">
+                <h4>
+                  CuakerLab <span className="st-badge">{t('settings.s06.studioBadge')}</span>
+                </h4>
+                <p>{t('settings.s06.studioDesc')}</p>
+              </div>
+              <div className="st-acts">
+                <a
+                  className="btn-ghost"
+                  href="https://github.com/cuakerlab"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink size={13} /> {t('settings.s06.studioBtn')}
                 </a>
               </div>
             </div>

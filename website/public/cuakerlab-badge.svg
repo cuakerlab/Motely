@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="162" height="20" viewBox="0 0 162 20" role="img" aria-labelledby="title-badge-zh desc-badge-zh">
+  <title id="title-badge-zh">CuakerLab 歘客实验室 Badge</title>
+  <desc id="desc-badge-zh">20px height shields-style badge for CuakerLab（歘客实验室）.</desc>
+  <defs>
+    <clipPath id="cl-clip-zh">
+      <rect width="162" height="20" rx="3" fill="#fff"/>
+    </clipPath>
+    <linearGradient id="cl-shine-zh" x2="0" y2="100%">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.08"/>
+      <stop offset="1" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#cl-clip-zh)">
+    <rect width="90" height="20" fill="#0B0C0E"/>
+    <rect x="90" width="72" height="20" fill="#06B6D4"/>
+    <rect width="162" height="20" fill="url(#cl-shine-zh)"/>
+    <svg x="6" y="3" width="14" height="14" viewBox="80 80 352 352">
+      <path d="M 387 164 A 160 160 0 1 0 387 348 L 337.6 298.6 A 92 92 0 1 1 337.6 213.4 Z" fill="#F8FAFC"/>
+      <path d="M 204 234 H 408 L 364 278 H 204 Z" fill="#06B6D4"/>
+    </svg>
+    <g font-family="Verdana, Geneva, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-rendering="geometricPrecision">
+      <text x="24" y="14" font-weight="600" fill="#F8FAFC">CuakerLab</text>
+      <text x="126" y="14" text-anchor="middle" font-weight="700" fill="#0B0C0E">歘客实验室</text>
+    </g>
+  </g>
+  <rect x="0.25" y="0.25" width="161.5" height="19.5" rx="3" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="0.5"/>
+</svg>

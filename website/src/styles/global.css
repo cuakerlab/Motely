@@ -542,6 +542,9 @@ h2 {
 .site-footer a:hover { text-decoration: underline; }
 .legal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 13px; }
 .legal a { color: var(--faint); }
+.cuakerlab-badge { display: inline-flex; align-items: center; line-height: 0; border-radius: 3px; transition: opacity 150ms ease; }
+.cuakerlab-badge:hover { text-decoration: none; opacity: 0.88; }
+.cuakerlab-badge svg { height: 20px; width: auto; display: block; }
 .linuxdo-badge { display: inline-flex; align-items: center; line-height: 0; }
 .linuxdo-badge img { height: 20px; width: auto; }
 

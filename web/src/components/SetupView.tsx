@@ -3,6 +3,7 @@ import { ArrowRight, Check, Copy, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { LanguageToggle, useI18n } from '../i18n';
 import { BrandLogo } from './BrandLogo';
+import { CuakerLabIcon } from './CuakerLabIcon';
 
 interface Props {
   publicDomain?: string | null;
@@ -225,7 +226,10 @@ export function SetupView({ publicDomain, serverUrl, onSwitchServer, onDone }: P
       </div>
 
       <div className="auth-foot">
-        <span>{t('setup.footerStep', { step })}</span>
+        <span className="auth-foot-brand">
+          <CuakerLabIcon size={14} />
+          <span>{t('setup.footerStep', { step })}</span>
+        </span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

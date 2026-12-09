@@ -3,6 +3,7 @@ import { ArrowRight, Globe, Loader2, Server, WifiOff } from 'lucide-react';
 import { LanguageToggle, useI18n } from '../i18n';
 import { probeServer, setServerUrl } from '../platform/bridge';
 import { BrandLogo } from './BrandLogo';
+import { CuakerLabIcon } from './CuakerLabIcon';
 
 interface Props {
   initialUrl?: string | null;
@@ -152,7 +153,10 @@ export function ServerConnectView({
       </div>
 
       <div className="auth-foot">
-        <span>{t('common.brandFooter')}</span>
+        <span className="auth-foot-brand">
+          <CuakerLabIcon size={14} />
+          <span>{t('common.brandFooter')}</span>
+        </span>
         <a href="https://github.com/cuakerlab/Motely" target="_blank" rel="noreferrer">
           github.com/cuakerlab/Motely
         </a>

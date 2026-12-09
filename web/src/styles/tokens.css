@@ -747,6 +747,7 @@ a { color: inherit; text-decoration: none; }
   display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px;
   text-align: center; font-family: var(--mono); font-size: 10.5px; letter-spacing: .12em; color: #757282;
 }
+.auth-foot-brand { display: inline-flex; align-items: center; gap: 6px; }
 .auth-foot a {
   color: #a9a6b5;
   text-decoration: underline;
@@ -783,6 +784,7 @@ a { color: inherit; text-decoration: none; }
 .st-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .st-row:last-child { border: 0; }
 .st-ico { width: 36px; height: 36px; border: 1px solid var(--line-2); background: var(--surface); display: grid; place-items: center; color: var(--muted); flex: none; }
+.st-ico-brand { padding: 0; border-color: transparent; background: transparent; }
 .st-main { flex: 1; min-width: 0; }
 .st-main h4 { font-size: 14px; font-weight: 650; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .st-main p { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
@@ -1081,6 +1083,11 @@ html.motely-demo .auth-shell {
 .share-footer {
   border-top: 1px solid var(--line);
   padding: 16px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 7px;
   text-align: center;
   font-size: 11px;
   color: var(--faint);
