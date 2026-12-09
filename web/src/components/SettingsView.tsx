@@ -61,6 +61,7 @@ import {
   buildMcpEndpointUrl,
   copyTextSafely,
   resolvePublicBaseUrl,
+  resolvePublicUrl,
 } from '../utils/mcpPrompt';
 import { buildPublicShareUrl } from '../utils/shareUtils';
 import { LocalePreference, useI18n } from '../i18n';
@@ -427,7 +428,10 @@ export function SettingsView({
           display_hint: inviteHint.trim() || undefined,
           ttl_hours: inviteTtlHours,
         });
-        const fullUrl = `${publicBaseUrl}${res.join_url}`;
+        const fullUrl = resolvePublicUrl(
+          publicBaseUrl,
+          res.join_url || `/join/${encodeURIComponent(res.code)}`,
+        );
         setCreatedInviteUrl(fullUrl);
         setInviteHint('');
         await loadAll();

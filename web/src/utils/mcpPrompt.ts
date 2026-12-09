@@ -21,6 +21,15 @@ export function resolvePublicBaseUrl(
   return window.location.origin.replace(/\/+$/, '');
 }
 
+/** 将后端返回的绝对链接或相对路径规范化为完整访问 URL，避免重复拼接域名 */
+export function resolvePublicUrl(baseUrl: string, rawPathOrUrl: string): string {
+  const raw = rawPathOrUrl.trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const origin = (baseUrl || window.location.origin).replace(/\/+$/, '');
+  return raw.startsWith('/') ? `${origin}${raw}` : `${origin}/${raw}`;
+}
+
 export function buildMcpEndpointUrl(baseUrl: string, token?: string): string {
   const clean = baseUrl.replace(/\/+$/, '');
   const trimmed = token?.trim();
