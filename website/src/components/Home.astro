@@ -46,7 +46,7 @@ function ext(item: LinkItem) {
           <span class="when-dark">{copy.themeToLight}</span>
         </button>
         {demoUrl ? (
-          <a class="btn btn-red btn-small" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.demo}</a>
+          <a class="btn btn-red btn-small" href={demoUrl} target="_blank" rel="noopener noreferrer" data-umami-event="click-demo">{copy.demo}</a>
         ) : (
           <span class="soon header-demo" role="note" title={copy.demoHint}>{copy.demoTodo}</span>
         )}
@@ -75,7 +75,7 @@ function ext(item: LinkItem) {
           <p class="lead">{copy.heroLead}</p>
           <div class="hero-actions">
             {demoUrl ? (
-              <a class="btn btn-red" href={demoUrl} target="_blank" rel="noopener noreferrer">{copy.heroPrimary}</a>
+              <a class="btn btn-red" href={demoUrl} target="_blank" rel="noopener noreferrer" data-umami-event="click-demo">{copy.heroPrimary}</a>
             ) : null}
             <a class={demoUrl ? 'btn btn-ghost' : 'btn btn-red'} href="#deploy">{copy.heroSecondary}</a>
             {demoUrl ? null : <span class="soon" role="note" title={copy.demoHint}>{copy.demoTodo}</span>}
@@ -290,8 +290,8 @@ function ext(item: LinkItem) {
             <p class="lead">{copy.downloadLead}</p>
           </div>
           <div class="download-actions">
-            <a class="btn btn-red" href={releaseTagUrl} target="_blank" rel="noopener noreferrer">{copy.releaseTagLabel}</a>
-            <a class="btn btn-ghost" href={releasesUrl} target="_blank" rel="noopener noreferrer">{copy.releaseAllLabel}</a>
+            <a class="btn btn-red" href={releaseTagUrl} target="_blank" rel="noopener noreferrer" data-umami-event="open-releases">{copy.releaseTagLabel}</a>
+            <a class="btn btn-ghost" href={releasesUrl} target="_blank" rel="noopener noreferrer" data-umami-event="open-releases">{copy.releaseAllLabel}</a>
           </div>
         </div>
 
@@ -302,7 +302,14 @@ function ext(item: LinkItem) {
               <p class="client-summary">{client.summary}</p>
               <div class="client-files">
                 {client.files.map((file) => (
-                  <a class="btn btn-ink btn-small" href={releaseAsset(file.file)} target="_blank" rel="noopener noreferrer">
+                  <a
+                    class="btn btn-ink btn-small"
+                    href={releaseAsset(file.file)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-umami-event="download-client"
+                    data-umami-event-file={file.file}
+                  >
                     {file.label}
                   </a>
                 ))}
@@ -346,7 +353,7 @@ function ext(item: LinkItem) {
           </div>
         </div>
         <div class="oss-actions">
-          <a class="btn btn-red" href={repoUrl} target="_blank" rel="noopener noreferrer">{copy.ossStar}</a>
+          <a class="btn btn-red" href={repoUrl} target="_blank" rel="noopener noreferrer" data-umami-event="open-github">{copy.ossStar}</a>
         </div>
       </div>
     </section>

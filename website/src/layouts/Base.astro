@@ -5,6 +5,7 @@ import '@fontsource-variable/geist-mono/wght.css';
 import '../styles/global.css';
 import type { Copy } from '../i18n/ui';
 import { absoluteUrl, publicPath } from '../paths';
+import { umamiAnalytics } from '../../site.config';
 
 interface Props {
   copy: Copy;
@@ -83,6 +84,15 @@ const jsonLd = {
     <link rel="apple-touch-icon" href={publicPath('apple-touch-icon.png')} />
     <link rel="manifest" href={publicPath('site.webmanifest')} />
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    {!noindex && umamiAnalytics.websiteId && umamiAnalytics.scriptUrl && (
+      <script
+        is:inline
+        defer
+        src={umamiAnalytics.scriptUrl}
+        data-website-id={umamiAnalytics.websiteId}
+        data-domains={umamiAnalytics.domains || undefined}
+      />
+    )}
   </head>
   <body>
     <a class="skip" href="#main">{copy.skip}</a>

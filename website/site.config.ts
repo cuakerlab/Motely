@@ -21,6 +21,24 @@ export const siteUrl = 'https://cuakerlab.github.io/Motely/';
  */
 export const demoUrl: string | null = 'https://142-111-211-102.sslip.io';
 
+export interface UmamiConfig {
+  /** Umami tracker script URL (Umami Cloud or self-hosted). */
+  scriptUrl: string;
+  /** Website ID from Umami dashboard. Set to null to disable tracking. */
+  websiteId: string | null;
+  /** Restrict collection to production hostname (avoids localhost dev noise). */
+  domains?: string;
+}
+
+/**
+ * Cookie-free analytics for the marketing site only (never used inside Motely app).
+ */
+export const umamiAnalytics: UmamiConfig = {
+  scriptUrl: 'https://cloud.umami.is/script.js',
+  websiteId: 'f72b09bd-c9e6-4a47-a819-d7f9de43d2e8',
+  domains: new URL(siteUrl).hostname,
+};
+
 export interface ResolvedSite {
   /** Absolute URL of the site root, always with a trailing slash. */
   siteUrl: string;

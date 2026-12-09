@@ -89,6 +89,15 @@ The script starts a tiny sample API on port 8080 and the Vite dev server, then w
 - `src/components/FeatureDiagram.astro`: theme-aware, bilingual inline SVG illustrations for the 8 core product features (`markdown`, `search`, `vault`, `drop`, `share`, `sync`, `family`, `backup`).
 - `src/components/DeployFlowDiagram.astro`: 5-step deployment flow and network trust-zone topology diagram (`frps` stateless VPS + home LAN `Motely`).
 
+## Analytics (Umami)
+
+The marketing site supports cookie-free [Umami](https://umami.is/) analytics configured in `site.config.ts` (`umamiAnalytics`):
+
+- **Umami Cloud**: create a website in `cloud.umami.is` and set `websiteId` (keep `scriptUrl: 'https://cloud.umami.is/script.js'`).
+- **Self-hosted Umami**: set both `scriptUrl` (e.g. `https://stats.example.com/script.js`) and `websiteId`.
+
+Tracking is disabled when `websiteId` is `null` and is strictly limited to this marketing site (never included in the Motely server or clients).
+
 ## Before calling the site finished
 
 - Set `demoUrl` when a demo host exists.
