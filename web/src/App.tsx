@@ -89,9 +89,12 @@ import { SendToNoteModal, type SendToNoteTarget } from './components/SendToNoteM
 import {
   computeNoteHash,
   createDraftNoteId,
+  dedupeNoteSummaries,
   DraftNoteRegistry,
+  insertPendingNotesRespectingPinned,
   isDraftNoteId,
   NoteSaveCoordinator,
+  replaceDraftWithRealSummary,
   SaveSnapshot,
 } from './utils/noteSaveEngine';
 import {
@@ -354,6 +357,7 @@ export function App() {
   }
   const saveCoordRef = useRef(new NoteSaveCoordinator());
   const draftRegistryRef = useRef(new DraftNoteRegistry<Note, NoteSummary>());
+  const listReqSeqRef = useRef(0);
   const noteMemCacheRef = useRef<Map<string, Note>>(new Map());
   const notesRef = useRef<NoteSummary[]>(notes);
   const filterRef = useRef<FilterState>(filter);
@@ -650,6 +654,7 @@ export function App() {
   }, [lockVault]);
 
   const loadSidebarAndList = useCallback(async (f: FilterState = filter) => {
+    const reqSeq = ++listReqSeqRef.current;
     setListLoading(true);
     setSwipedNoteId(null);
     try {
@@ -715,6 +720,8 @@ export function App() {
         trashOrNotes = list;
       }
 
+      if (reqSeq !== listReqSeqRef.current) return [];
+
       setNotebooks(nbs);
       setTags(tagList);
       void saveNotebooksCache(nbs);
@@ -731,11 +738,13 @@ export function App() {
         return merged;
       }
     } catch {
+      if (reqSeq !== listReqSeqRef.current) return [];
       setOnline(false);
       const [cachedNbs, cachedList] = await Promise.all([
         loadNotebooksCache(),
         loadNotesListCache(),
       ]);
+      if (reqSeq !== listReqSeqRef.current) return [];
       setNotebooks(cachedNbs);
       if (f.type !== 'trash' && f.type !== 'settings' && f.type !== 'vault') {
         const filtered = cachedList.filter((n) => {
@@ -749,7 +758,9 @@ export function App() {
         return merged;
       }
     } finally {
-      setListLoading(false);
+      if (reqSeq === listReqSeqRef.current) {
+        setListLoading(false);
+      }
     }
     return [];
   }, [filter]);
@@ -896,17 +907,26 @@ export function App() {
             : (latestEntry?.pendingDraft?.bodyMd ?? initBody);
 
           setNotes((prev) =>
-            prev.map((item) =>
-              item.id === draftId
-                ? {
-                    ...item,
-                    id: created.id,
-                    version: created.version,
-                    updated_at: created.updated_at,
-                    title: curTitle || created.title,
-                  }
-                : item,
-            ),
+            replaceDraftWithRealSummary(prev, draftId, {
+              ...draftSummary,
+              id: created.id,
+              notebook_id: created.notebook_id,
+              title: curTitle || created.title,
+              excerpt: created.body_md.slice(0, 120),
+              pinned: created.pinned,
+              tags: created.tags,
+              version: created.version,
+              updated_at: created.updated_at,
+              has_image: draftSummary.has_image,
+              has_file: draftSummary.has_file,
+              owner_id: created.owner_id,
+              owner_name: created.owner_name,
+              visibility: created.visibility,
+              last_editor_id: created.last_editor_id,
+              last_editor_name: created.last_editor_name,
+              can_edit: created.can_edit,
+              can_delete: created.can_delete,
+            }),
           );
 
           const curHash = computeNoteHash(created.id, curTitle, curBody, false);
@@ -1464,6 +1484,18 @@ export function App() {
       toast(t('app.offlineNewNoteHint'));
       return;
     }
+    if (
+      activeNote &&
+      isDraftNoteId(activeNote.id) &&
+      draftRegistryRef.current.isCreating(activeNote.id) &&
+      !title.trim() &&
+      !body.trim()
+    ) {
+      requestAnimationFrame(() => {
+        titleInputRef.current?.focus();
+      });
+      return;
+    }
     if (saveTimerRef.current) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1528,7 +1560,12 @@ export function App() {
 
     filterRef.current = nextFilter;
     setFilter(nextFilter);
-    setNotes((prev) => [draftSummary, ...prev.filter((item) => item.id !== draftId)]);
+    setNotes((prev) =>
+      insertPendingNotesRespectingPinned(
+        [draftSummary],
+        dedupeNoteSummaries(prev.filter((item) => item.id !== draftId)),
+      ),
+    );
     setNotebooks((prev) =>
       prev.map((item) => (item.id === nb ? { ...item, note_count: item.note_count + 1 } : item)),
     );

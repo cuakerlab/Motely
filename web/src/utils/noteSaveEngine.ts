@@ -205,9 +205,110 @@ export function createDraftNoteId(): string {
   return `${DRAFT_NOTE_PREFIX}${uid}`;
 }
 
+export interface NoteSummaryLike {
+  id: string;
+  notebook_id: string;
+  title: string;
+  excerpt?: string;
+  pinned: boolean;
+  tags: string[];
+  version?: number;
+  updated_at: number;
+}
+
+function mergeTwoSummaries<T extends NoteSummaryLike>(existing: T, incoming: T): T {
+  const existingVer = existing.version ?? 0;
+  const incomingVer = incoming.version ?? 0;
+  const preferIncoming =
+    incomingVer > existingVer ||
+    (incomingVer === existingVer && incoming.updated_at >= existing.updated_at);
+  const primary = preferIncoming ? incoming : existing;
+  const secondary = preferIncoming ? existing : incoming;
+  return {
+    ...primary,
+    title: incoming.title || existing.title,
+    excerpt: primary.excerpt || secondary.excerpt,
+    updated_at: Math.max(existing.updated_at, incoming.updated_at),
+  };
+}
+
+/** 按 id 严格去重笔记摘要列表，避免同一篇笔记在列表与选中态中同时高亮两条 */
+export function dedupeNoteSummaries<T extends NoteSummaryLike>(list: T[]): T[] {
+  const indexById = new Map<string, number>();
+  const out: T[] = [];
+  for (const item of list) {
+    const idx = indexById.get(item.id);
+    if (idx === undefined) {
+      indexById.set(item.id, out.length);
+      out.push(item);
+    } else {
+      out[idx] = mergeTwoSummaries(out[idx], item);
+    }
+  }
+  return out;
+}
+
+/** 将待插入笔记按置顶分区插入列表（置顶在前、草稿/新建在非置顶首位），并严格按 id 去重 */
+export function insertPendingNotesRespectingPinned<T extends NoteSummaryLike>(
+  pendingItems: T[],
+  existingList: T[],
+): T[] {
+  const cleanPending = dedupeNoteSummaries(pendingItems);
+  const cleanExisting = dedupeNoteSummaries(existingList);
+  const existingMap = new Map(cleanExisting.map((item) => [item.id, item]));
+
+  const mergedPending = cleanPending.map((item) => {
+    const matched = existingMap.get(item.id);
+    return matched ? mergeTwoSummaries(matched, item) : item;
+  });
+  const pendingIds = new Set(mergedPending.map((item) => item.id));
+  const rest = cleanExisting.filter((item) => !pendingIds.has(item.id));
+
+  const pinnedPending = mergedPending.filter((item) => item.pinned);
+  const normalPending = mergedPending.filter((item) => !item.pinned);
+  const pinnedExisting = rest.filter((item) => item.pinned);
+  const normalExisting = rest.filter((item) => !item.pinned);
+
+  return dedupeNoteSummaries([
+    ...pinnedPending,
+    ...pinnedExisting,
+    ...normalPending,
+    ...normalExisting,
+  ]);
+}
+
+/** 将 draftId 原地转正为 realId，若并发列表已包含 realId 则自动合并去重并遵守置顶排序 */
+export function replaceDraftWithRealSummary<T extends NoteSummaryLike>(
+  prev: T[],
+  draftId: string,
+  resolvedPatch: T,
+): T[] {
+  const existingDraft = prev.find((item) => item.id === draftId);
+  const existingReal = prev.find((item) => item.id === resolvedPatch.id);
+
+  let merged = resolvedPatch;
+  if (existingDraft) {
+    merged = {
+      ...existingDraft,
+      ...resolvedPatch,
+      title: resolvedPatch.title || existingDraft.title,
+      excerpt: resolvedPatch.excerpt || existingDraft.excerpt,
+      updated_at: Math.max(existingDraft.updated_at, resolvedPatch.updated_at),
+    };
+  }
+  if (existingReal) {
+    merged = mergeTwoSummaries(existingReal, merged);
+  }
+
+  const cleanedPrev = prev.filter(
+    (item) => item.id !== draftId && item.id !== resolvedPatch.id,
+  );
+  return insertPendingNotesRespectingPinned([merged], cleanedPrev);
+}
+
 export interface DraftEntry<
   TNote extends { id: string; notebook_id: string },
-  TSummary extends { id: string; notebook_id: string; title: string; pinned: boolean; tags: string[]; updated_at: number },
+  TSummary extends NoteSummaryLike,
 > {
   draftId: string;
   notebookId: string;
@@ -224,8 +325,8 @@ export interface DraftEntry<
  * 乐观新建笔记生命周期注册表：支持 0ms 打开空白页、后台创建、草稿追随与 draftId -> realId 无感转正
  */
 export class DraftNoteRegistry<
-  TNote extends { id: string; notebook_id: string; title: string; body_md: string },
-  TSummary extends { id: string; notebook_id: string; title: string; pinned: boolean; tags: string[]; updated_at: number },
+  TNote extends { id: string; notebook_id: string; title: string; body_md: string; pinned?: boolean; version?: number; updated_at?: number },
+  TSummary extends NoteSummaryLike,
 > {
   private entries = new Map<string, DraftEntry<TNote, TSummary>>();
   private draftToReal = new Map<string, string>();
@@ -330,34 +431,34 @@ export class DraftNoteRegistry<
 
   mergeIntoList(serverList: TSummary[], filter: { type: string; value?: string }): TSummary[] {
     const deletedRealIds = new Set<string>();
+    const serverIds = new Set(serverList.map((item) => item.id));
     const pendingItems: TSummary[] = [];
 
     for (const entry of this.entries.values()) {
       if (entry.deleted && entry.realNote) {
         deletedRealIds.add(entry.realNote.id);
       }
-      if (entry.realNote || entry.deleted) continue;
+      if (entry.deleted) continue;
       const matches =
         filter.type === 'all' ||
         (filter.type === 'nb' && entry.notebookId === filter.value);
-      if (matches) {
+      if (!matches) continue;
+
+      if (!entry.realNote) {
         pendingItems.push(entry.summary);
+      } else if (!serverIds.has(entry.realNote.id)) {
+        // 若并发拉取返回的是尚未包含刚创建笔记的旧快照，则暂时保留转正后的条目
+        pendingItems.push({
+          ...entry.summary,
+          id: entry.realNote.id,
+          title: entry.pendingDraft?.title ?? entry.summary.title,
+          version: entry.realNote.version ?? entry.summary.version,
+          updated_at: entry.realNote.updated_at ?? entry.summary.updated_at,
+        });
       }
     }
 
-    const seen = new Set<string>();
-    const merged: TSummary[] = [];
-    for (const item of pendingItems) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
-        merged.push(item);
-      }
-    }
-    for (const item of serverList) {
-      if (deletedRealIds.has(item.id) || seen.has(item.id)) continue;
-      seen.add(item.id);
-      merged.push(item);
-    }
-    return merged;
+    const filteredServer = serverList.filter((item) => !deletedRealIds.has(item.id));
+    return insertPendingNotesRespectingPinned(pendingItems, filteredServer);
   }
 }
