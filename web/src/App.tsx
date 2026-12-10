@@ -3701,7 +3701,8 @@ export function App() {
                   <PanelLeft size={16} />
                 </button>
                 {activeNote && (
-                  <div className="crumb">
+                  <>
+                  <div className="crumb crumb-lead">
                     <span>//</span>
                     <select
                       value={activeNote.notebook_id}
@@ -3713,6 +3714,7 @@ export function App() {
                         <option key={nb.id} value={nb.id}>{notebookLabel(nb)}</option>
                       ))}
                     </select>
+                  </div>
                     {auth.family_enabled && !isDraftNoteId(activeNote.id) && (
                       isNoteOwner ? (
                         !activeNote.is_locked && (
@@ -3748,6 +3750,7 @@ export function App() {
                         </span>
                       )
                     )}
+                  <div className="crumb crumb-title">
                     <span>/</span>
                     <b className={noteLoading ? 'is-opening' : undefined}>
                       {noteLoading ? openingSummary?.title || t('app.openingNote') : title || t('note.untitled')}
@@ -3805,6 +3808,7 @@ export function App() {
                       )}
                     </button>
                   </div>
+                  </>
                 )}
                 <div className="ed-tools">
                   <div className="seg">

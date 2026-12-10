@@ -287,12 +287,29 @@ a { color: inherit; text-decoration: none; }
   container-type: inline-size; container-name: editor;
 }
 .ed-bar {
-  display: flex; align-items: center; gap: 8px; height: 52px; padding: 0 14px;
-  border-bottom: 1px solid var(--line); flex: none;
+  display: flex; align-items: center; gap: 8px; row-gap: 6px;
+  min-height: 52px; height: auto; padding: 0 14px;
+  border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap;
 }
 .crumb {
   font-family: var(--mono); font-size: 11.5px; color: var(--faint);
-  display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0; overflow: hidden;
+  display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden;
+}
+.crumb-lead {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.crumb-lead select {
+  flex: 0 1 auto;
+  min-width: 2.5em;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crumb-title {
+  flex: 1 1 0px;
+  min-width: 0;
+  overflow: hidden;
 }
 .crumb select {
   border: 1px solid transparent; background: transparent; padding: 2px 4px; border-radius: 2px;
@@ -373,7 +390,14 @@ a { color: inherit; text-decoration: none; }
   60% { transform: scale(1.16); }
   100% { transform: scale(1); }
 }
-.ed-tools { margin-left: auto; display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.ed-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  min-width: max-content;
+}
 .seg { display: flex; border: 1px solid var(--line-2); height: 30px; margin-right: 6px; border-radius: 2px; overflow: hidden; flex-shrink: 0; }
 .seg button { padding: 0 12px; font-size: 12.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0; word-break: keep-all; }
 .seg button.on { background: var(--text); color: var(--surface); }
@@ -1408,22 +1432,44 @@ html.motely-demo .auth-shell {
 @media (min-width: 901px) {
   @container editor (max-width: 680px) {
     .ed-bar {
-      height: auto;
-      min-height: 52px;
       padding: 8px 14px;
-      flex-wrap: wrap;
-      row-gap: 6px;
-    }
-    .ed-bar .crumb {
-      flex: 1 1 100%;
     }
     .ed-bar .ed-tools {
       margin-left: 0;
+      flex: 1 0 100%;
       width: 100%;
+      min-width: 0;
       flex-wrap: wrap;
       gap: 4px;
     }
     .ed-bar .ed-tools .btn-red {
+      margin-left: auto;
+    }
+  }
+
+  /* The visibility label is wider than the old 680px wrap. Drop the action
+     cluster to its own row before it can cover that control. Notes without
+     the control keep the single-row bar. */
+  @container editor (max-width: 1120px) {
+    .ed-bar:has(> .vis-select),
+    .ed-bar:has(> .collab-badge) {
+      padding: 8px 14px;
+    }
+    .ed-bar:has(> .vis-select) .crumb-title,
+    .ed-bar:has(> .collab-badge) .crumb-title {
+      flex: 1 1 auto;
+    }
+    .ed-bar:has(> .vis-select) .ed-tools,
+    .ed-bar:has(> .collab-badge) .ed-tools {
+      margin-left: 0;
+      flex: 1 0 100%;
+      width: 100%;
+      min-width: 0;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .ed-bar:has(> .vis-select) .ed-tools .btn-red,
+    .ed-bar:has(> .collab-badge) .ed-tools .btn-red {
       margin-left: auto;
     }
   }
@@ -1643,6 +1689,21 @@ html.motely-demo .auth-shell {
     max-width: 96px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .ed-bar > .vis-select {
+    flex: none;
+    width: max-content;
+    min-width: max-content;
+    max-width: none;
+    font-size: 16px;
+    field-sizing: content;
+  }
+  .crumb-lead {
+    flex: 0 1 auto;
+    max-width: 46vw;
+  }
+  .crumb-title {
+    flex: 0 0 auto;
   }
 
   /* 设置页 */
@@ -3579,7 +3640,7 @@ html[data-theme="dark"] .sk-line {
 
 .vis-select {
   height: 28px;
-  padding: 0 8px;
+  padding: 0 22px 0 8px;
   font-size: 11.5px;
   font-family: var(--mono);
   border: 1px solid var(--line-2);
@@ -3587,6 +3648,15 @@ html[data-theme="dark"] .sk-line {
   color: var(--text);
   border-radius: 2px;
   cursor: pointer;
+  /* Stay at the full option label. The crumb used to clip this control
+     (overflow: hidden + a non-shrinking action cluster) so the text slid
+     under the preview/edit toggle. */
+  flex: none;
+  width: max-content;
+  max-width: none;
+  min-width: max-content;
+  field-sizing: content;
+  white-space: nowrap;
 }
 .vis-select.vis-family_edit {
   border-color: #2d7a4f66;
@@ -3606,10 +3676,9 @@ html[data-theme="dark"] .sk-line {
 }
 
 .collab-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  display: block;
   height: 26px;
+  line-height: 24px;
   padding: 0 8px;
   font-size: 11px;
   font-family: var(--mono);
@@ -3617,6 +3686,12 @@ html[data-theme="dark"] .sk-line {
   border: 1px solid var(--line-2);
   background: var(--bg);
   color: var(--muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(280px, 46vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .collab-badge.edit {
   border-color: #2d7a4f66;
