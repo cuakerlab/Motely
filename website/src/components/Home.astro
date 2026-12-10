@@ -280,6 +280,27 @@ function ext(item: LinkItem) {
             </div>
           ))}
         </div>
+
+        <div class="ai-install" id="ai-install">
+          <p class="kicker">{copy.aiInstallKicker}</p>
+          <h3>{copy.aiInstallTitle}</h3>
+          <p class="ai-install-lead">{copy.aiInstallLead}</p>
+          <p class="deploy-tip ai-install-note">{copy.aiInstallNote}</p>
+          <div class="terminal terminal-prompt">
+            <div class="terminal-bar">
+              <span>{copy.aiInstallFileLabel}</span>
+              <button
+                class="btn btn-ghost"
+                type="button"
+                data-copy="snippet-ai-install"
+                data-copied={copy.copiedLabel}
+              >
+                {copy.aiInstallCopy}
+              </button>
+            </div>
+            <pre id="snippet-ai-install">{copy.aiInstallPrompt}</pre>
+          </div>
+        </div>
       </div>
     </section>
 

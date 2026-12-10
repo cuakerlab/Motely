@@ -1,3 +1,5 @@
+import { aiInstallPromptEn, aiInstallPromptZh } from './ai-install-prompt';
+
 export const repoUrl = 'https://github.com/cuakerlab/Motely';
 export const releasesUrl = 'https://github.com/cuakerlab/Motely/releases';
 export const releaseTagUrl = 'https://github.com/cuakerlab/Motely/releases/tag/v1.1.1';
@@ -131,6 +133,13 @@ export interface Copy {
   deployMethods: DeployMethod[];
   copyLabel: string;
   copiedLabel: string;
+  aiInstallKicker: string;
+  aiInstallTitle: string;
+  aiInstallLead: string;
+  aiInstallNote: string;
+  aiInstallFileLabel: string;
+  aiInstallCopy: string;
+  aiInstallPrompt: string;
   hostLinks: LinkItem[];
   downloadKicker: string;
   downloadTitle: string;
@@ -466,6 +475,15 @@ export const copy: Record<'zh' | 'en', Copy> = {
     ],
     copyLabel: '复制命令',
     copiedLabel: '已复制',
+    aiInstallKicker: '交给 AI',
+    aiInstallTitle: 'AI 一键安装提示词',
+    aiInstallLead:
+      '把下面整段复制到有 shell 的 AI 编程助手（Claude Code、Cursor、Codex 等）。它会按仓库里的安装脚本或预构建镜像，在你的 Linux 服务器上装好 Motely，并在改防火墙或删除数据之前先问你。',
+    aiInstallNote:
+      '提示词只使用当前仓库已经写明的命令、端口和环境变量。小内存机器拉取 ghcr.io/cuakerlab/motely，不在服务器上编译。',
+    aiInstallFileLabel: '粘贴给 AI 的整段提示词',
+    aiInstallCopy: '复制',
+    aiInstallPrompt: aiInstallPromptZh,
     hostLinks: [
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: '内网穿透完全指南 (FRP_DEPLOY.md)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: '完整安装与备份文档 (README)', external: true },
@@ -782,6 +800,15 @@ export const copy: Record<'zh' | 'en', Copy> = {
     ],
     copyLabel: 'Copy',
     copiedLabel: 'Copied',
+    aiInstallKicker: 'For an agent',
+    aiInstallTitle: 'Install-with-AI prompt',
+    aiInstallLead:
+      'Copy this whole block into an AI coding agent that has a shell (Claude Code, Cursor, Codex, and similar). It follows the installer or the prebuilt image in this repository, and it asks before changing the firewall or deleting data.',
+    aiInstallNote:
+      'The prompt uses only commands, ports, and environment variables that already exist in the repo. A small machine pulls ghcr.io/cuakerlab/motely instead of compiling.',
+    aiInstallFileLabel: 'Full prompt to paste into an agent',
+    aiInstallCopy: 'Copy',
+    aiInstallPrompt: aiInstallPromptEn,
     hostLinks: [
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: 'frp Tunnel Guide (FRP_DEPLOY.md)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: 'Install & Backup Docs (README)', external: true },
