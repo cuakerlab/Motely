@@ -1,10 +1,32 @@
 # 用预构建镜像部署
 
-服务端是单个静态二进制加前端文件。发布标签会把多架构镜像推到 `ghcr.io/cuakerlab/motely`，2 核 2 GB 的机器只需要拉取，不要在机器上 `docker compose build` 或 `cargo build`。
+服务端是单个静态二进制加前端文件。发布标签会把多架构镜像推到 `ghcr.io/cuakerlab/motely`，2 核 2 GB 的机器只需要拉取，不要在机器上 `docker compose build` 或 `cargo build`。最低与推荐配置见下一节。
 
 私有实例仍建议「家里存数据 + 公网 VPS 只做内网穿透」，见 [deploy/FRP_DEPLOY.md](../deploy/FRP_DEPLOY.md)。这一页是「镜像已经在 GHCR 上」时的反代部署，以及公开演示 `demo.motely.me`。
 
 文末有一段可以整段复制给带 shell 的 AI 编程助手的安装提示词，内容与官网部署区使用同一份。
+
+## 服务器配置要求
+
+下面的数字是「运行预构建包」，不是「在服务器上编译」。官网部署区用的是同一组数。
+
+| | 最低 | 推荐 |
+|---|---|---|
+| 处理器 | 1 vCPU | 1–2 vCPU |
+| 内存 | 512 MB 整机，`install.sh` 二进制安装 | 1–2 GB。Docker 部署用这一档 |
+| 磁盘 | 约 1 GB 可用，另加笔记、附件和备份 | SSD，容量按附件来留 |
+| 系统 | 64 位 Linux，`x86_64`/`amd64` 或 `aarch64`/`arm64`。`install.sh` 需要 systemd | 同上。拉取发布包或 `ghcr.io/cuakerlab/motely`，不要在服务器上编译 |
+
+实测与仓库里的限制：
+
+- 公开演示 <https://142-111-211-102.sslip.io>（Docker，镜像 `motely` v1.1.1，演示模式，几篇示例笔记，空闲）：容器内存约 3.7 MiB，CPU 约 0%。那台 compose 把容器限制在 384 MiB。镜像约 47 MB。4 篇示例笔记的数据卷约 2.6 MB。宿主机是 2 vCPU / 2 GB，同时还跑着别的服务，所以 2 GB 不是测出来的最低内存。
+- 仓库 `deploy/docker-compose.yml` 的 `mem_limit` 是 `512m`。演示用的 `deploy/docker-compose.demo.yml` 写的是 `1200m`（给系统和 Caddy 留余量）；正在跑的公开演示把上限改成了 384 MiB，空闲占用远低于这个上限。
+- v1.1.1 Linux 发布包：`motely-1.1.1-linux-amd64.tar.gz` 为 6,764,611 字节，`motely-1.1.1-linux-arm64.tar.gz` 为 6,759,026 字节。约 1 GB 可用空间是安装反代、日志和第一份备份的余量，不是程序本身的体积。
+- 磁盘之后主要随附件和备份增长。每日加密热备默认保留 14 天，变量是 `MOTELY_BACKUP_RETENTION_DAYS`（`deploy/motely-backup.sh`、`deploy/install.sh`）。启用后，备份目录里会留下多份加密快照。
+- `install.sh` 只接受 `x86_64`/`amd64` 与 `aarch64`/`arm64`，并且要求 `systemctl` 可用、`/run/systemd/system` 存在。支持的发行版是 Debian、Ubuntu、RHEL、AlmaLinux、Rocky、Fedora、openSUSE。没有 systemd 时改用 Docker Compose，不要在容器里跑 `install.sh`。
+- 从源码编译（`cargo build`、前端 `npm` 构建、`docker compose build`）需要的内存远高于运行时的几 MiB。2 核 2 GB 这一档只拉取镜像或发布包。macOS 的 `deploy/deploy.sh` 会在本机编译，不套用上面的 512 MB。
+- 最低内存不写成 256 MB。登录口令哈希使用 argon2 0.5.3 的默认参数（`DEFAULT_M_COST = 19 * 1024` KiB，约 19 MiB）。独立口令热备在 `derive_backup_key_32` 里按 Argon2id 申请 64 MiB（`Params::new(65_536, 3, 1, …)`，单位是 KiB）。这两段都会叠在系统和反代之上，而 256 MB 整机没有在公开演示上测过。
+- 只做内网穿透、不存放数据库的公网入口仍然是 1 核 512 MB，上面只跑 `frps` 和 Caddy 或 Nginx。见 [deploy/FRP_DEPLOY.md](../deploy/FRP_DEPLOY.md)。那一档不是 Motely 数据机的配置。
 
 ## 1. 普通自托管（Caddy，自动证书）
 

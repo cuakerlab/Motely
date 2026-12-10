@@ -55,6 +55,13 @@ export interface DeployMethod {
   tip: string;
 }
 
+export interface RequirementTier {
+  id: 'min' | 'rec';
+  kicker: string;
+  title: string;
+  rows: { label: string; value: string }[];
+}
+
 export interface ClientFile {
   label: string;
   file: string;
@@ -127,6 +134,10 @@ export interface Copy {
   hostKicker: string;
   hostTitle: string;
   hostBody: string;
+  requirementsTitle: string;
+  requirementsLead: string;
+  requirementsTiers: RequirementTier[];
+  requirementsNotes: string[];
   deployFlowTitle: string;
   deployFlowLead: string;
   deployMethodsLabel: string;
@@ -433,6 +444,44 @@ export const copy: Record<'zh' | 'en', Copy> = {
     hostKicker: '部署指南',
     hostTitle: '一张图看懂怎么装，几分钟跑起来。',
     hostBody: '无论你想把数据锁在家里软路由/NAS（主推方案），还是直接在单台 Linux 云主机、Mac mini 或 Docker 上起服务，都已备好开箱即用的脚本与自动回滚升级工具。',
+    requirementsTitle: '服务器配置要求',
+    requirementsLead:
+      '最低配置按「装上预构建包再运行」来写。公开演示空闲时 CPU 接近 0，容器内存只有几 MiB；在同一档小机器上编译 Rust 或前端，是另一回事。',
+    requirementsTiers: [
+      {
+        id: 'min',
+        kicker: '最低',
+        title: '最低配置',
+        rows: [
+          { label: '处理器', value: '1 vCPU' },
+          { label: '内存', value: '512 MB。指 `install.sh` 二进制安装的整机内存。' },
+          { label: '磁盘', value: '约 1 GB 可用，另加笔记、附件和备份。' },
+          {
+            label: '系统',
+            value: '64 位 Linux（`x86_64` / `arm64`）。`install.sh` 需要 systemd；没有 systemd 时用 Docker。',
+          },
+        ],
+      },
+      {
+        id: 'rec',
+        kicker: '推荐',
+        title: '推荐配置',
+        rows: [
+          { label: '处理器', value: '1–2 vCPU' },
+          { label: '内存', value: '1–2 GB。Docker 部署用这一档。' },
+          { label: '磁盘', value: 'SSD，容量按附件来留。' },
+          {
+            label: '系统',
+            value: '同上。小机器拉取发布包或 `ghcr.io/cuakerlab/motely`，不要在服务器上编译。',
+          },
+        ],
+      },
+    ],
+    requirementsNotes: [
+      'v1.1.1 公开演示（Docker，演示模式，几篇示例笔记，空闲）：容器内存约 3.7 MiB，CPU 约 0%。那台 compose 上限是 384 MiB；仓库 `deploy/docker-compose.yml` 写的是 `512m`。镜像约 47 MB，4 篇示例笔记的数据卷约 2.6 MB，Linux 发布包约 6.8 MB（amd64 6,764,611 字节，arm64 6,759,026 字节）。演示宿主机是 2 vCPU / 2 GB，同时还跑着别的服务。',
+      '512 MB 是二进制安装的整机最低内存。Docker 的容器上限已经是 `512m`，系统和守护进程还要另占，请按推荐的 1–2 GB 来选。文档里的 2 核 2 GB 档只拉取镜像或发布包，不要在服务器上 `cargo build`、`npm run build` 或 `docker compose build`。macOS 的 `deploy.sh` 会在本机编译，不套用这档内存。',
+      '磁盘增长主要来自附件和每日加密备份，默认保留 14 天（`MOTELY_BACKUP_RETENTION_DAYS`）。`install.sh` 支持 Debian、Ubuntu、RHEL、AlmaLinux、Rocky、Fedora、openSUSE，只接受 `x86_64`/`amd64` 与 `aarch64`/`arm64`，并且要求 systemd。只做穿透、不存数据库的公网入口仍然是 1 核 512 MB（`frps` 加 Caddy 或 Nginx）。',
+    ],
     deployFlowTitle: '推荐上线流程（家里内网存数据 + 公网 VPS 穿透）',
     deployFlowLead: '全程无需家庭宽带公网 IP，也不用在路由器映射 80/443 端口；装好后用 sudo motely-update 即可一键热升级。',
     deployMethodsLabel: '选择你的部署方式',
@@ -486,6 +535,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
     aiInstallPrompt: aiInstallPromptZh,
     hostLinks: [
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: '内网穿透完全指南 (FRP_DEPLOY.md)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/docs/deploy.md', label: '服务器配置与镜像部署 (docs/deploy.md)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: '完整安装与备份文档 (README)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/docker-compose.yml', label: '查看 docker-compose.yml', external: true },
     ],
@@ -558,6 +608,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
           { href: '#features', label: '核心功能' },
           { href: '#security', label: '安全架构' },
           { href: '#deploy', label: '部署流程' },
+          { href: '#requirements', label: '配置要求' },
           { href: '#download', label: '多端下载' },
         ],
       },
@@ -758,6 +809,44 @@ export const copy: Record<'zh' | 'en', Copy> = {
     hostKicker: 'Deploy flow',
     hostTitle: 'See the full path, then deploy in minutes.',
     hostBody: 'Pick the setup that fits your hardware: keep everything at home behind a stateless VPS tunnel (recommended), install on a single Linux host, run on an always-on Mac mini, or spin up Docker Compose.',
+    requirementsTitle: 'Server requirements',
+    requirementsLead:
+      'The minimum is for running a prebuilt package. The public demo sits near 0% CPU with only a few MiB in the container; compiling Rust or the web app on that same small machine is a different job.',
+    requirementsTiers: [
+      {
+        id: 'min',
+        kicker: 'Minimum',
+        title: 'Minimum',
+        rows: [
+          { label: 'CPU', value: '1 vCPU' },
+          { label: 'Memory', value: '512 MB for an `install.sh` binary install on the host.' },
+          { label: 'Disk', value: 'About 1 GB free, plus notes, attachments, and backups.' },
+          {
+            label: 'System',
+            value: '64-bit Linux (`x86_64` or `arm64`). `install.sh` needs systemd; without systemd, use Docker.',
+          },
+        ],
+      },
+      {
+        id: 'rec',
+        kicker: 'Recommended',
+        title: 'Recommended',
+        rows: [
+          { label: 'CPU', value: '1–2 vCPU' },
+          { label: 'Memory', value: '1–2 GB. Use this tier for Docker.' },
+          { label: 'Disk', value: 'SSD, sized for attachments.' },
+          {
+            label: 'System',
+            value: 'Same OS. Pull a release tarball or `ghcr.io/cuakerlab/motely`. Do not compile on the server.',
+          },
+        ],
+      },
+    ],
+    requirementsNotes: [
+      'Public demo, v1.1.1, Docker, demo mode, a few sample notes, idle: about 3.7 MiB in the container and about 0% CPU. That compose file caps the container at 384 MiB; `deploy/docker-compose.yml` in the repo sets `512m`. The image is about 47 MB. The data volume with 4 sample notes is about 2.6 MB. The Linux release tarball is about 6.8 MB (amd64 6,764,611 bytes, arm64 6,759,026 bytes). The demo host is 2 vCPU / 2 GB and also runs other services.',
+      '512 MB is the whole-machine floor for a binary install. The Docker cap is already `512m` for the motely container, and the OS plus the daemon need memory on top, so pick the recommended 1–2 GB for Docker. The 2 vCPU / 2 GB tier in the docs is for pulling an image or a tarball. Do not run `cargo build`, `npm run build`, or `docker compose build` on the server. macOS `deploy.sh` compiles on the Mac, so this memory tier does not apply to that build.',
+      'Disk grows mainly with attachments and the daily encrypted backup. Retention defaults to 14 days (`MOTELY_BACKUP_RETENTION_DAYS`). `install.sh` supports Debian, Ubuntu, RHEL, AlmaLinux, Rocky, Fedora, and openSUSE, only `x86_64`/`amd64` and `aarch64`/`arm64`, and it requires systemd. A public entry that only tunnels traffic and stores no database is still 1 vCPU / 512 MB (`frps` plus Caddy or Nginx).',
+    ],
     deployFlowTitle: 'Recommended flow: Home data + stateless VPS tunnel',
     deployFlowLead: 'No home public IP or router port forwarding needed. Once installed, upgrade anytime with a single sudo motely-update.',
     deployMethodsLabel: 'Choose a deployment method',
@@ -811,6 +900,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
     aiInstallPrompt: aiInstallPromptEn,
     hostLinks: [
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/FRP_DEPLOY.md', label: 'frp Tunnel Guide (FRP_DEPLOY.md)', external: true },
+      { href: 'https://github.com/cuakerlab/Motely/blob/main/docs/deploy.md', label: 'Deploy guide & requirements (docs/deploy.md)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/README.md', label: 'Install & Backup Docs (README)', external: true },
       { href: 'https://github.com/cuakerlab/Motely/blob/main/deploy/docker-compose.yml', label: 'docker-compose.yml', external: true },
     ],
@@ -883,6 +973,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
           { href: '#features', label: 'Features' },
           { href: '#security', label: 'Security' },
           { href: '#deploy', label: 'Deploy' },
+          { href: '#requirements', label: 'Requirements' },
           { href: '#download', label: 'Download' },
         ],
       },

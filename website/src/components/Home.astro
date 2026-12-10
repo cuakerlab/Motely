@@ -28,6 +28,15 @@ const switchTo = publicPath(copy.switchHref);
 function ext(item: LinkItem) {
   return item.external ? { target: '_blank' as const, rel: 'noopener noreferrer' } : {};
 }
+
+function inlineCode(text: string) {
+  return text.split(/(`[^`]+`)/g).map((part) => {
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return { code: true, text: part.slice(1, -1) };
+    }
+    return { code: false, text: part };
+  });
+}
 ---
 
 <Base copy={copy}>
@@ -218,6 +227,38 @@ function ext(item: LinkItem) {
         <p class="kicker">{copy.hostKicker}</p>
         <h2>{copy.hostTitle}</h2>
         <p class="lead">{copy.hostBody}</p>
+
+        <div class="req-block" id="requirements">
+          <div class="deploy-flow-head">
+            <h3>{copy.requirementsTitle}</h3>
+            <p>{copy.requirementsLead}</p>
+          </div>
+          <div class="req-grid">
+            {copy.requirementsTiers.map((tier) => (
+              <article class={`req-card${tier.id === 'rec' ? ' is-rec' : ''}`}>
+                <p class="req-kicker">{tier.kicker}</p>
+                <h4>{tier.title}</h4>
+                <dl class="req-rows">
+                  {tier.rows.map((row) => (
+                    <div>
+                      <dt>{row.label}</dt>
+                      <dd>
+                        {inlineCode(row.value).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </article>
+            ))}
+          </div>
+          <ul class="req-notes">
+            {copy.requirementsNotes.map((note) => (
+              <li>
+                {inlineCode(note).map((part) => (part.code ? <code>{part.text}</code> : part.text))}
+              </li>
+            ))}
+          </ul>
+        </div>
 
         <div class="deploy-flow-head">
           <h3>{copy.deployFlowTitle}</h3>

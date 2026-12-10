@@ -207,6 +207,21 @@ sudo xattr -cr "/Volumes/Motely/Motely.app"
 
 ## 部署方案
 
+### 服务器配置要求
+
+跑 Motely 服务端时用预构建包或镜像。最低与推荐如下，测量和出处见 **[docs/deploy.md](docs/deploy.md)**。
+
+| | 最低 | 推荐 |
+|---|---|---|
+| 处理器 | 1 vCPU | 1–2 vCPU |
+| 内存 | 512 MB 整机（`install.sh` 二进制安装） | 1–2 GB（Docker 用这一档） |
+| 磁盘 | 约 1 GB 可用，另加笔记、附件和备份 | SSD，容量按附件来留 |
+| 系统 | 64 位 Linux，`x86_64`/`amd64` 或 `aarch64`/`arm64`，`install.sh` 需要 systemd | 同上。拉取发布包或 `ghcr.io/cuakerlab/motely`，不要在服务器上编译 |
+
+公开演示 <https://142-111-211-102.sslip.io>（Docker，v1.1.1，演示模式，几篇示例笔记，空闲）容器内存约 3.7 MiB，CPU 约 0%，该机 compose 上限 384 MiB。镜像约 47 MB，4 篇示例笔记的数据卷约 2.6 MB，v1.1.1 Linux 发布包约 6.8 MB（amd64 6,764,611 字节，arm64 6,759,026 字节）。官方 `deploy/docker-compose.yml` 把 motely 容器限制在 `512m`。演示宿主机是 2 vCPU / 2 GB，同时还跑着别的服务。文档里的 2 核 2 GB 档只负责拉取，不要在机器上 `cargo build` 或 `docker compose build`。
+
+磁盘增长主要来自附件和每日加密备份，默认保留 14 天（`MOTELY_BACKUP_RETENTION_DAYS`）。没有 systemd 时用 Docker，不要在容器里跑 `install.sh`。支持的发行版是 Debian、Ubuntu、RHEL、AlmaLinux、Rocky、Fedora、openSUSE。只转发流量、不存数据库的公网入口仍然是 1 核 512 MB（`frps` + Caddy/Nginx），见上文架构图。
+
 ### 方案一（主推）：家庭内网存数据 + 公网 VPS 内网穿透
 
 > 适合希望把全部笔记数据留在家里（软路由、MiniPC、NAS、旧笔记本等 Linux 设备），同时在手机和外网电脑上通过域名 HTTPS 随时访问的场景。完整细节与排查方法见 **[内网穿透部署完全指南](deploy/FRP_DEPLOY.md)**。
