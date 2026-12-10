@@ -114,19 +114,44 @@ const jsonLd = {
             apply(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark', true);
           });
         });
+        function legacyCopy(text) {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '0';
+          ta.style.left = '0';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          var ok = false;
+          try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+          document.body.removeChild(ta);
+          return ok;
+        }
         document.querySelectorAll('[data-copy]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             var id = btn.getAttribute('data-copy');
             var el = id ? document.getElementById(id) : null;
             if (!el) return;
-            var text = el.textContent || '';
+            var text = (el.textContent || '').replace(/^\n+|\n+$/g, '');
             var done = function () {
               var prev = btn.textContent;
               btn.textContent = btn.getAttribute('data-copied') || 'Copied';
               window.setTimeout(function () { btn.textContent = prev; }, 1600);
             };
+            var finish = function (ok) {
+              if (ok) { done(); return; }
+              var range = document.createRange();
+              range.selectNodeContents(el);
+              var sel = window.getSelection();
+              if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+            };
             if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(text).then(done).catch(function () {});
+              navigator.clipboard.writeText(text).then(function () { finish(true); }).catch(function () { finish(legacyCopy(text)); });
+            } else {
+              finish(legacyCopy(text));
             }
           });
         });

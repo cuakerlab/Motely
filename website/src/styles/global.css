@@ -444,9 +444,27 @@ h2 {
 }
 
 .terminal { background: var(--ink); color: #f3ede2; border-radius: 2px; overflow: hidden; min-width: 0; max-width: 100%; }
+.terminal .btn-ghost { color: #f3ede2; border-color: #f3ede259; background: transparent; }
+.terminal .btn-ghost:hover { border-color: #f3ede2; background: #f3ede214; }
 :root[data-theme="dark"] .terminal { background: #0a090f; border: 1px solid var(--line); }
 .terminal-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px 8px 14px; border-bottom: 1px solid #f3ede21f; font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; color: #c8c4d2; }
 .terminal pre { margin: 0; padding: 16px 16px 18px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; line-height: 1.65; }
+.ai-install { margin-top: 48px; scroll-margin-top: calc(var(--header) + 18px); }
+.ai-install h3 { font-size: clamp(22px, 3vw, 28px); letter-spacing: -0.03em; max-width: 18em; }
+.ai-install-lead { margin-top: 8px; max-width: 68ch; color: var(--muted); font-size: 15.5px; line-height: 1.65; }
+.ai-install-note { max-width: 78ch; margin-top: 16px; }
+.terminal-prompt { margin-top: 16px; }
+.terminal-prompt .terminal-bar { flex-wrap: wrap; align-items: center; }
+.terminal-prompt .terminal-bar span { min-width: 0; line-height: 1.4; }
+.terminal-prompt .terminal-bar .btn { flex: 0 0 auto; }
+.terminal-prompt pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(28rem, 70vh);
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.7;
+}
 .host-links { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 18px; }
 .host-links a { color: var(--text); font-size: 14px; }
 
