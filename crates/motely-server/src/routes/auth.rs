@@ -21,7 +21,10 @@ use motely_auth::family::{
 };
 use motely_auth::is_initialized;
 use motely_auth::pairing::PairPollResult;
-use motely_auth::passphrase::{generate_passphrase, hash_passphrase, verify_passphrase};
+use motely_auth::passphrase::{
+    estimate_passphrase_bits, generate_passphrase, hash_passphrase, verify_passphrase,
+    MIN_PASSPHRASE_BITS,
+};
 use motely_auth::session::{
     create_session_for_user, delete_session, is_step_up_valid, list_devices_for_user,
     refresh_step_up, revoke_device_for_user, verify_session,
@@ -41,14 +44,44 @@ use crate::routes::{ApiError, AppState};
 pub(crate) const STEP_UP_WINDOW_SECS: i64 = 300;
 pub(crate) const SESSION_TTL_DAYS: i64 = 30;
 
+/// 解析真实客户端 IP，用于限速与审计。
+///
+/// 安全要点：只信任**最近一层**反向代理写入的地址，绝不取 X-Forwarded-For 的第一个值。
+/// XFF 的语义是「客户端, 代理1, 代理2 ...」，最左侧是客户端自己填的，可任意伪造；
+/// 只有最右侧（由我们自己的 Caddy/Nginx 追加）才可信。
+///
+/// 优先级：
+/// 1. X-Real-IP —— Caddy/Nginx 配置里显式 `header_up X-Real-IP {remote_host}` / `$remote_addr`，
+///    单值且由代理覆盖，最可靠。
+/// 2. X-Forwarded-For 的**最后一个**值。
+/// 3. 兜底回环地址。
 pub(crate) fn client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
+    if let Some(real) = headers
+        .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
+    {
+        return real.to_string();
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(last) = xff.split(',').map(str::trim).filter(|s| !s.is_empty()).last() {
+            return last.to_string();
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+/// 限速维度 key：IP 维度 + 账号维度。
+///
+/// 只按 IP 限速会被「伪造转发头 / 换 IP」绕过；叠加账号维度后，
+/// 攻击者即便每次换来源，同一账号的失败次数依然会累积并触发锁定。
+pub(crate) fn rate_keys(ip: &str, username: Option<&str>) -> Vec<String> {
+    let mut keys = vec![format!("ip:{ip}")];
+    if let Some(u) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        keys.push(format!("user:{}", u.to_ascii_lowercase()));
+    }
+    keys
 }
 
 pub(crate) fn is_native_client(headers: &HeaderMap) -> bool {
@@ -361,10 +394,20 @@ pub async fn login_passphrase(
     Json(req): Json<LoginPassphraseReq>,
 ) -> Result<Response, ApiError> {
     let ip = client_ip(&headers);
-    if let Some(wait_secs) = st.rate_limiter.check_locked(&ip) {
+    let keys = rate_keys(&ip, req.username.as_deref());
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+
+    if let Some(wait_secs) = st.rate_limiter.check_locked_any(key_refs.iter().copied()) {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": format!("连续失败次数过多，请 {wait_secs} 秒后再试") })),
+        )
+            .into_response());
+    }
+    if st.rate_limiter.global_exceeded() {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "登录尝试过于频繁，请稍后再试" })),
         )
             .into_response());
     }
@@ -395,7 +438,7 @@ pub async fn login_passphrase(
     };
 
     let Some(user) = user else {
-        st.rate_limiter.record_failure(&ip);
+        st.rate_limiter.record_failure_many(key_refs.iter().copied());
         if let Ok(db) = st.core.db().lock() {
             let _ = record_audit_for_user(
                 db.conn(),
@@ -424,7 +467,7 @@ pub async fn login_passphrase(
     let ok_pass = verify_passphrase(req.passphrase.trim(), &user.passphrase_hash)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     if !ok_pass {
-        st.rate_limiter.record_failure(&ip);
+        st.rate_limiter.record_failure_many(key_refs.iter().copied());
         if let Ok(db) = st.core.db().lock() {
             let _ = record_audit_for_user(
                 db.conn(),
@@ -458,7 +501,7 @@ pub async fn login_passphrase(
             .map_err(|e| CoreError::Crypto(e.to_string()))?;
         let now_sec = Utc::now().timestamp() as u64;
         if !verify_code(&secret, code, now_sec).map_err(|e| CoreError::Crypto(e.to_string()))? {
-            st.rate_limiter.record_failure(&ip);
+            st.rate_limiter.record_failure_many(key_refs.iter().copied());
             if let Ok(db) = st.core.db().lock() {
                 let _ = record_audit_for_user(
                     db.conn(),
@@ -477,7 +520,7 @@ pub async fn login_passphrase(
         }
     }
 
-    st.rate_limiter.record_success(&ip);
+    st.rate_limiter.record_success_many(key_refs.iter().copied());
     let (token, device_id) = {
         let db = st
             .core
@@ -525,10 +568,19 @@ pub async fn login_recovery(
     Json(req): Json<LoginRecoveryReq>,
 ) -> Result<Response, ApiError> {
     let ip = client_ip(&headers);
-    if let Some(wait_secs) = st.rate_limiter.check_locked(&ip) {
+    let keys = rate_keys(&ip, req.username.as_deref());
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if let Some(wait_secs) = st.rate_limiter.check_locked_any(key_refs.iter().copied()) {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": format!("连续失败次数过多，请 {wait_secs} 秒后再试") })),
+        )
+            .into_response());
+    }
+    if st.rate_limiter.global_exceeded() {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "登录尝试过于频繁，请稍后再试" })),
         )
             .into_response());
     }
@@ -550,7 +602,7 @@ pub async fn login_recovery(
         Err(e) => return Err(CoreError::Crypto(e.to_string()).into()),
     };
     let Some(user) = user else {
-        st.rate_limiter.record_failure(&ip);
+        st.rate_limiter.record_failure_many(key_refs.iter().copied());
         let _ = record_audit_for_user(db.conn(), None, "登录被拒：成员账号不存在或已停用", None, Some(&ip), false);
         return Ok((
             StatusCode::UNAUTHORIZED,
@@ -561,7 +613,7 @@ pub async fn login_recovery(
     let redeemed = redeem_recovery_code_for_user(db.conn(), &user.id, &req.code)
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
     if !redeemed {
-        st.rate_limiter.record_failure(&ip);
+        st.rate_limiter.record_failure_many(key_refs.iter().copied());
         let _ = record_audit_for_user(
             db.conn(),
             Some(&user.id),
@@ -577,7 +629,7 @@ pub async fn login_recovery(
             .into_response());
     }
 
-    st.rate_limiter.record_success(&ip);
+    st.rate_limiter.record_success_many(key_refs.iter().copied());
     let native = is_native_client(&headers);
     let (token, device_id) =
         create_session_for_user(db.conn(), &user.id, &dev_name, "recovery", SESSION_TTL_DAYS)
@@ -699,6 +751,15 @@ pub async fn change_passphrase(
     let next = req.new_passphrase.trim();
     if next.len() < 8 {
         return Err(CoreError::InvalidInput("新访问口令至少 8 位".into()).into());
+    }
+    // 强度下限：口令是唯一凭据时（未开启 TOTP），熵不足等于敞开大门。
+    // 40 bit 的下限对应「约 10^12 种组合」，配合 Argon2id 与登录限速已不可穷举。
+    let bits = estimate_passphrase_bits(next);
+    if bits < MIN_PASSPHRASE_BITS {
+        return Err(CoreError::InvalidInput(format!(
+            "新访问口令强度不足（约 {bits:.0} bit，需 ≥ {MIN_PASSPHRASE_BITS:.0} bit）。建议使用 4 个以上随机单词，例如 sunny-otter-maple-river-4821"
+        ))
+        .into());
     }
     let hash = hash_passphrase(next).map_err(|e| CoreError::Crypto(e.to_string()))?;
     let now = Utc::now().timestamp_millis();

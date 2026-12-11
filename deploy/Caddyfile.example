@@ -17,7 +17,12 @@ example.com {
 		reverse_proxy 127.0.0.1:8080 {
 			header_up X-Forwarded-Proto {scheme}
 			header_up X-Forwarded-Host {host}
+			# 安全关键：用代理看到的真实对端地址**覆盖**客户端自带的值。
+			# 若这里不覆盖，攻击者可自行伪造 X-Forwarded-For / X-Real-IP，
+			# 让服务端把每次请求当成不同来源，从而绕过登录限速与审计。
+			# 服务端只信任 X-Real-IP（其次取 X-Forwarded-For 的最右侧值）。
 			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
 			lb_try_duration 0
 		}
 	}
@@ -26,7 +31,9 @@ example.com {
 		reverse_proxy 127.0.0.1:8080 {
 			header_up X-Forwarded-Proto {scheme}
 			header_up X-Forwarded-Host {host}
+			# 安全关键：同上，必须覆盖而非透传客户端伪造的转发头。
 			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
 			# 内网穿透隧道重建期间（frpc 重连约 2~3 秒）上游会拒绝/重置连接，
 			# 保持重试让请求在隧道恢复后自动成功，而不是直接返回 502。
 			# 但别开太久：每条重试都要重新付一次握手，

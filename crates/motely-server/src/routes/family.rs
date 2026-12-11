@@ -20,7 +20,7 @@ use motely_core::model::CoreError;
 
 use crate::middleware::{build_session_cookie, AuthedSession};
 use crate::routes::auth::{
-    client_ip, infer_device_kind, infer_device_name, is_native_client, step_up_required,
+    client_ip, infer_device_kind, infer_device_name, is_native_client, rate_keys, step_up_required,
     with_cookie, SESSION_TTL_DAYS, STEP_UP_WINDOW_SECS,
 };
 use crate::routes::mcp::resolve_base_url;
@@ -96,10 +96,19 @@ pub async fn join_family(
     Json(req): Json<JoinFamilyReq>,
 ) -> Result<Response, ApiError> {
     let ip = client_ip(&headers);
-    if let Some(wait_secs) = st.rate_limiter.check_locked(&ip) {
+    let keys = rate_keys(&ip, Some(req.username.as_str()));
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    if let Some(wait_secs) = st.rate_limiter.check_locked_any(key_refs.iter().copied()) {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": format!("操作过于频繁，请 {wait_secs} 秒后再试") })),
+        )
+            .into_response());
+    }
+    if st.rate_limiter.global_exceeded() {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "操作过于频繁，请稍后再试" })),
         )
             .into_response());
     }
@@ -135,7 +144,7 @@ pub async fn join_family(
         ) {
             Ok(u) => u,
             Err(e) => {
-                st.rate_limiter.record_failure(&ip);
+                st.rate_limiter.record_failure_many(key_refs.iter().copied());
                 let _ = record_audit_for_user(
                     db.conn(),
                     None,
@@ -147,7 +156,7 @@ pub async fn join_family(
                 return Err(map_auth_err(e));
             }
         };
-        st.rate_limiter.record_success(&ip);
+        st.rate_limiter.record_success_many(key_refs.iter().copied());
 
         let (tok, dev_id) =
             create_session_for_user(db.conn(), &user.id, &dev_name, dev_kind, SESSION_TTL_DAYS)
