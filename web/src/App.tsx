@@ -306,6 +306,7 @@ export function App() {
     useState<SessionPersistence>('encrypted_disk');
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [closeRemember, setCloseRemember] = useState(true);
+  const [uploadInFlight, setUploadInFlight] = useState(false);
   const [updateSettings, setUpdateSettingsState] = useState<UpdateSettings | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -2377,6 +2378,34 @@ export function App() {
     };
   }, [handleCheckUpdate, lockVault, toast, vaultKey]);
 
+  // 跟踪上传是否正在进行：关闭窗口时提示用户上传会继续 / 可取消
+  useEffect(() => {
+    const onUploadProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ active?: boolean; stage?: string }>).detail;
+      if (!detail) return;
+      if (detail.stage === 'done' || detail.stage === 'error' || detail.stage === 'cancelled') {
+        setUploadInFlight(false);
+        return;
+      }
+      setUploadInFlight(detail.active !== false);
+    };
+    const onNativeTransfer = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ direction?: string; stage?: string }>).detail;
+      if (!detail || detail.direction !== 'upload') return;
+      if (detail.stage === 'done' || detail.stage === 'cancelled') {
+        setUploadInFlight(false);
+        return;
+      }
+      setUploadInFlight(true);
+    };
+    window.addEventListener('motely:upload-progress', onUploadProgress);
+    window.addEventListener('motely:transfer-progress', onNativeTransfer);
+    return () => {
+      window.removeEventListener('motely:upload-progress', onUploadProgress);
+      window.removeEventListener('motely:transfer-progress', onNativeTransfer);
+    };
+  }, []);
+
   useEffect(() => {
     if (!isNativeApp()) return;
     getUpdateSettings()
@@ -3019,6 +3048,7 @@ export function App() {
         <p className="modal-sub">
           {t('app.closeModalDescPrefix')}<code>⌥Space</code>{t('app.closeModalDescSuffix')}
         </p>
+        {uploadInFlight && <p className="modal-sub close-upload-hint">{t('app.closeDuringUpload')}</p>}
         <label className="close-remember">
           <input
             type="checkbox"

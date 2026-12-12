@@ -19,7 +19,7 @@ export interface TransferProgress {
   doneBytes: number;
   totalBytes: number;
   percent: number;
-  stage: 'hashing' | 'transferring' | 'verifying' | 'done';
+  stage: 'hashing' | 'transferring' | 'verifying' | 'done' | 'cancelled';
 }
 
 export type GlobalUploadStage =
@@ -28,7 +28,8 @@ export type GlobalUploadStage =
   | 'uploading'
   | 'saving'
   | 'done'
-  | 'error';
+  | 'error'
+  | 'cancelled';
 
 export interface GlobalUploadProgress {
   id: string;
@@ -42,6 +43,8 @@ export interface GlobalUploadProgress {
   percent: number;
   target: 'drop' | 'note' | 'share';
   message: string;
+  /** 进度来源：web 传输引擎 或 桌面端原生通道 */
+  source?: 'web' | 'native';
   tick?: number;
 }
 
@@ -50,14 +53,78 @@ export function dispatchGlobalUploadProgress(progress: GlobalUploadProgress): vo
   window.dispatchEvent(new CustomEvent<GlobalUploadProgress>('motely:upload-progress', { detail: progress }));
 }
 
+/** 用户主动取消上传时抛出的错误（区别于网络失败） */
+export class UploadCancelledError extends Error {
+  constructor(message = '上传已取消') {
+    super(message);
+    this.name = 'UploadCancelledError';
+  }
+}
+
+/** 桌面端原生通道返回的取消错误前缀 */
+export const UPLOAD_CANCELLED_PREFIX = '__MOTELY_UPLOAD_CANCELLED__';
+
+/** 判断错误是否为"用户主动取消"（取消不应弹错误提示） */
+export function isUploadCancelledError(err: unknown): boolean {
+  if (err instanceof UploadCancelledError) return true;
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return msg.includes(UPLOAD_CANCELLED_PREFIX);
+}
+
+/** 去掉取消错误前缀，得到可直接展示的文案 */
+export function uploadCancelledMessage(err: unknown): string {
+  const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  return msg.replace(new RegExp(UPLOAD_CANCELLED_PREFIX, 'g'), '').trim();
+}
+
+/** 正在进行中的上传（按传输 ID 登记），用于支持随时取消 */
+const activeUploads = new Map<string, AbortController>();
+
+/** 取消指定传输 ID 的上传；返回是否命中进行中的上传 */
+export function cancelUploadById(transferId: string): boolean {
+  const ctrl = activeUploads.get(transferId);
+  if (!ctrl) return false;
+  ctrl.abort();
+  return true;
+}
+
+/** 指定传输 ID 是否可取消 */
+export function isUploadCancellable(transferId: string): boolean {
+  return activeUploads.has(transferId);
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new UploadCancelledError();
+  }
+}
+
+/** 取消后让服务端清理分片上传会话（尽力而为，失败不阻塞取消流程） */
+async function abortUploadSession(uploadId?: string): Promise<void> {
+  if (!uploadId) return;
+  try {
+    await fetch(`/api/uploads/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      keepalive: true,
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 function xhrSend(opts: {
   method: string;
   url: string;
   headers?: Record<string, string>;
   body: XMLHttpRequestBodyInit;
   onUploadProgress?: (loaded: number, total: number) => void;
+  signal?: AbortSignal;
 }): Promise<{ status: number; responseText: string }> {
   return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new UploadCancelledError());
+      return;
+    }
     const xhr = new XMLHttpRequest();
     xhr.open(opts.method, opts.url, true);
     if (opts.headers) {
@@ -79,11 +146,24 @@ function xhrSend(opts: {
       reject(new Error(tGlobal('upload.netInterrupted')));
     };
     xhr.onabort = () => {
-      reject(new Error(tGlobal('upload.aborted')));
+      reject(opts.signal?.aborted ? new UploadCancelledError() : new Error(tGlobal('upload.aborted')));
     };
     xhr.ontimeout = () => {
       reject(new Error(tGlobal('upload.timeout')));
     };
+    if (opts.signal) {
+      opts.signal.addEventListener(
+        'abort',
+        () => {
+          try {
+            xhr.abort();
+          } catch {
+            /* ignore */
+          }
+        },
+        { once: true },
+      );
+    }
     xhr.send(opts.body);
   });
 }
@@ -124,6 +204,7 @@ function isRetryableStatus(status: number): boolean {
 }
 
 function isRetryableError(err: unknown): boolean {
+  if (err instanceof UploadCancelledError) return false;
   if (err instanceof TransferHttpError) {
     return isRetryableStatus(err.status);
   }
@@ -150,8 +231,9 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 4, baseDelayMs = 12
   throw last;
 }
 
-async function callJsonApi<T>(path: string, method: string, body?: unknown): Promise<T> {
+async function callJsonApi<T>(path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return await withRetry(async () => {
+    throwIfAborted(signal);
     const bodyText = body !== undefined ? JSON.stringify(body) : undefined;
     if (isNativeApp()) {
       const res = await nativeHttpRequest({
@@ -160,6 +242,7 @@ async function callJsonApi<T>(path: string, method: string, body?: unknown): Pro
         headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
         body_text: bodyText,
       });
+      throwIfAborted(signal);
       if (res.status < 200 || res.status >= 300) {
         throw new TransferHttpError(res.status, res.body);
       }
@@ -169,6 +252,12 @@ async function callJsonApi<T>(path: string, method: string, body?: unknown): Pro
       method,
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: bodyText,
+      signal,
+    }).catch((err) => {
+      if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        throw new UploadCancelledError();
+      }
+      throw err;
     });
     const text = await res.text();
     if (!res.ok) {
@@ -244,6 +333,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
       percent,
       target: globalTarget,
       message,
+      source: 'web',
     });
   };
 
@@ -273,9 +363,15 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
     }
   };
 
+  const controller = new AbortController();
+  const signal = controller.signal;
+  activeUploads.set(transferId, controller);
+  let sessionUploadId: string | undefined;
+
   try {
     emit(0, 'hashing');
     const fullSha = await sha256Hex(opts.bytes);
+    throwIfAborted(signal);
 
     if (totalBytes <= CHUNK_THRESHOLD) {
       emit(0, 'transferring');
@@ -299,6 +395,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
       }
 
       const result = await withRetry(async () => {
+        throwIfAborted(signal);
         if (isNativeApp()) {
           const res = await nativeUploadMultipart({
             path,
@@ -308,6 +405,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
             mime_type: opts.e2ee ? 'application/octet-stream' : opts.mimeType || 'application/octet-stream',
             bytes: opts.bytes,
           });
+          throwIfAborted(signal);
           if (res.status < 200 || res.status >= 300) {
             throw new TransferHttpError(res.status, res.body);
           }
@@ -331,6 +429,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
             'X-Motely-Size': String(totalBytes),
           },
           body: fd,
+          signal,
           onUploadProgress: (loaded, total) => {
             const mapped = total > 0 ? Math.min(totalBytes, Math.round((loaded / total) * totalBytes)) : loaded;
             if (loaded >= total && total > 0) {
@@ -352,21 +451,27 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
 
     // 分片断点续传路径
     emit(0, 'transferring');
-    const initResp = await callJsonApi<UploadInitResp>('/api/uploads/init', 'POST', {
-      target: opts.target,
-      orig_name: opts.fileName,
-      total_size: totalBytes,
-      sha256: fullSha,
-      chunk_size: DEFAULT_CHUNK_SIZE,
-      note: opts.note?.trim() || undefined,
-      pinned: opts.pinned,
-      ttl_secs: opts.ttlSecs,
-      visibility: opts.visibility,
-      e2ee: opts.e2ee,
-      enc_nonce: opts.encNonce,
-      orig_mime: opts.origMime || opts.mimeType || 'application/octet-stream',
-      orig_is_image: opts.origIsImage,
-    });
+    const initResp = await callJsonApi<UploadInitResp>(
+      '/api/uploads/init',
+      'POST',
+      {
+        target: opts.target,
+        orig_name: opts.fileName,
+        total_size: totalBytes,
+        sha256: fullSha,
+        chunk_size: DEFAULT_CHUNK_SIZE,
+        note: opts.note?.trim() || undefined,
+        pinned: opts.pinned,
+        ttl_secs: opts.ttlSecs,
+        visibility: opts.visibility,
+        e2ee: opts.e2ee,
+        enc_nonce: opts.encNonce,
+        orig_mime: opts.origMime || opts.mimeType || 'application/octet-stream',
+        orig_is_image: opts.origIsImage,
+      },
+      signal,
+    );
+    sessionUploadId = initResp.upload_id;
 
     if (initResp.instant && opts.target === 'attachment' && initResp.attachment) {
       emit(totalBytes, 'done');
@@ -386,6 +491,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
     }
 
     const uploadSingleChunk = async (idx: number) => {
+      throwIfAborted(signal);
       const start = idx * chunkSize;
       const end = Math.min(start + chunkSize, totalBytes);
       const slice = opts.bytes.subarray(start, end);
@@ -394,6 +500,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
 
       for (let attempt = 0; attempt < 4; attempt++) {
         try {
+          throwIfAborted(signal);
           if (isNativeApp()) {
             const res = await nativeHttpRequest({
               method: 'PUT',
@@ -404,6 +511,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
               },
               body_b64: bytesToBase64(slice),
             });
+            throwIfAborted(signal);
             if (res.status >= 200 && res.status < 300) {
               return;
             }
@@ -424,6 +532,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
                 'X-Chunk-SHA256': chunkSha,
               },
               body: copy.buffer,
+              signal,
               onUploadProgress: (loaded) => {
                 const live = Math.min(totalBytes, uploadedBytes + Math.min(loaded, slice.byteLength));
                 emit(live, 'transferring');
@@ -440,6 +549,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
             }
           }
         } catch (err) {
+          if (err instanceof UploadCancelledError) throw err;
           if (attempt === 3 || !isRetryableError(err)) {
             throw err;
           }
@@ -452,6 +562,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
 
     for (let idx = 0; idx < totalChunks; idx++) {
       if (doneSet.has(idx)) continue;
+      throwIfAborted(signal);
       await uploadSingleChunk(idx);
       doneSet.add(idx);
       const start = idx * chunkSize;
@@ -463,7 +574,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
     const completePath = `/api/uploads/${encodeURIComponent(initResp.upload_id)}/complete`;
     let completeResp: UploadCompleteResp;
     try {
-      completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
+      completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST', undefined, signal);
     } catch (err) {
       if (err instanceof TransferHttpError && err.status === 409) {
         let missing: number[] = [];
@@ -477,7 +588,7 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
         for (const idx of missing) {
           await uploadSingleChunk(idx);
         }
-        completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST');
+        completeResp = await callJsonApi<UploadCompleteResp>(completePath, 'POST', undefined, signal);
       } else {
         throw err;
       }
@@ -489,8 +600,25 @@ export async function uploadFileReliably<T>(opts: ReliableUploadOptions): Promis
     }
     return completeResp.attachment as T;
   } catch (err) {
+    if (err instanceof UploadCancelledError || signal.aborted) {
+      // 取消：通知服务端清理分片会话，避免残留半成品占用空间
+      await abortUploadSession(sessionUploadId);
+      opts.onProgress?.({
+        transferId,
+        direction: 'upload',
+        fileName: opts.fileName,
+        doneBytes: 0,
+        totalBytes,
+        percent: 0,
+        stage: 'cancelled',
+      });
+      emitGlobal('cancelled', 0, 0, tGlobal('upload.cancelled'), true);
+      throw new UploadCancelledError();
+    }
     emitGlobal('error', 0, 0, err instanceof Error ? err.message : tGlobal('upload.failed'), false);
     throw err;
+  } finally {
+    activeUploads.delete(transferId);
   }
 }
 

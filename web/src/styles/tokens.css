@@ -3009,6 +3009,39 @@ html[data-theme="dark"] .sk-line {
   color: var(--text);
   font-weight: 600;
 }
+.upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+}
+.upload-cancel {
+  flex-shrink: 0;
+  padding: 7px 14px;
+  font-size: 12.5px;
+}
+.upload-cancel:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.upload-hint {
+  font-size: 11.5px;
+  color: var(--faint);
+  line-height: 1.45;
+}
+.upload-orbit.is-cancelled {
+  background: color-mix(in srgb, var(--muted) 16%, var(--bg));
+  color: var(--muted);
+}
+.close-upload-hint {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  color: var(--text);
+}
 
 @keyframes upload-spin {
   to { transform: rotate(360deg); }

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
+use tokio::sync::broadcast;
 
 use crate::net::{
     apply_native_headers, maybe_update_session_from_response, require_server_url, validate_api_path,
@@ -17,6 +18,9 @@ const RANGE_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RETRIES: usize = 4;
 const REQUEST_TIMEOUT_SECS: u64 = 60;
 
+/// 上传被用户主动取消时返回给前端的错误前缀（前端据此静默处理，不再弹错误提示）
+pub const UPLOAD_CANCELLED_PREFIX: &str = "__MOTELY_UPLOAD_CANCELLED__";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TransferProgressPayload {
     pub transfer_id: String,
@@ -25,7 +29,10 @@ pub struct TransferProgressPayload {
     pub done_bytes: u64,
     pub total_bytes: u64,
     pub percent: u8,
-    pub stage: &'static str, // "hashing" | "transferring" | "verifying" | "done"
+    pub stage: &'static str, // "hashing" | "transferring" | "retrying" | "verifying" | "done" | "cancelled"
+    /// 附加提示（如重试原因），前端可直接展示
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +59,113 @@ fn dispatch_transfer_progress(app: &AppHandle, payload: &TransferProgressPayload
                 "window.dispatchEvent(new CustomEvent('motely:transfer-progress', {{ detail: {json} }}))"
             );
             let _ = win.eval(&js);
+        }
+    }
+}
+
+/// 该传输是否已被用户取消
+pub(crate) fn is_cancelled(state: &ClientState, transfer_id: &str) -> bool {
+    state
+        .upload_cancels
+        .read()
+        .map(|g| g.contains(transfer_id))
+        .unwrap_or(false)
+}
+
+/// 取消错误统一带上前缀，前端据此静默处理（不弹错误提示）
+pub(crate) fn cancelled_error(file_name: &str) -> String {
+    format!("{UPLOAD_CANCELLED_PREFIX}已取消上传「{file_name}」")
+}
+
+/// 等待指定传输被取消；返回即表示应当中断当前操作
+async fn wait_for_cancel(
+    state: &ClientState,
+    transfer_id: &str,
+    rx: &mut broadcast::Receiver<String>,
+) {
+    loop {
+        if is_cancelled(state, transfer_id) {
+            return;
+        }
+        match rx.recv().await {
+            Ok(id) if id == transfer_id => return,
+            Ok(_) => continue,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => {
+                // 广播通道已关闭：退化为轮询标记
+                while !is_cancelled(state, transfer_id) {
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(Duration::from_millis(100))
+                    })
+                    .await;
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// 取消后通知服务端清理分片上传会话（尽力而为，失败不影响本地取消结果）
+async fn abort_upload_session(state: &ClientState, server_url: &str, upload_id: &str) {
+    if upload_id.is_empty() {
+        return;
+    }
+    let url = format!("{server_url}/api/uploads/{upload_id}");
+    let _ = apply_native_headers(state.http.delete(&url), state)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
+}
+
+/// 取消进行中的上传（前端点击"取消上传"时调用）
+#[tauri::command]
+pub fn native_cancel_upload(
+    state: tauri::State<'_, ClientState>,
+    transfer_id: String,
+) -> Result<bool, String> {
+    Ok(request_cancel(&state, &transfer_id))
+}
+
+/// 标记传输为已取消并广播唤醒等待中的上传任务
+pub(crate) fn request_cancel(state: &ClientState, transfer_id: &str) -> bool {
+    let id = transfer_id.trim().to_string();
+    if id.is_empty() {
+        return false;
+    }
+    if let Ok(mut guard) = state.upload_cancels.write() {
+        guard.insert(id.clone());
+        // 清理历史标记，避免集合无限增长
+        if guard.len() > 64 {
+            guard.clear();
+            guard.insert(id.clone());
+        }
+    }
+    let _ = state.upload_cancel_tx.send(id);
+    true
+}
+
+/// 传输结束（含取消/失败）后清理取消标记，避免污染同 ID 的下一次上传
+struct CancelCleanup<'a> {
+    state: &'a ClientState,
+    transfer_id: String,
+}
+
+impl<'a> CancelCleanup<'a> {
+    fn new(state: &'a ClientState, transfer_id: &str) -> Self {
+        if let Ok(mut guard) = state.upload_cancels.write() {
+            guard.remove(transfer_id);
+        }
+        Self {
+            state,
+            transfer_id: transfer_id.to_string(),
+        }
+    }
+}
+
+impl Drop for CancelCleanup<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.state.upload_cancels.write() {
+            guard.remove(&self.transfer_id);
         }
     }
 }
@@ -115,6 +229,9 @@ async fn upload_file_to_drop_core(
         return Err(format!("文件「{file_name}」为空文件，无法上传"));
     }
 
+    let mut cancel_rx = state.upload_cancel_tx.subscribe();
+    let _cancel_cleanup = CancelCleanup::new(state, transfer_id);
+
     dispatch_transfer_progress(
         app,
         &TransferProgressPayload {
@@ -125,6 +242,7 @@ async fn upload_file_to_drop_core(
             total_bytes: meta.len(),
             percent: 0,
             stage: "hashing",
+            note: None,
         },
     );
 
@@ -147,11 +265,16 @@ async fn upload_file_to_drop_core(
         "pinned": pinned,
         "ttl_secs": ttl_secs,
     });
-    let init_res = apply_native_headers(state.http.post(&init_url).json(&init_body), state)
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| format!("初始化上传失败: {e}"))?;
+    let init_res = tokio::select! {
+        biased;
+        res = apply_native_headers(state.http.post(&init_url).json(&init_body), state)
+            .timeout(Duration::from_secs(30))
+            .send() => res,
+        _ = wait_for_cancel(state, transfer_id, &mut cancel_rx) => {
+            return Err(cancelled_error(&file_name));
+        }
+    }
+    .map_err(|e| format!("初始化上传失败: {e}"))?;
     let init_status = init_res.status().as_u16();
     let init_text = init_res
         .text()
@@ -195,6 +318,23 @@ async fn upload_file_to_drop_core(
         if uploaded_set.contains(&idx) {
             continue;
         }
+        if is_cancelled(state, transfer_id) {
+            abort_upload_session(state, &server_url, &upload_id).await;
+            dispatch_transfer_progress(
+                app,
+                &TransferProgressPayload {
+                    transfer_id: transfer_id.to_string(),
+                    direction: "upload",
+                    file_name: file_name.clone(),
+                    done_bytes,
+                    total_bytes: total_size,
+                    percent: ((done_bytes.saturating_mul(100)) / total_size).min(99) as u8,
+                    stage: "cancelled",
+                    note: None,
+                },
+            );
+            return Err(cancelled_error(&file_name));
+        }
         let offset = idx as u64 * chunk_size as u64;
         let len = ((offset + chunk_size as u64).min(total_size) - offset) as usize;
         let p_clone = file_path.to_path_buf();
@@ -218,7 +358,7 @@ async fn upload_file_to_drop_core(
             if attempt > 0 {
                 let backoff_ms = 400u64 * (1u64 << (attempt - 1));
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                    std::thread::sleep(Duration::from_millis(backoff_ms))
                 })
                 .await;
             }
@@ -232,7 +372,30 @@ async fn upload_file_to_drop_core(
                     .body(chunk_bytes.clone()),
                 state,
             );
-            match builder.send().await {
+            // 取消优先：一旦用户点击取消，立即中断在途请求，不再空等到超时
+            let send_result = tokio::select! {
+                biased;
+                res = builder.send() => Some(res),
+                _ = wait_for_cancel(state, transfer_id, &mut cancel_rx) => None,
+            };
+            let Some(send_result) = send_result else {
+                abort_upload_session(state, &server_url, &upload_id).await;
+                dispatch_transfer_progress(
+                    app,
+                    &TransferProgressPayload {
+                        transfer_id: transfer_id.to_string(),
+                        direction: "upload",
+                        file_name: file_name.clone(),
+                        done_bytes,
+                        total_bytes: total_size,
+                        percent: ((done_bytes.saturating_mul(100)) / total_size).min(99) as u8,
+                        stage: "cancelled",
+                        note: None,
+                    },
+                );
+                return Err(cancelled_error(&file_name));
+            };
+            match send_result {
                 Ok(res) => {
                     let st = res.status().as_u16();
                     let body = res.text().await.unwrap_or_default();
@@ -248,6 +411,27 @@ async fn upload_file_to_drop_core(
                 Err(e) => {
                     last_err = format!("分片 #{idx} 上传请求失败: {e}");
                 }
+            }
+            // 重试提示：让界面明确告知"正在重试"，避免看起来像卡死
+            if attempt + 1 < MAX_RETRIES {
+                dispatch_transfer_progress(
+                    app,
+                    &TransferProgressPayload {
+                        transfer_id: transfer_id.to_string(),
+                        direction: "upload",
+                        file_name: file_name.clone(),
+                        done_bytes,
+                        total_bytes: total_size,
+                        percent: ((done_bytes.saturating_mul(100)) / total_size).min(99) as u8,
+                        stage: "retrying",
+                        note: Some(format!(
+                            "第 {} 片上传失败（{last_err}），正在重试（{}/{}）",
+                            idx + 1,
+                            attempt + 2,
+                            MAX_RETRIES
+                        )),
+                    },
+                );
             }
         }
         if !ok {
@@ -269,6 +453,7 @@ async fn upload_file_to_drop_core(
                     total_bytes: total_size,
                     percent: pct,
                     stage: "transferring",
+                    note: None,
                 },
             );
         }
@@ -285,15 +470,35 @@ async fn upload_file_to_drop_core(
             total_bytes: total_size,
             percent: 99,
             stage: "verifying",
+            note: None,
         },
     );
 
     let comp_url = format!("{server_url}/api/uploads/{upload_id}/complete");
-    let comp_res = apply_native_headers(state.http.post(&comp_url), state)
-        .timeout(Duration::from_secs(120))
-        .send()
-        .await
-        .map_err(|e| format!("合并校验文件失败: {e}"))?;
+    let comp_res = tokio::select! {
+        biased;
+        res = apply_native_headers(state.http.post(&comp_url), state)
+            .timeout(Duration::from_secs(120))
+            .send() => res,
+        _ = wait_for_cancel(state, transfer_id, &mut cancel_rx) => {
+            abort_upload_session(state, &server_url, &upload_id).await;
+            dispatch_transfer_progress(
+                app,
+                &TransferProgressPayload {
+                    transfer_id: transfer_id.to_string(),
+                    direction: "upload",
+                    file_name: file_name.clone(),
+                    done_bytes: total_size,
+                    total_bytes: total_size,
+                    percent: 99,
+                    stage: "cancelled",
+                    note: None,
+                },
+            );
+            return Err(cancelled_error(&file_name));
+        }
+    }
+    .map_err(|e| format!("合并校验文件失败: {e}"))?;
     let comp_status = comp_res.status().as_u16();
     let comp_text = comp_res
         .text()
@@ -315,6 +520,7 @@ async fn upload_file_to_drop_core(
             total_bytes: total_size,
             percent: 100,
             stage: "done",
+            note: None,
         },
     );
 
@@ -429,6 +635,7 @@ async fn download_verified_to_path(
                         total_bytes: expected_size,
                         percent: pct,
                         stage: "transferring",
+                        note: None,
                     },
                 );
             }
@@ -450,6 +657,7 @@ async fn download_verified_to_path(
             total_bytes: expected_size,
             percent: 99,
             stage: "verifying",
+            note: None,
         },
     );
 
@@ -481,6 +689,7 @@ async fn download_verified_to_path(
             total_bytes: expected_size,
             percent: 100,
             stage: "done",
+            note: None,
         },
     );
     Ok(())
@@ -821,6 +1030,72 @@ function run(argv) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_state() -> ClientState {
+        let (tx, _rx) = broadcast::channel::<String>(16);
+        ClientState {
+            shortcut_registered: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            quitting: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            updating: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_update: Default::default(),
+            config_dir: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            close_behavior: std::sync::Arc::new(std::sync::RwLock::new("ask".to_string())),
+            session_persistence: std::sync::Arc::new(std::sync::RwLock::new(
+                "encrypted_disk".to_string(),
+            )),
+            server_url: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            session_token: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            http: reqwest::Client::new(),
+            device_name: "test-device".to_string(),
+            upload_cancels: std::sync::Arc::new(std::sync::RwLock::new(
+                std::collections::HashSet::new(),
+            )),
+            upload_cancel_tx: tx,
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_marks_transfer_and_wakes_waiter() {
+        let state = test_state();
+        let mut rx = state.upload_cancel_tx.subscribe();
+        assert!(!is_cancelled(&state, "up-1"));
+        assert!(request_cancel(&state, "up-1"));
+        assert!(is_cancelled(&state, "up-1"));
+        // 广播应唤醒等待中的任务
+        assert_eq!(rx.recv().await.unwrap(), "up-1");
+    }
+
+    #[test]
+    fn cancel_ignores_blank_transfer_id() {
+        let state = test_state();
+        assert!(!request_cancel(&state, "   "));
+        assert!(!is_cancelled(&state, ""));
+    }
+
+    #[test]
+    fn cancel_cleanup_clears_marker_for_next_upload() {
+        let state = test_state();
+        {
+            let _cleanup = CancelCleanup::new(&state, "up-pick-0-1234");
+            assert!(!is_cancelled(&state, "up-pick-0-1234"));
+            request_cancel(&state, "up-pick-0-1234");
+            assert!(is_cancelled(&state, "up-pick-0-1234"));
+        }
+        // 传输结束后标记应被清理，同 ID 的下一次上传不会被误取消
+        assert!(!is_cancelled(&state, "up-pick-0-1234"));
+    }
+
+    #[tokio::test]
+    async fn wait_for_cancel_returns_only_for_matching_transfer() {
+        let state = test_state();
+        let mut rx = state.upload_cancel_tx.subscribe();
+        // 其他传输的取消不应影响当前传输
+        request_cancel(&state, "other");
+        assert!(!is_cancelled(&state, "mine"));
+        request_cancel(&state, "mine");
+        wait_for_cancel(&state, "mine", &mut rx).await;
+        assert!(is_cancelled(&state, "mine"));
+    }
 
     #[test]
     fn range_bounds_and_filename_sanitize_work() {

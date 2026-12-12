@@ -81,6 +81,10 @@ pub struct ClientState {
     pub session_token: Arc<RwLock<Option<String>>>,
     pub http: reqwest::Client,
     pub device_name: String,
+    /// 已被用户取消的传输 ID（用于中断进行中的分片上传）
+    pub upload_cancels: Arc<RwLock<std::collections::HashSet<String>>>,
+    /// 取消广播通道：唤醒正在等待中的上传任务，立即中断在途请求
+    pub upload_cancel_tx: tokio::sync::broadcast::Sender<String>,
 }
 
 fn validate_account(account: &str) -> Result<String, String> {
@@ -583,6 +587,9 @@ pub fn run() {
         .build()
         .expect("failed to build reqwest client");
 
+    let (upload_cancel_tx, _upload_cancel_rx) = tokio::sync::broadcast::channel::<String>(64);
+    let upload_cancels = Arc::new(RwLock::new(std::collections::HashSet::new()));
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -601,6 +608,8 @@ pub fn run() {
             session_token: session_lock,
             http: http_client,
             device_name: net::detect_device_name(),
+            upload_cancels,
+            upload_cancel_tx,
         })
         .register_asynchronous_uri_scheme_protocol("motely-asset", |ctx, request, responder| {
             let handle = ctx.app_handle().clone();
@@ -749,6 +758,7 @@ pub fn run() {
             updater::open_external_url,
             drop_transfer::native_pick_and_upload_drop_files,
             drop_transfer::native_upload_paths_to_drop,
+            drop_transfer::native_cancel_upload,
             drop_transfer::native_drop_download_and_save,
             drop_transfer::native_drop_copy_to_clipboard,
             drop_transfer::native_read_clipboard_files,

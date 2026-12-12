@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CloudUpload, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CheckCircle2, CloudUpload, ShieldCheck, XCircle } from 'lucide-react';
 import { tGlobal, useI18n } from '../i18n';
 import type { TransferProgressEvent } from '../platform/bridge';
+import { desktopInvoke } from '../platform/bridge';
 import type { GlobalUploadProgress } from '../utils/transferEngine';
+import { cancelUploadById } from '../utils/transferEngine';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -35,10 +37,14 @@ function titleForTarget(
  * 全端统一居中上传等待与进度提示弹层：
  * - 接收 Web 传输引擎与鸿蒙原生 `motely:upload-progress` 事件；
  * - 接收 Tauri 桌面端 `motely:transfer-progress` (direction === 'upload') 事件。
+ *
+ * 上传期间提供「取消上传」：随时可中断在途请求并清理服务端分片会话，
+ * 避免上传卡住时用户被锁死在弹层里、无法关闭窗口。
  */
 export function UploadProgressModal() {
   const { t } = useI18n();
   const [state, setState] = useState<GlobalUploadProgress | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const hideTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -51,16 +57,19 @@ export function UploadProgressModal() {
 
     const applyProgress = (next: GlobalUploadProgress) => {
       clearHideTimer();
-      if (!next.active || next.stage === 'error') {
+      if (next.stage === 'error' || (next.stage === 'cancelled' && !next.active)) {
         setState(null);
+        setCancelling(false);
         return;
       }
       setState(next);
-      if (next.stage === 'done') {
+      if (next.stage === 'done' || next.stage === 'cancelled') {
+        const delay = next.stage === 'done' ? 550 : 1200;
         hideTimerRef.current = window.setTimeout(() => {
           setState(null);
+          setCancelling(false);
           hideTimerRef.current = null;
-        }, 550);
+        }, delay);
       }
     };
 
@@ -80,7 +89,9 @@ export function UploadProgressModal() {
             ? 'saving'
             : d.stage === 'done'
               ? 'done'
-              : 'uploading';
+              : d.stage === 'cancelled'
+                ? 'cancelled'
+                : 'uploading';
       const message =
         stage === 'hashing'
           ? tGlobal('upload.hashing')
@@ -88,7 +99,9 @@ export function UploadProgressModal() {
             ? tGlobal('upload.saving')
             : stage === 'done'
               ? tGlobal('upload.doneMsg')
-              : tGlobal('upload.chunking');
+              : stage === 'cancelled'
+                ? tGlobal('upload.cancelled')
+                : d.note?.trim() || tGlobal('upload.chunking');
       applyProgress({
         id: d.transfer_id,
         active: true,
@@ -101,6 +114,7 @@ export function UploadProgressModal() {
         percent: stage === 'done' ? 100 : Math.min(99, d.percent),
         target: 'drop',
         message,
+        source: 'native',
       });
     };
 
@@ -113,6 +127,34 @@ export function UploadProgressModal() {
     };
   }, []);
 
+  const handleCancel = useCallback(async () => {
+    if (!state || cancelling) return;
+    if (state.stage === 'done' || state.stage === 'cancelled') return;
+    setCancelling(true);
+    try {
+      if (state.source === 'native') {
+        await desktopInvoke('native_cancel_upload', { transferId: state.id });
+      } else {
+        cancelUploadById(state.id);
+      }
+    } catch {
+      /* 取消失败时仍允许用户关闭提示层 */
+    }
+  }, [state, cancelling]);
+
+  // Esc 同样触发取消，保证任何时候都能退出上传等待
+  useEffect(() => {
+    if (!state) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        void handleCancel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [state, handleCancel]);
+
   if (!state) return null;
 
   const isIndeterminate =
@@ -120,14 +162,20 @@ export function UploadProgressModal() {
     state.stage === 'hashing' ||
     (state.stage === 'uploading' && state.totalBytes <= 0);
   const clampedPct = Math.max(0, Math.min(100, Math.round(state.percent)));
+  const finished = state.stage === 'done' || state.stage === 'cancelled';
+  const canCancel = !finished && !cancelling;
 
   return (
-    <div className="upload-overlay" role="status" aria-live="polite" aria-busy={state.stage !== 'done'}>
+    <div className="upload-overlay" role="status" aria-live="polite" aria-busy={!finished}>
       <div className="upload-modal">
         <div className="upload-head">
-          <div className={`upload-orbit${state.stage === 'done' ? ' is-done' : ''}`}>
+          <div
+            className={`upload-orbit${state.stage === 'done' ? ' is-done' : ''}${state.stage === 'cancelled' ? ' is-cancelled' : ''}`}
+          >
             {state.stage === 'done' ? (
               <CheckCircle2 size={24} />
+            ) : state.stage === 'cancelled' ? (
+              <XCircle size={24} />
             ) : (
               <>
                 <span className="upload-ring" />
@@ -145,7 +193,11 @@ export function UploadProgressModal() {
                 </span>
               )}
             </div>
-            <h3>{titleForTarget(state.target, state.stage, t)}</h3>
+            <h3>
+              {state.stage === 'cancelled'
+                ? t('upload.cancelledTitle')
+                : titleForTarget(state.target, state.stage, t)}
+            </h3>
           </div>
         </div>
 
@@ -163,7 +215,9 @@ export function UploadProgressModal() {
         </div>
 
         <div className="upload-foot mono">
-          <span className="upload-msg">{state.message || t('upload.processing')}</span>
+          <span className="upload-msg">
+            {cancelling ? t('upload.cancelling') : state.message || t('upload.processing')}
+          </span>
           <span className="upload-num">
             {isIndeterminate ? (
               t('upload.preparing')
@@ -174,6 +228,20 @@ export function UploadProgressModal() {
             )}
           </span>
         </div>
+
+        {!finished && (
+          <div className="upload-actions">
+            <button
+              type="button"
+              className="btn-ghost upload-cancel"
+              onClick={() => void handleCancel()}
+              disabled={!canCancel}
+            >
+              {cancelling ? t('upload.cancelling') : t('upload.cancel')}
+            </button>
+            <span className="upload-hint">{t('upload.cancelHint')}</span>
+          </div>
+        )}
       </div>
     </div>
   );

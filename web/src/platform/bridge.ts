@@ -113,7 +113,9 @@ export interface TransferProgressEvent {
   done_bytes: number;
   total_bytes: number;
   percent: number;
-  stage: 'hashing' | 'transferring' | 'verifying' | 'done';
+  stage: 'hashing' | 'transferring' | 'retrying' | 'verifying' | 'done' | 'cancelled';
+  /** 附加提示（如重试原因），桌面端原生通道会下发 */
+  note?: string;
 }
 
 export interface UploadedDropResult {

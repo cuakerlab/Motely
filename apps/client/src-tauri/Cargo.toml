@@ -21,6 +21,7 @@ serde_json = "1.0"
 sha2 = "0.10"
 tauri = { version = "=2.12.7", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "=2.6.0"
+tokio = { version = "1", features = ["sync", "macros", "rt", "time"] }
 url = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

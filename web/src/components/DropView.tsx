@@ -37,7 +37,12 @@ import {
   uploadPathsToDrop,
 } from '../platform/bridge';
 import { copyTextSafely } from '../utils/mcpPrompt';
-import { downloadVerifiedBytes, type TransferProgress } from '../utils/transferEngine';
+import {
+  downloadVerifiedBytes,
+  isUploadCancelledError,
+  uploadCancelledMessage,
+  type TransferProgress,
+} from '../utils/transferEngine';
 import type { LightboxPayload } from './ImageLightbox';
 import { useI18n } from '../i18n';
 
@@ -107,7 +112,7 @@ interface TransferItem {
   doneBytes: number;
   totalBytes: number;
   percent: number;
-  stage: 'hashing' | 'transferring' | 'verifying' | 'done';
+  stage: 'hashing' | 'transferring' | 'retrying' | 'verifying' | 'done' | 'cancelled';
 }
 
 export function DropView({
@@ -159,7 +164,7 @@ export function DropView({
 
   const upsertTransfer = useCallback((item: TransferItem) => {
     setTransfers((prev) => ({ ...prev, [item.id]: item }));
-    if (item.stage === 'done') {
+    if (item.stage === 'done' || item.stage === 'cancelled') {
       window.setTimeout(() => {
         setTransfers((prev) => {
           const next = { ...prev };
@@ -253,6 +258,10 @@ export function DropView({
           });
           okCount += 1;
         } catch (err) {
+          if (isUploadCancelledError(err)) {
+            onToast(t('upload.cancelled'));
+            break;
+          }
           onToast(err instanceof Error ? err.message : t('drop.uploadFailed', { name: f.name }));
         }
       }
@@ -277,7 +286,11 @@ export function DropView({
           await loadList(true);
         }
       } catch (err) {
-        onToast(err instanceof Error ? err.message : t('drop.dropUploadFailed'));
+        if (isUploadCancelledError(err)) {
+          onToast(t('upload.cancelled'));
+          return;
+        }
+        onToast(err instanceof Error ? uploadCancelledMessage(err) : t('drop.dropUploadFailed'));
       }
     };
     window.addEventListener('motely:native-file-drop', onNativeDrop);
@@ -326,7 +339,11 @@ export function DropView({
           await loadList(true);
         }
       } catch (err) {
-        onToast(err instanceof Error ? err.message : t('drop.pickUploadFailed'));
+        if (isUploadCancelledError(err)) {
+          onToast(t('upload.cancelled'));
+          return;
+        }
+        onToast(err instanceof Error ? uploadCancelledMessage(err) : t('drop.pickUploadFailed'));
       }
       return;
     }
@@ -594,7 +611,9 @@ export function DropView({
                     ? t('drop.stageVerifying')
                     : tr.stage === 'done'
                       ? t('drop.stageDone')
-                      : `${tr.percent}% (${formatBytes(tr.doneBytes)} / ${formatBytes(tr.totalBytes)})`}
+                      : tr.stage === 'cancelled'
+                        ? t('upload.cancelled')
+                        : `${tr.percent}% (${formatBytes(tr.doneBytes)} / ${formatBytes(tr.totalBytes)})`}
               </span>
               <div className="drop-progress-track">
                 <div className="drop-progress-bar" style={{ width: `${tr.percent}%` }} />
