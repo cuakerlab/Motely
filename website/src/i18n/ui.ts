@@ -375,14 +375,14 @@ export const copy: Record<'zh' | 'en', Copy> = {
         id: 'sync',
         n: '06',
         eyebrow: '全端协同与离线',
-        title: '桌面、手机、鸿蒙同源协作，断网照样写',
-        body: 'Web 端在桌面为三栏工作区，在手机浏览器自动切换为抽屉式全屏交互并自带 PWA 外壳；Tauri 2 客户端和 HarmonyOS NEXT 原生壳将凭据存入系统级安全硬件，支持增量同步与离线队列。',
+        title: '桌面与移动端 APP 同源协作，断网照样写',
+        body: 'Web 端在桌面为三栏工作区，在手机浏览器自动切换为抽屉式全屏交互并自带 PWA 外壳；Tauri 2 桌面客户端与移动端 APP（当前为 HarmonyOS NEXT 原生壳）将凭据存入系统级安全硬件，支持增量同步与离线队列。',
         points: [
           'Tauri 2 桌面端：系统钥匙串快速解锁、⌥Space 全局呼出速记、断网只读与待发队列',
-          'HarmonyOS NEXT 原生壳：ArkTS + ArkWeb 集成 AssetStoreKit 凭据保护与加密附件代理',
+          '移动端 APP：HarmonyOS NEXT 原生壳以 ArkTS + ArkWeb 集成 AssetStoreKit 凭据保护与加密附件代理',
           '基于单调递增 sync_seq 游标双向增量同步，重连后自动合并并提示条目冲突',
         ],
-        diagramCaption: '图 06 · Web / Tauri 桌面 / 鸿蒙多端增量同步（sync_seq）',
+        diagramCaption: '图 06 · Web / Tauri 桌面 / 移动端 APP 多端增量同步（sync_seq）',
       },
       {
         id: 'family',
@@ -430,7 +430,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
     ],
     archTitle: '数据与风险边界',
     arch: [
-      { zone: '你的终端', title: '浏览器、Tauri 桌面端、鸿蒙原生壳', body: '会话凭据与本地缓存留在本机；保险库与上锁笔记的明文仅在解锁后短暂存在于设备内存中。' },
+      { zone: '你的终端', title: '浏览器、Tauri 桌面端、移动端 APP', body: '会话凭据与本地缓存留在本机；保险库与上锁笔记的明文仅在解锁后短暂存在于设备内存中。' },
       { zone: '公网 · 完全无状态', title: 'Caddy / Nginx 反代 + frps 服务端', body: '仅处理域名 HTTPS 证书与加密隧道转发。无数据库、无附件、无 storage.key、无用户口令。' },
       { zone: '家里内网 · 唯一数据源', title: 'frpc + Motely + 单一加密 data/ 目录', body: '容纳 motely.db、加密 attachments/、storage.key 与每日 age/MBK2 加密快照，方便冷热双备。' },
     ],
@@ -589,7 +589,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'HarmonyOS NEXT',
-        body: 'ArkTS + ArkWeb 原生壳（凭据接入 AssetStoreKit），v1.1.1 暂无已签名分发包，完成签名后开放侧载。',
+        body: '移动端 APP 的 ArkTS + ArkWeb 原生壳（凭据接入 AssetStoreKit），v1.1.1 暂无已签名分发包，完成签名后开放侧载。',
         href: harmonyUrl,
         hrefLabel: '查看鸿蒙工程说明',
       },
@@ -718,7 +718,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
         body: 'Need to move an installer, archive, or photo across devices? Drop uploads in chunks, verifies SHA-256 on every chunk and on final merge, and resumes cleanly from the exact missing chunks after a disconnect.',
         points: [
           'Chunked resumable transfer, pin support, notes, and automatic 7-day TTL cleanup',
-          'Unified upload progress overlay across Web, desktop, and HarmonyOS clients',
+          'Unified upload progress overlay across Web, desktop, and mobile app clients',
           'One-click encrypted conversion between Drop items and note attachments',
         ],
         diagramCaption: 'Fig 04 · Per-chunk SHA-256 check, resume support, and note attachment bridge',
@@ -740,11 +740,11 @@ export const copy: Record<'zh' | 'en', Copy> = {
         id: 'sync',
         n: '06',
         eyebrow: 'Cross-device & offline',
-        title: 'Web, desktop, mobile, and HarmonyOS synced incrementally',
-        body: 'The web app adapts from a three-pane desktop workspace to a full-screen drawer layout under 900px with PWA support. Tauri 2 and HarmonyOS NEXT native shells store credentials in OS hardware keychains.',
+        title: 'Web, desktop, and mobile apps synced incrementally',
+        body: 'The web app adapts from a three-pane desktop workspace to a full-screen drawer layout under 900px with PWA support. The Tauri 2 desktop client and the mobile app (currently the HarmonyOS NEXT native shell) store credentials in OS hardware keychains.',
         points: [
           'Tauri 2 desktop: keychain unlock, global ⌥Space quick capture, offline read cache & write queue',
-          'HarmonyOS NEXT shell: ArkTS + ArkWeb wired to AssetStoreKit and encrypted asset proxy',
+          'Mobile app: the HarmonyOS NEXT native shell wires ArkTS + ArkWeb to AssetStoreKit and an encrypted asset proxy',
           'Monotonic sync_seq pull/push cursor syncs changes incrementally with conflict alerts',
         ],
         diagramCaption: 'Fig 06 · Multi-client incremental sync around monotonic sync_seq cursor',
@@ -795,7 +795,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
     ],
     archTitle: 'Trust zones & data ownership',
     arch: [
-      { zone: 'Your device', title: 'Browser, Tauri desktop, HarmonyOS shell', body: 'Holds local session and unlocks vault / locked-note plaintext strictly in memory.' },
+      { zone: 'Your device', title: 'Browser, Tauri desktop, mobile app', body: 'Holds local session and unlocks vault / locked-note plaintext strictly in memory.' },
       { zone: 'Public · stateless', title: 'Caddy or Nginx + frps', body: 'Terminates HTTPS and forwards the TLS tunnel. Holds zero databases, attachments, or keys.' },
       { zone: 'Home LAN · source of truth', title: 'frpc + Motely + encrypted data/ folder', body: 'Stores motely.db, encrypted attachments/, storage.key, and daily age / MBK2 backups.' },
     ],
@@ -954,7 +954,7 @@ export const copy: Record<'zh' | 'en', Copy> = {
       },
       {
         name: 'HarmonyOS NEXT',
-        body: 'ArkTS + ArkWeb native shell backed by AssetStoreKit. No signed v1.1.1 package is attached yet; sideload builds follow once signed.',
+        body: 'Mobile app build: ArkTS + ArkWeb native shell backed by AssetStoreKit. No signed v1.1.1 package is attached yet; sideload builds follow once signed.',
         href: harmonyUrl,
         hrefLabel: 'View HarmonyOS notes',
       },

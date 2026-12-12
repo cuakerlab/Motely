@@ -16,7 +16,7 @@ const ariaMap: Record<FeatureId, string> = zh
       vault: '浏览器本机零知识加解密、服务端仅存密文与 secret 引用示意图',
       drop: '文件中转站 Drop 分片 SHA-256 校验、断点续传与笔记双向流转示意图',
       share: '免登录公开分享按 sha256 精确隔离放行附件的示意图',
-      sync: 'Web、Tauri 桌面端与鸿蒙原生壳通过 sync_seq 增量同步示意图',
+      sync: 'Web、Tauri 桌面端与移动端 APP 通过 sync_seq 增量同步示意图',
       family: '个人默认关闭、按需开启协作空间与 owner_id 隔离示意图',
       backup: 'data 单目录加密热备与能力级最小权限 MCP 授权示意图',
     }
@@ -26,7 +26,7 @@ const ariaMap: Record<FeatureId, string> = zh
       vault: 'Diagram of client-side zero-knowledge encryption, ciphertext server storage, and secret: references',
       drop: 'Diagram of Drop chunked SHA-256 verification, resume support, and note attachment bridge',
       share: 'Diagram of public share gate exposing only one note and its sha256-referenced assets',
-      sync: 'Diagram of Web, Tauri desktop, and HarmonyOS incremental sync via sync_seq cursor',
+      sync: 'Diagram of Web, Tauri desktop, and mobile app incremental sync via sync_seq cursor',
       family: 'Diagram of optional Collaboration Space with owner_id isolation and visibility tiers',
       backup: 'Diagram of single-folder encrypted backups and least-privilege MCP capability grants',
     };
@@ -263,7 +263,7 @@ const ariaMap: Record<FeatureId, string> = zh
       <text x="77" y="96" text-anchor="middle" fill="var(--text)" font-size="11" font-family="var(--mono)">backup.zip</text>
       <text x="77" y="114" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">248 MB</text>
       <text x="77" y="158" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--sans)">
-        {zh ? '浏览器 / 鸿蒙壳' : 'Browser / Harmony'}
+        {zh ? '浏览器 / 移动端 APP' : 'Browser / Mobile App'}
       </text>
       <text x="77" y="176" text-anchor="middle" fill="var(--faint)" font-size="10" font-family="var(--mono)">
         {zh ? '全端上传进度' : 'Live progress'}
@@ -463,9 +463,9 @@ const ariaMap: Record<FeatureId, string> = zh
 
       <rect x="378" y="158" width="164" height="164" rx="4" fill="var(--surface)" stroke="var(--line-strong)" />
       <text x="392" y="182" fill="var(--text)" font-size="13" font-family="var(--sans)" font-weight="700">
-        HarmonyOS NEXT
+        {zh ? '移动端 APP' : 'Mobile App'}
       </text>
-      <text x="392" y="202" fill="var(--faint)" font-size="10" font-family="var(--mono)">ArkTS + ArkWeb</text>
+      <text x="392" y="202" fill="var(--faint)" font-size="10" font-family="var(--mono)">HarmonyOS NEXT · ArkTS</text>
       <rect x="392" y="218" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
       <text x="400" y="234" fill="var(--muted)" font-size="10.5" font-family="var(--mono)">AssetStoreKit</text>
       <rect x="392" y="248" width="136" height="24" rx="2" fill="var(--bg)" stroke="var(--line)" />
