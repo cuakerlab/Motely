@@ -12,6 +12,9 @@ target/
 *.age
 *.tsbuildinfo
 
+# 本地 agent-browser 运行时临时目录
+.tmp-ab/
+
 # Tauri mobile (generated build output and signing material)
 apps/client/src-tauri/gen/android/.gradle/
 apps/client/src-tauri/gen/android/build/
