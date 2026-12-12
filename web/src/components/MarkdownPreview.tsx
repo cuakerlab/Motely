@@ -19,6 +19,24 @@ import {
 import type { LightboxPayload } from './ImageLightbox';
 import { TotpLiveRow } from './TotpLiveRow';
 
+/**
+ * 笔记内非图片附件下载。
+ * 原生端（桌面/安卓/鸿蒙）走原生通道并弹出系统保存框；Web 端（含手机浏览器）
+ * 用 fetch 取字节后本地另存，避免 `<a download>` 被部分 WebView/浏览器忽略
+ * 而把附件当成页面直接打开、或直接跳走当前页面。
+ */
+async function saveNoteAttachment(path: string, fileName: string, mime?: string): Promise<boolean> {
+  if (isNativeApp()) {
+    return await nativeDownloadAndSave(path, fileName);
+  }
+  const res = await fetch(path);
+  if (!res.ok) {
+    throw new Error(tGlobal('md.downloadFailedHttp', { status: res.status }));
+  }
+  const buf = await res.arrayBuffer();
+  return await saveFile(new Blob([buf], { type: mime || 'application/octet-stream' }), fileName);
+}
+
 interface Props {
   bodyMd: string;
   attachments: Record<string, AttachmentMeta>;
@@ -126,6 +144,57 @@ function SaveToDropButton({
         <Inbox size={13} />
       )}
       {state === 'saving' ? t('md.savingToDrop') : state === 'done' ? t('md.savedToDrop') : t('md.saveToDropShort')}
+    </button>
+  );
+}
+
+function AttachmentDownloadButton({
+  url,
+  fileName,
+  mime,
+  nativePath,
+}: {
+  /** 浏览器可直接访问的下载地址（公开分享页会带分享令牌） */
+  url: string;
+  fileName: string;
+  mime?: string;
+  /** 原生端可用的相对路径；为空表示只能走 url（如公开分享页） */
+  nativePath?: string;
+}) {
+  const { t } = useI18n();
+  const [state, setState] = useState<'idle' | 'busy'>('idle');
+  const [err, setErr] = useState<string | null>(null);
+
+  const run = async () => {
+    if (state === 'busy') return;
+    setState('busy');
+    setErr(null);
+    try {
+      const saved = await saveNoteAttachment(nativePath ?? url, fileName, mime);
+      // saved === false 表示用户主动取消了系统保存框，保持静默
+      if (!saved && !isNativeApp()) {
+        setErr(tGlobal('md.downloadFailed'));
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : tGlobal('md.downloadFailed'));
+    } finally {
+      setState('idle');
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className="f-dl"
+      disabled={state === 'busy'}
+      title={err ?? t('md.downloadTitle')}
+      onClick={(e) => {
+        e.stopPropagation();
+        void run();
+      }}
+    >
+      {state === 'busy' ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
+      {state === 'busy' ? t('md.downloading') : t('md.download')}
     </button>
   );
 }
@@ -291,12 +360,17 @@ function E2eeAttachmentView({
     }
     if (!meta.enc_nonce) return;
     setBusy(true);
+    setErr(null);
     try {
       const buf = await api.fetchAttachmentBytes(sha);
       const plain = await decryptBinary(vaultKey, buf, meta.enc_nonce);
       const copy = new Uint8Array(plain.byteLength);
       copy.set(plain);
-      await saveFile(new Blob([copy.buffer], { type: meta.mime }), meta.orig_name);
+      const saved = await saveFile(new Blob([copy.buffer], { type: meta.mime }), meta.orig_name);
+      if (!saved && isNativeApp()) {
+        // 用户在系统保存框点了取消：不当作失败，保持静默
+        return;
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : t('md.attDecryptDownloadFailed'));
     } finally {
@@ -399,8 +473,14 @@ function E2eeAttachmentView({
         {onSaveAttachmentToDrop && (
           <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
         )}
-        <button type="button" className="f-dl" disabled={busy} onClick={() => void handleDownloadDecrypted()}>
-          <Download size={13} />
+        <button
+          type="button"
+          className="f-dl"
+          disabled={busy}
+          title={err ?? t('md.decryptDownload')}
+          onClick={() => void handleDownloadDecrypted()}
+        >
+          {busy ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
           {busy ? t('md.decryptingAction') : t('md.decryptDownload')}
         </button>
       </div>
@@ -550,21 +630,12 @@ function renderInlineParagraphWithFiles(
           {!resolveAttachmentUrl && onSaveAttachmentToDrop && meta && (
             <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
           )}
-          {isNativeApp() && !resolveAttachmentUrl ? (
-            <button
-              type="button"
-              className="f-dl"
-              onClick={() => void nativeDownloadAndSave(`/a/${sha}`, name)}
-            >
-              <Download size={13} />
-              {tGlobal('md.download')}
-            </button>
-          ) : (
-            <a className="f-dl" href={dlUrl} download={name}>
-              <Download size={13} />
-              {tGlobal('md.download')}
-            </a>
-          )}
+          <AttachmentDownloadButton
+            url={dlUrl}
+            fileName={name}
+            mime={meta?.mime}
+            nativePath={resolveAttachmentUrl ? undefined : `/a/${sha}`}
+          />
         </div>
       </div>
     );
@@ -725,21 +796,12 @@ export function MarkdownPreview({
                 {!readOnly && !resolveAttachmentUrl && onSaveAttachmentToDrop && (
                   <SaveToDropButton sha={sha} meta={meta} onSave={onSaveAttachmentToDrop} />
                 )}
-                {isNativeApp() && !resolveAttachmentUrl ? (
-                  <button
-                    type="button"
-                    className="f-dl"
-                    onClick={() => void nativeDownloadAndSave(`/a/${sha}`, meta.orig_name)}
-                  >
-                    <Download size={13} />
-                    {t('md.download')}
-                  </button>
-                ) : (
-                  <a className="f-dl" href={dlUrl} download={meta.orig_name}>
-                    <Download size={13} />
-                    {t('md.download')}
-                  </a>
-                )}
+                <AttachmentDownloadButton
+                  url={dlUrl}
+                  fileName={meta.orig_name}
+                  mime={meta.mime}
+                  nativePath={resolveAttachmentUrl ? undefined : `/a/${sha}`}
+                />
               </div>
             </div>,
           );

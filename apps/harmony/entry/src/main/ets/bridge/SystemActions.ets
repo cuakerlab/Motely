@@ -72,22 +72,74 @@ export class SystemActions {
     await board.clearData();
   }
 
+  /**
+   * 弹出系统保存框把字节写入用户选择的位置。
+   * 注意：
+   * 1) DocumentSaveOptions 必须显式声明 fileSuffixChoices，否则系统会生成一个
+   *    application/octet-stream 的无后缀文件，下载后无法被任何应用识别；
+   * 2) 用户在选择框里改成已存在的文件名时系统会直接抛错，此时应回退为
+   *    「文件名 (1).后缀」再试一次，而不是把错误抛回 Web 层。
+   */
   async saveFileB64(filename: string, b64: string): Promise<boolean> {
     if (!this.context) {
       throw new Error('应用上下文尚未就绪');
     }
     const bytes = this.base64.decodeSync(b64);
     const safeName = sanitizeFilename(filename);
-    const savePicker = new picker.DocumentViewPicker(this.context);
-    const options = new picker.DocumentSaveOptions();
-    options.newFileNames = [safeName];
+    const dotIdx = safeName.lastIndexOf('.');
+    const stem = dotIdx > 0 ? safeName.slice(0, dotIdx) : safeName;
+    const suffix = dotIdx > 0 && dotIdx < safeName.length - 1 ? safeName.slice(dotIdx) : '';
 
-    const uris = await savePicker.save(options);
-    if (!uris || uris.length === 0) {
-      return false;
+    const candidates: Array<string> = [safeName];
+    for (let i = 1; i <= 8; i++) {
+      candidates.push(`${stem} (${i})${suffix}`);
     }
-    const targetUri = uris[0];
-    const file = fileIo.openSync(targetUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+
+    const savePicker = new picker.DocumentViewPicker(this.context);
+    let lastErr: Error | null = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const name = candidates[i];
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [name];
+      // 未声明后缀时系统不会按扩展名生成文件类型，部分设备直接拒写
+      if (suffix.length > 1) {
+        options.fileSuffixChoices = [suffix];
+      }
+
+      let uris: Array<string> = [];
+      try {
+        uris = await savePicker.save(options);
+      } catch (err) {
+        lastErr = err as Error;
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '保存框返回失败: %{public}s', lastErr.message);
+        // 文件名冲突（或上次遗留的目录项）时换一个名字重试；用户取消则不再重试
+        if (isRetryableSaveError(lastErr.message)) {
+          continue;
+        }
+        throw lastErr;
+      }
+      if (!uris || uris.length === 0) {
+        // 用户主动取消
+        return false;
+      }
+
+      try {
+        this.writeBytesToUri(uris[0], bytes);
+        return true;
+      } catch (err) {
+        lastErr = err as Error;
+        hilog.error(LOG_DOMAIN, LOG_TAG, '写入目标文件失败: %{public}s', lastErr.message);
+        if (isRetryableSaveError(lastErr.message)) {
+          continue;
+        }
+        throw lastErr;
+      }
+    }
+    throw lastErr !== null ? lastErr : new Error('保存文件失败');
+  }
+
+  private writeBytesToUri(uri: string, bytes: Uint8Array): void {
+    const file = fileIo.openSync(uri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     try {
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
@@ -95,7 +147,6 @@ export class SystemActions {
     } finally {
       fileIo.closeSync(file);
     }
-    return true;
   }
 
   async selectFilesToCache(acceptTypes: Array<string>, allowMultiple: boolean): Promise<Array<string>> {
@@ -332,6 +383,27 @@ function guessMimeByName(name: string): string {
 function sanitizeFilename(raw: string): string {
   const cleaned = raw.trim().replace(/[/\\:*?"<>|\r\n]/g, '_');
   return cleaned.length > 0 ? cleaned : 'motely-export.bin';
+}
+
+/** 目标文件已存在 / 目录项冲突 / 无权限落盘等可换名重试的错误 */
+function isRetryableSaveError(message: string): boolean {
+  const m = (message || '').toLowerCase();
+  if (m.length === 0) {
+    return false;
+  }
+  if (m.indexOf('cancel') >= 0 || m.indexOf('canceled') >= 0 || m.indexOf('cancelled') >= 0) {
+    return false;
+  }
+  return (
+    m.indexOf('exist') >= 0 ||
+    m.indexOf('13900015') >= 0 ||
+    m.indexOf('13900011') >= 0 ||
+    m.indexOf('out of memory') >= 0 ||
+    m.indexOf('already') >= 0 ||
+    m.indexOf('permission') >= 0 ||
+    m.indexOf('denied') >= 0 ||
+    m.indexOf('fail') >= 0
+  );
 }
 
 function extractFilenameFromUri(uri: string, fallback: string): string {
