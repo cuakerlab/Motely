@@ -142,6 +142,19 @@ export function NoteListItem({
   const fromOtherMember = Boolean(
     showFamilyBadge && note.owner_id && currentUserId && note.owner_id !== currentUserId,
   );
+  // 私密笔记的标题在服务端是统一占位符，只有「标题线索」能区分彼此；
+  // 没有线索（历史笔记或上锁时未保留）时退回「私密笔记」
+  const lockedHint = note.is_locked ? (note.title_hint || '').trim() : '';
+  const displayTitle = note.is_locked
+    ? lockedHint
+      ? t('note.privateHintLabel', { hint: lockedHint })
+      : t('note.privateNoHint')
+    : note.title || t('note.untitled');
+  const titleTip = note.is_locked
+    ? lockedHint
+      ? t('note.privateHintTip')
+      : t('note.privateNoHintTip')
+    : undefined;
 
   return (
     <div className={`nl-swipe${swipeRevealed ? ' swipe-revealed' : ''}`}>
@@ -150,7 +163,7 @@ export function NoteListItem({
           type="button"
           className="nl-swipe-action"
           onClick={handleDelete}
-          aria-label={t('note.deleteAria', { title: note.title || t('note.untitled') })}
+          aria-label={t('note.deleteAria', { title: displayTitle })}
         >
           <Trash2 size={16} />
           <span>{t('common.delete')}</span>
@@ -170,7 +183,7 @@ export function NoteListItem({
           {opening && <Loader2 size={12} className="spin nl-item-spinner" />}
           {note.is_locked && <Lock size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
           {note.pinned && <Pin size={12} style={{ color: 'var(--red)', flex: 'none' }} />}
-          <span>{note.title || t('note.untitled')}</span>
+          <span title={titleTip}>{displayTitle}</span>
         </h4>
         <p>{note.excerpt || t('note.emptyExcerpt')}</p>
         <div className="nl-meta">

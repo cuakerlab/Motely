@@ -247,6 +247,11 @@ export const zhCN = {
   'note.familyEditBadge': '共享协作',
   'note.familyReadBadge': '共享只读',
   'note.fromOwner': '来自 {name}',
+  // 私密笔记标题线索
+  'note.privateHintLabel': '私密 · {hint}',
+  'note.privateNoHint': '私密笔记',
+  'note.privateNoHintTip': '这篇私密笔记未保留标题线索，上锁后无法从标题区分。解锁后可打开菜单设置线索。',
+  'note.privateHintTip': '标题线索（明文标题仍只保存在本机密文中）',
 
   // NoteContextMenu
   'ctx.switchToPreview': '切换到预览',
@@ -633,6 +638,18 @@ export const zhCN = {
   'app.groupOffline': '离线状态下不能管理分组',
   'app.groupSave': '保存',
   'app.groupCancel': '取消',
+  // 私密笔记标题线索
+  'app.titleHintModalTitle': '设置私密笔记标题线索',
+  'app.titleHintModalDesc':
+    '上锁后服务端只保存统一占位符标题，多篇私密笔记在列表里会一模一样。保留一条短线索即可区分；真实标题与正文仍只保存在本机密文中。',
+  'app.titleHintPlaceholder': '标题线索，例如「银行开户资料」',
+  'app.titleHintTooLong': '标题线索不能超过 80 个字符',
+  'app.titleHintClear': '清除线索',
+  'app.titleHintClearTip': '清除后该私密笔记在列表里恢复为统一的「私密笔记」',
+  'app.titleHintSaved': '已更新标题线索',
+  'app.titleHintCleared': '已清除标题线索',
+  'app.titleHintSaveFailed': '标题线索保存失败',
+  'ctx.setTitleHint': '设置标题线索',
   'app.secTags': '// 标签',
   'app.openMenuAria': '打开导航菜单',
   'app.searchAria': '搜索',
@@ -710,6 +727,8 @@ export const zhCN = {
   'app.readonlyReasonFamily': '共享只读',
   'app.readonlyReasonSecret': '包含作者的保险库私密引用',
   'app.lockedGateTitle': '此私密笔记已加密上锁',
+  'app.lockedGateHint': '「{hint}」',
+  'app.lockedGateHintNone': '未保留标题线索',
   'app.lockedGateDesc': '标题、正文及附件均使用你的 Vault Key 在客户端 AES-256-GCM 加密。解锁密码保险库后即可在本地解密阅读与编辑。',
   'app.unlockVaultToView': '解锁保险库查看',
   'app.lockedDecryptErrorTitle': '私密笔记解密失败',

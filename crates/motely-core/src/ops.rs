@@ -1080,6 +1080,7 @@ mod tests {
         core.lock_note(
             &to_lock.id,
             LockNoteInput {
+            title_hint: None,
                 title_placeholder: Some("🔒 私密笔记".into()),
                 ciphertext: "deadbeef".into(),
                 enc_nonce: "aa".repeat(12),

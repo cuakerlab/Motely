@@ -658,6 +658,7 @@ mod tests {
             .lock_note(
                 &n1.id,
                 LockNoteInput {
+                title_hint: None,
                     title_placeholder: Some("🔒 私密笔记".into()),
                     ciphertext: "deadbeefcafebabe".into(),
                     enc_nonce: "aa".repeat(12),

@@ -124,6 +124,10 @@ pub struct Note {
     pub body_md: String,
     pub is_locked: bool,
     pub enc_nonce: Option<String>,
+    /// 私密笔记标题线索：仅当用户选择「保留标题线索」时存在，用于列表区分多条私密笔记。
+    /// 正文与真实标题仍只有客户端持有，服务端只看到这条被用户授权保留的短线索
+    #[serde(default)]
+    pub title_hint: Option<String>,
     pub pinned: bool,
     pub version: i64,
     pub sync_seq: i64,
@@ -184,6 +188,9 @@ pub struct NoteSummary {
     pub title: String,
     pub excerpt: String,
     pub is_locked: bool,
+    /// 私密笔记标题线索（未上锁笔记为 None）
+    #[serde(default)]
+    pub title_hint: Option<String>,
     pub pinned: bool,
     pub version: i64,
     pub updated_at: i64,
@@ -236,6 +243,14 @@ pub struct UpdateNoteInput {
     pub title: Option<String>,
     pub body_md: Option<String>,
     pub enc_nonce: Option<String>,
+    /// 私密笔记标题线索：外层 None = 不改动；`Some(None)` = 清除线索；
+    /// `Some(Some(text))` = 设为指定线索。与 group_id 一样用双层 Option 表达「清空」
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub title_hint: Option<Option<String>>,
     pub pinned: Option<bool>,
     #[serde(default)]
     pub visibility: Option<String>,
@@ -246,6 +261,9 @@ pub struct UpdateNoteInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LockNoteInput {
     pub title_placeholder: Option<String>,
+    /// 用户显式选择保留的标题线索（客户端已截断）。None = 不保留任何线索
+    #[serde(default)]
+    pub title_hint: Option<String>,
     pub ciphertext: String,
     pub enc_nonce: String,
     pub base_version: i64,

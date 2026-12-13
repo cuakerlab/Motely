@@ -84,6 +84,7 @@ import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEdito
 import { CommandPalette } from './components/CommandPalette';
 import { GroupTree } from './components/GroupTree';
 import { GroupNameModal } from './components/GroupNameModal';
+import { TitleHintModal } from './components/TitleHintModal';
 import { ConnectingView } from './components/ConnectingView';
 import { DropView } from './components/DropView';
 import { HistoryModal } from './components/HistoryModal';
@@ -102,6 +103,7 @@ import {
   insertPendingNotesRespectingPinned,
   isDraftNoteId,
   NoteSaveCoordinator,
+  noteTitleHint,
   replaceDraftWithRealSummary,
   SaveSnapshot,
 } from './utils/noteSaveEngine';
@@ -1963,6 +1965,7 @@ export function App() {
         });
         const locked = await api.lockNote(targetNote.id, {
           title_placeholder: t('app.lockedNoteTitle'),
+          title_hint: noteTitleHint(title),
           ciphertext: enc.ciphertext,
           enc_nonce: enc.enc_nonce,
           base_version: baseVer,
@@ -2077,6 +2080,40 @@ export function App() {
     { mode: 'create'; notebookId: string } | { mode: 'rename'; group: NoteGroup } | null
   >(null);
   const [groupDeleteTarget, setGroupDeleteTarget] = useState<NoteGroup | null>(null);
+  // 私密笔记标题线索：待设置线索的目标笔记
+  const [titleHintTarget, setTitleHintTarget] = useState<NoteSummary | null>(null);
+
+  /** 为已上锁的私密笔记设置 / 清除标题线索 */
+  const submitTitleHint = async (hint: string | null) => {
+    if (!titleHintTarget) return;
+    const target = titleHintTarget;
+    setTitleHintTarget(null);
+    try {
+      const updated = await api.updateNote(target.id, {
+        title_hint: hint,
+        base_version: target.version,
+      });
+      setTitleHintTarget(null);
+      setNotes((prev) =>
+        prev.map((item) =>
+          item.id === updated.id
+            ? { ...item, title_hint: updated.title_hint ?? null, version: updated.version }
+            : item,
+        ),
+      );
+      if (activeNote?.id === updated.id) {
+        setActiveNote((cur) =>
+          cur && cur.id === updated.id
+            ? { ...cur, title_hint: updated.title_hint ?? null, version: updated.version }
+            : cur,
+        );
+      }
+      void loadSidebarAndList(filter);
+      toast(hint ? t('app.titleHintSaved') : t('app.titleHintCleared'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.titleHintSaveFailed'));
+    }
+  };
 
   const refreshGroups = useCallback(async () => {
     try {
@@ -3148,6 +3185,7 @@ export function App() {
           });
           const locked = await api.lockNote(targetNote.id, {
             title_placeholder: t('app.lockedNoteTitle'),
+            title_hint: noteTitleHint(plainTitle),
             ciphertext: enc.ciphertext,
             enc_nonce: enc.enc_nonce,
             base_version: baseVer,
@@ -3299,6 +3337,13 @@ export function App() {
             </div>
           </div>
         </div>
+      )}
+      {titleHintTarget && (
+        <TitleHintModal
+          initial={titleHintTarget.title_hint || ''}
+          onSubmit={(hint) => void submitTitleHint(hint)}
+          onClose={() => setTitleHintTarget(null)}
+        />
       )}
     </>
   );
@@ -4026,7 +4071,11 @@ export function App() {
                   <div className="crumb crumb-title">
                     <span>/</span>
                     <b className={noteLoading ? 'is-opening' : undefined}>
-                      {noteLoading ? openingSummary?.title || t('app.openingNote') : title || t('note.untitled')}
+                      {noteLoading
+                        ? openingSummary?.title || t('app.openingNote')
+                        : isLockedNoteBlocked
+                          ? (activeNote.title_hint || '').trim() || t('app.lockedNotePlainTitle')
+                          : title || t('note.untitled')}
                     </b>
                     <button
                       type="button"
@@ -4325,6 +4374,12 @@ export function App() {
                     {isLockedNoteBlocked ? (
                       <div className="locked-note-gate">
                         <Lock size={34} style={{ color: 'var(--red)' }} />
+                        {/* 未解锁时也给出标题线索，避免多篇私密笔记看起来一模一样 */}
+                        <h3 className="locked-gate-hint">
+                          {t('app.lockedGateHint', {
+                            hint: (activeNote.title_hint || '').trim() || t('app.lockedGateHintNone'),
+                          })}
+                        </h3>
                         <h3>{t('app.lockedGateTitle')}</h3>
                         <p style={{ fontSize: 13, color: 'var(--muted)', maxWidth: 420 }}>
                           {t('app.lockedGateDesc')}
@@ -4924,6 +4979,10 @@ export function App() {
           }}
           onTogglePreview={() => setMode('preview')}
           onNewNote={() => handleNewNote()}
+          onSetTitleHint={() => {
+            const target = ctxMenu.note;
+            setTitleHintTarget(target);
+          }}
           onTogglePin={async () => {
             const target = ctxMenu.note;
             if (activeNote?.id === target.id) {

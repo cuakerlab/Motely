@@ -1446,6 +1446,12 @@ html.motely-demo .auth-shell {
   align-items: center;
   gap: 10px;
 }
+/* 未解锁时的标题线索：比正文提示更醒目，方便一眼认出是哪篇私密笔记 */
+.locked-note-gate .locked-gate-hint {
+  color: var(--fg);
+  font-size: 16px;
+  word-break: break-word;
+}
 .pick-item {
   display: flex;
   align-items: center;

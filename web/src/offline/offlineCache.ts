@@ -223,6 +223,7 @@ function deltaToSummary(delta: SyncNoteDelta): NoteSummary {
     title: delta.title,
     excerpt,
     is_locked: delta.is_locked,
+    title_hint: delta.is_locked ? (delta.title_hint ?? null) : null,
     pinned: delta.pinned,
     version: delta.version,
     updated_at: delta.updated_at,

@@ -32,6 +32,9 @@ pub struct SyncNoteDelta {
     pub body_md: String,
     pub is_locked: bool,
     pub enc_nonce: Option<String>,
+    /// 私密笔记标题线索（未上锁或未保留线索时为 None）
+    #[serde(default)]
+    pub title_hint: Option<String>,
     pub pinned: bool,
     pub version: i64,
     pub sync_seq: i64,
@@ -131,6 +134,13 @@ pub enum SyncNoteOp {
             skip_serializing_if = "Option::is_none"
         )]
         group_id: Option<Option<String>>,
+        /// 私密笔记标题线索：缺省 = 不改动；显式 null = 清除；字符串 = 设为该线索
+        #[serde(
+            default,
+            deserialize_with = "crate::model::deserialize_tri_state",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title_hint: Option<Option<String>>,
         title: Option<String>,
         body_md: Option<String>,
         pinned: Option<bool>,
@@ -326,7 +336,7 @@ impl MotelyCore {
         let latest_group_seq = max_seq(conn, SyncTable::Groups);
 
         let mut note_stmt = conn.prepare(
-            "SELECT id, notebook_id, group_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at, deleted_at,
+            "SELECT id, notebook_id, group_id, title, body_md, is_locked, enc_nonce, title_hint, pinned, version, sync_seq, created_at, updated_at, deleted_at,
                     COALESCE(owner_id, 'owner') AS owner_id,
                     COALESCE(visibility, 'private') AS visibility,
                     last_editor_id
@@ -346,15 +356,16 @@ impl MotelyCore {
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)? != 0,
                 r.get::<_, Option<String>>(6)?,
-                r.get::<_, i64>(7)? != 0,
-                r.get::<_, i64>(8)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, i64>(8)? != 0,
                 r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)?,
                 r.get::<_, i64>(11)?,
-                r.get::<_, Option<i64>>(12)?,
-                r.get::<_, String>(13)?,
+                r.get::<_, i64>(12)?,
+                r.get::<_, Option<i64>>(13)?,
                 r.get::<_, String>(14)?,
-                r.get::<_, Option<String>>(15)?,
+                r.get::<_, String>(15)?,
+                r.get::<_, Option<String>>(16)?,
             ))
         })?;
 
@@ -377,6 +388,7 @@ impl MotelyCore {
             raw_body,
             is_locked,
             enc_nonce,
+            title_hint,
             pinned,
             version,
             sync_seq,
@@ -416,6 +428,7 @@ impl MotelyCore {
                 body_md,
                 is_locked,
                 enc_nonce,
+                title_hint: if is_locked { title_hint } else { None },
                 pinned,
                 version,
                 sync_seq,
@@ -656,6 +669,7 @@ fn apply_note_op(
             base_version,
             notebook_id,
             group_id,
+            title_hint,
             title,
             body_md,
             pinned,
@@ -663,7 +677,7 @@ fn apply_note_op(
         } => {
             let row = tx
                 .query_row(
-                    "SELECT notebook_id, group_id, title, body_md, is_locked, pinned, version, updated_at, deleted_at,
+                    "SELECT notebook_id, group_id, title, body_md, is_locked, title_hint, pinned, version, updated_at, deleted_at,
                             COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                      FROM notes WHERE id = ?1",
                     params![&id],
@@ -674,12 +688,13 @@ fn apply_note_op(
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
                             r.get::<_, i64>(4)? != 0,
-                            r.get::<_, i64>(5)? != 0,
-                            r.get::<_, i64>(6)?,
+                            r.get::<_, Option<String>>(5)?,
+                            r.get::<_, i64>(6)? != 0,
                             r.get::<_, i64>(7)?,
-                            r.get::<_, Option<i64>>(8)?,
-                            r.get::<_, String>(9)?,
+                            r.get::<_, i64>(8)?,
+                            r.get::<_, Option<i64>>(9)?,
                             r.get::<_, String>(10)?,
+                            r.get::<_, String>(11)?,
                         ))
                     },
                 )
@@ -690,6 +705,7 @@ fn apply_note_op(
                 cur_title,
                 cur_body,
                 is_locked,
+                cur_hint,
                 cur_pinned,
                 cur_ver,
                 cur_upd,
@@ -842,6 +858,23 @@ fn apply_note_op(
             };
             let new_title = title.unwrap_or(cur_title);
             let new_body = body_md.unwrap_or_else(|| cur_body.clone());
+            // 标题线索只对上锁笔记有意义；未上锁笔记标题即明文，线索一律清空
+            let new_hint: Option<String> = if is_locked {
+                match title_hint {
+                    Some(None) => None,
+                    Some(Some(ref h)) => {
+                        let h = h.trim();
+                        if h.is_empty() {
+                            None
+                        } else {
+                            Some(crate::truncate_chars(h, crate::MAX_TITLE_HINT_CHARS))
+                        }
+                    }
+                    None => cur_hint.clone(),
+                }
+            } else {
+                None
+            };
             let new_pinned = if owner_id == user_id {
                 pinned.unwrap_or(cur_pinned)
             } else {
@@ -859,13 +892,14 @@ fn apply_note_op(
 
             tx.execute(
                 "UPDATE notes
-                 SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8, visibility = ?9, last_editor_id = ?10
-                 WHERE id = ?11",
+                 SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, title_hint = ?5, pinned = ?6, version = ?7, sync_seq = ?8, updated_at = ?9, visibility = ?10, last_editor_id = ?11
+                 WHERE id = ?12",
                 params![
                     &new_nb,
                     &new_group,
                     &new_title,
                     &new_body,
+                    &new_hint,
                     i64::from(new_pinned),
                     new_ver,
                     seq,
@@ -1380,6 +1414,7 @@ mod tests {
             .sync_push(SyncPushRequest {
                 notes: vec![
                     SyncNoteOp::Update {
+                    title_hint: None,
                         client_op_id: Some("op-stale".into()),
                         id: seed.id.clone(),
                         base_version: 1,

@@ -570,6 +570,7 @@ mod tests {
         core.lock_note(
             &locked.id,
             LockNoteInput {
+            title_hint: None,
                 title_placeholder: None,
                 ciphertext: "deadbeef01020304".into(),
                 enc_nonce: "00112233445566778899aabb".into(),

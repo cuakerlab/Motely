@@ -416,6 +416,9 @@ impl Database {
         ensure_column(&self.conn, "notes", "last_editor_id", "TEXT")?;
         // 笔记二级分组：可空，NULL 即「未分组」。存量笔记不回填，直接归入未分组
         ensure_column(&self.conn, "notes", "group_id", "TEXT")?;
+        // 私密笔记标题线索：上锁后标题统一为占位符，列表里无法区分彼此。
+        // 这里只存用户显式授权保留的短线索（截断后的标题），正文仍只有密文
+        ensure_column(&self.conn, "notes", "title_hint", "TEXT")?;
         ensure_column(&self.conn, "note_revisions", "editor_id", "TEXT")?;
         ensure_column(&self.conn, "devices", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
         ensure_column(&self.conn, "recovery_codes", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;

@@ -249,6 +249,12 @@ export const enUS: Record<MessageKey, string> = {
   'note.familyEditBadge': 'Shared Edit',
   'note.familyReadBadge': 'Shared View',
   'note.fromOwner': 'By {name}',
+  // Private note title hints
+  'note.privateHintLabel': 'Private · {hint}',
+  'note.privateNoHint': 'Private Note',
+  'note.privateNoHintTip':
+    'This private note kept no title hint, so locked notes cannot be told apart by title. Unlock it to set a hint from the menu.',
+  'note.privateHintTip': 'Title hint (the real title stays only in the local ciphertext)',
 
   // NoteContextMenu
   'ctx.switchToPreview': 'Switch to Preview',
@@ -635,6 +641,18 @@ export const enUS: Record<MessageKey, string> = {
   'app.groupOffline': 'Cannot manage groups while offline',
   'app.groupSave': 'Save',
   'app.groupCancel': 'Cancel',
+  // Private note title hints
+  'app.titleHintModalTitle': 'Set a Title Hint',
+  'app.titleHintModalDesc':
+    'Locked notes share one placeholder title on the server, so several private notes look identical in the list. Keep a short hint to tell them apart. The real title and body still live only in your local ciphertext.',
+  'app.titleHintPlaceholder': 'Title hint, e.g. "Bank Account"',
+  'app.titleHintTooLong': 'Title hint must be 80 characters or fewer',
+  'app.titleHintClear': 'Clear Hint',
+  'app.titleHintClearTip': 'This private note goes back to the generic "Private Note" title in the list',
+  'app.titleHintSaved': 'Title hint updated',
+  'app.titleHintCleared': 'Title hint cleared',
+  'app.titleHintSaveFailed': 'Failed to save the title hint',
+  'ctx.setTitleHint': 'Set Title Hint',
   'app.secTags': '// TAGS',
   'app.openMenuAria': 'Open navigation menu',
   'app.searchAria': 'Search',
@@ -712,6 +730,8 @@ export const enUS: Record<MessageKey, string> = {
   'app.readonlyReasonFamily': 'shared as Read-Only',
   'app.readonlyReasonSecret': 'contains author vault secrets',
   'app.lockedGateTitle': 'This Private Note is E2EE Locked',
+  'app.lockedGateHint': '"{hint}"',
+  'app.lockedGateHintNone': 'No title hint kept',
   'app.lockedGateDesc': 'Title, body, and attachments are encrypted locally with your Vault Key (AES-256-GCM). Unlock your vault to read or edit.',
   'app.unlockVaultToView': 'Unlock Vault to View',
   'app.lockedDecryptErrorTitle': 'Failed to Decrypt Private Note',

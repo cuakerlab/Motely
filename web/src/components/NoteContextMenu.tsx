@@ -18,6 +18,7 @@ import {
   Share2,
   ShieldOff,
   Sparkles,
+  Tag,
   Trash2,
   Unlock,
 } from 'lucide-react';
@@ -44,6 +45,8 @@ interface Props {
   onMoveGroup?: (groupId: string | null) => void;
   onDuplicate: () => void;
   onToggleLock: () => void;
+  /** 为已上锁笔记设置标题线索 */
+  onSetTitleHint?: () => void;
   onOpenHistory: () => void;
   onCopyTitle: () => void;
   onCopyMarkdown: () => void;
@@ -74,6 +77,7 @@ export function NoteContextMenu({
   onMoveGroup,
   onDuplicate,
   onToggleLock,
+  onSetTitleHint,
   onOpenHistory,
   onCopyTitle,
   onCopyMarkdown,
@@ -293,6 +297,20 @@ export function NoteContextMenu({
         {note.is_locked ? <Unlock size={14} /> : <Lock size={14} />}
         <span>{note.is_locked ? t('ctx.unlockE2ee') : t('ctx.lockE2ee')}</span>
       </button>
+
+      {/* 已上锁笔记：允许补一条标题线索，方便列表里区分多篇私密笔记 */}
+      {note.is_locked && (
+        <button
+          type="button"
+          className="ctx-item"
+          disabled={!online || !isOwnerNote}
+          onClick={() => onSetTitleHint?.()}
+          title={!isOwnerNote ? t('ctx.ownerLockTip') : t('note.privateHintTip')}
+        >
+          <Tag size={14} />
+          <span>{t('ctx.setTitleHint')}</span>
+        </button>
+      )}
 
       <button
         type="button"

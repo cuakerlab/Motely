@@ -1,4 +1,18 @@
 /**
+ * 私密笔记「标题线索」：上锁后服务端标题统一为占位符，列表里多条私密笔记无法区分。
+ * 这里从明文标题截取一段短线索（与后端 MAX_TITLE_HINT_CHARS 对齐），随上锁请求一起提交。
+ * 真实标题与正文仍然只存在于本机密文中，服务端仅保存这条被用户授权保留的片段。
+ */
+export const MAX_TITLE_HINT_CHARS = 60;
+
+export function noteTitleHint(title: string): string | undefined {
+  const trimmed = title.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return undefined;
+  const chars = Array.from(trimmed);
+  return chars.length > MAX_TITLE_HINT_CHARS ? chars.slice(0, MAX_TITLE_HINT_CHARS).join('') : trimmed;
+}
+
+/**
  * 笔记内容同步指纹（双 32-bit FNV-1a + 字节长度，确定性且无 async 竞态）
  */
 export function computeNoteHash(

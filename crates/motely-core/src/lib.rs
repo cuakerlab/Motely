@@ -42,6 +42,17 @@ pub(crate) const SAFE_INLINE_IMAGE_MIMES: &[&str] = &[
 pub(crate) const MAX_IMAGE_DIM: u32 = 16_384;
 pub(crate) const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 
+/// 私密笔记标题线索最大字符数（按 Unicode 字符计，不切坏中文/emoji）
+pub(crate) const MAX_TITLE_HINT_CHARS: usize = 60;
+
+/// 按字符（而非字节）截断，避免把多字节字符切坏
+pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    s.chars().take(max).collect()
+}
+
 /// 根据文件头魔数识别图片 MIME（兼容历史 WebP 缩略图与新生成的高压缩 JPEG 缩略图）
 pub fn detect_image_mime<'a>(bytes: &[u8], fallback: &'a str) -> &'a str {
     if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
@@ -694,7 +705,7 @@ impl MotelyCore {
     ) -> CoreResult<Vec<NoteSummary>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let mut sql = String::from(
-            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.updated_at,
+            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.title_hint, n.pinned, n.version, n.updated_at,
                     EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 1),
                     EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0),
                     COALESCE(n.owner_id, 'owner'),
@@ -754,16 +765,17 @@ impl MotelyCore {
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)? != 0,
-                r.get::<_, i64>(6)? != 0,
-                r.get::<_, i64>(7)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)? != 0,
                 r.get::<_, i64>(8)?,
-                r.get::<_, i64>(9)? != 0,
+                r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)? != 0,
-                r.get::<_, String>(11)?,
+                r.get::<_, i64>(11)? != 0,
                 r.get::<_, String>(12)?,
                 r.get::<_, String>(13)?,
-                r.get::<_, Option<String>>(14)?,
+                r.get::<_, String>(14)?,
                 r.get::<_, Option<String>>(15)?,
+                r.get::<_, Option<String>>(16)?,
             ))
         })?;
 
@@ -776,6 +788,7 @@ impl MotelyCore {
                 title,
                 body_md,
                 is_locked,
+                title_hint,
                 pinned,
                 version,
                 updated_at,
@@ -813,6 +826,7 @@ impl MotelyCore {
                 title,
                 excerpt,
                 is_locked,
+                title_hint: if is_locked { title_hint } else { None },
                 pinned,
                 version,
                 updated_at,
@@ -839,7 +853,7 @@ impl MotelyCore {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let owner_name = user_display_name(db.conn(), user_id);
         let mut stmt = db.conn().prepare(
-            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at,
+            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.title_hint, n.pinned, n.version, n.deleted_at,
                     COALESCE(n.visibility, 'private'), n.last_editor_id
              FROM notes n
              WHERE n.deleted_at IS NOT NULL AND n.owner_id = ?1
@@ -859,16 +873,17 @@ impl MotelyCore {
                     make_excerpt(&body_md)
                 },
                 is_locked,
-                pinned: r.get::<_, i64>(6)? != 0,
-                version: r.get(7)?,
-                updated_at: r.get(8)?,
+                title_hint: if is_locked { r.get(6)? } else { None },
+                pinned: r.get::<_, i64>(7)? != 0,
+                version: r.get(8)?,
+                updated_at: r.get(9)?,
                 tags: if is_locked { Vec::new() } else { extract_tags(&body_md) },
                 has_image: false,
                 has_file: false,
                 owner_id: user_id.to_string(),
                 owner_name: owner_name.clone(),
-                visibility: r.get(9)?,
-                last_editor_id: r.get(10)?,
+                visibility: r.get(10)?,
+                last_editor_id: r.get(11)?,
                 last_editor_name: None,
                 can_edit: true,
                 can_delete: true,
@@ -959,6 +974,7 @@ impl MotelyCore {
         tx.commit()?;
 
         Ok(Note {
+        title_hint: None,
             id,
             notebook_id,
             group_id,
@@ -997,7 +1013,7 @@ impl MotelyCore {
         let mut note = db
             .conn()
             .query_row(
-                "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.enc_nonce, n.pinned, n.version, n.sync_seq, n.created_at, n.updated_at,
+                "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.enc_nonce, n.title_hint, n.pinned, n.version, n.sync_seq, n.created_at, n.updated_at,
                         COALESCE(n.owner_id, 'owner'),
                         COALESCE(uo.display_name, CASE WHEN COALESCE(n.owner_id, 'owner') = 'owner' THEN '主人' ELSE n.owner_id END),
                         COALESCE(n.visibility, 'private'),
@@ -1011,8 +1027,8 @@ impl MotelyCore {
                 |r| {
                     let is_locked = r.get::<_, i64>(5)? != 0;
                     let raw_body: String = r.get(4)?;
-                    let owner_id: String = r.get(12)?;
-                    let visibility: String = r.get(14)?;
+                    let owner_id: String = r.get(13)?;
+                    let visibility: String = r.get(15)?;
                     let is_author = owner_id == user_id;
                     let body_md = if !is_locked && !is_author {
                         sanitize_secret_refs(&raw_body)
@@ -1035,18 +1051,19 @@ impl MotelyCore {
                         body_md,
                         is_locked,
                         enc_nonce: r.get(6)?,
-                        pinned: r.get::<_, i64>(7)? != 0,
-                        version: r.get(8)?,
-                        sync_seq: r.get(9)?,
-                        created_at: r.get(10)?,
-                        updated_at: r.get(11)?,
+                        title_hint: if is_locked { r.get(7)? } else { None },
+                        pinned: r.get::<_, i64>(8)? != 0,
+                        version: r.get(9)?,
+                        sync_seq: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
                         tags,
                         attachments: Vec::new(),
                         owner_id,
-                        owner_name: r.get(13)?,
+                        owner_name: r.get(14)?,
                         visibility,
-                        last_editor_id: r.get(15)?,
-                        last_editor_name: r.get(16)?,
+                        last_editor_id: r.get(16)?,
+                        last_editor_name: r.get(17)?,
                         can_edit,
                         can_delete,
                     })
@@ -1084,7 +1101,7 @@ impl MotelyCore {
 
         let cur = tx
             .query_row(
-                "SELECT notebook_id, group_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at,
+                "SELECT notebook_id, group_id, title, body_md, is_locked, enc_nonce, title_hint, pinned, version, created_at,
                         COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
@@ -1096,11 +1113,12 @@ impl MotelyCore {
                         r.get::<_, String>(3)?,
                         r.get::<_, i64>(4)? != 0,
                         r.get::<_, Option<String>>(5)?,
-                        r.get::<_, i64>(6)? != 0,
-                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, i64>(7)? != 0,
                         r.get::<_, i64>(8)?,
-                        r.get::<_, String>(9)?,
+                        r.get::<_, i64>(9)?,
                         r.get::<_, String>(10)?,
+                        r.get::<_, String>(11)?,
                     ))
                 },
             )
@@ -1118,6 +1136,7 @@ impl MotelyCore {
             cur_body,
             is_locked,
             enc_nonce,
+            cur_hint,
             cur_pinned,
             cur_ver,
             created_at,
@@ -1206,6 +1225,24 @@ impl MotelyCore {
         } else {
             None
         };
+        // 标题线索：外层 None = 不改动；Some(None) = 清除；Some(Some(text)) = 设为指定线索。
+        // 只有已上锁的笔记才保留线索；未上锁笔记的标题本就是明文，无需线索
+        let new_hint: Option<String> = if is_locked {
+            match input.title_hint {
+                Some(None) => None,
+                Some(Some(ref h)) => {
+                    let h = h.trim();
+                    if h.is_empty() {
+                        None
+                    } else {
+                        Some(truncate_chars(h, MAX_TITLE_HINT_CHARS))
+                    }
+                }
+                None => cur_hint.clone(),
+            }
+        } else {
+            None
+        };
         let new_pinned = if owner_id == user_id {
             input.pinned.unwrap_or(cur_pinned)
         } else {
@@ -1228,14 +1265,15 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, enc_nonce = ?5, pinned = ?6, version = ?7, sync_seq = ?8, updated_at = ?9, visibility = ?10, last_editor_id = ?11
-             WHERE id = ?12",
+             SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, enc_nonce = ?5, title_hint = ?6, pinned = ?7, version = ?8, sync_seq = ?9, updated_at = ?10, visibility = ?11, last_editor_id = ?12
+             WHERE id = ?13",
             params![
                 &new_nb,
                 &new_group,
                 &new_title,
                 &new_body,
                 &new_nonce,
+                &new_hint,
                 i64::from(new_pinned),
                 new_ver,
                 next_seq,
@@ -1265,6 +1303,7 @@ impl MotelyCore {
             body_md: new_body,
             is_locked,
             enc_nonce: new_nonce,
+            title_hint: new_hint,
             pinned: new_pinned,
             version: new_ver,
             sync_seq: next_seq,
@@ -1343,6 +1382,14 @@ impl MotelyCore {
             .title_placeholder
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "🔒 私密笔记".to_string());
+        // 标题线索：用户显式选择保留时写入，让列表里多条私密笔记能互相区分。
+        // 线索只是被用户授权保留的短片段，真实标题与正文依旧只存在于客户端密文中
+        let title_hint: Option<String> = input
+            .title_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, MAX_TITLE_HINT_CHARS));
         let new_ver = cur_ver + 1;
         let next_seq: i64 = tx
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| r.get(0))
@@ -1350,12 +1397,13 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET title = ?1, body_md = ?2, is_locked = 1, enc_nonce = ?3, version = ?4, sync_seq = ?5, updated_at = ?6, visibility = 'private', last_editor_id = ?7
-             WHERE id = ?8",
+             SET title = ?1, body_md = ?2, is_locked = 1, enc_nonce = ?3, title_hint = ?4, version = ?5, sync_seq = ?6, updated_at = ?7, visibility = 'private', last_editor_id = ?8
+             WHERE id = ?9",
             params![
                 &placeholder,
                 &input.ciphertext,
                 &input.enc_nonce,
+                &title_hint,
                 new_ver,
                 next_seq,
                 now,
@@ -1380,6 +1428,7 @@ impl MotelyCore {
             body_md: input.ciphertext,
             is_locked: true,
             enc_nonce: Some(input.enc_nonce),
+            title_hint,
             pinned,
             version: new_ver,
             sync_seq: next_seq,
@@ -1453,7 +1502,7 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET title = ?1, body_md = ?2, is_locked = 0, enc_nonce = NULL, version = ?3, sync_seq = ?4, updated_at = ?5, last_editor_id = ?6
+             SET title = ?1, body_md = ?2, is_locked = 0, enc_nonce = NULL, title_hint = NULL, version = ?3, sync_seq = ?4, updated_at = ?5, last_editor_id = ?6
              WHERE id = ?7",
             params![&input.title, &input.body_md, new_ver, next_seq, now, user_id, id],
         )?;
@@ -1471,6 +1520,7 @@ impl MotelyCore {
             body_md: input.body_md.clone(),
             is_locked: false,
             enc_nonce: None,
+            title_hint: None,
             pinned,
             version: new_ver,
             sync_seq: next_seq,
@@ -1603,6 +1653,7 @@ impl MotelyCore {
                 title: None,
                 body_md: Some(target_body),
                 enc_nonce: None,
+                title_hint: None,
                 pinned: None,
                 visibility: None,
                 base_version,
@@ -2768,5 +2819,117 @@ mod tests {
         assert!(pos(&gb.id) < pos(&ga.id), "重排后 B 应排在 A 之前");
         assert_eq!(sorted[pos(&gb.id)].sort, 0);
         assert_eq!(sorted[pos(&ga.id)].sort, 1);
+    }
+
+    /// 私密笔记标题线索：上锁后可保留一条线索用于列表区分，解锁或显式清除后消失
+    #[test]
+    fn locked_note_title_hint_survives_lock_and_clears_on_unlock() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+        let uid = OWNER_USER_ID;
+
+        let mk = |title: &str| {
+            core.create_note_for_user(
+                uid,
+                true,
+                CreateNoteInput {
+                    title: title.into(),
+                    body_md: "正文".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let a = mk("银行开户资料");
+        let b = mk("体检报告");
+
+        let lock = |n: &Note, hint: Option<&str>| {
+            core.lock_note_for_user(
+                uid,
+                true,
+                &n.id,
+                LockNoteInput {
+                    title_placeholder: Some("🔒 私密笔记".into()),
+                    title_hint: hint.map(|s| s.to_string()),
+                    ciphertext: "deadbeefcafebabe".into(),
+                    enc_nonce: "aa".repeat(12),
+                    base_version: n.version,
+                },
+            )
+            .unwrap()
+        };
+
+        let a_locked = lock(&a, Some("银行开户资料"));
+        assert_eq!(a_locked.title, "🔒 私密笔记");
+        assert_eq!(a_locked.title_hint.as_deref(), Some("银行开户资料"));
+        // 不保留线索时列表只能看到统一占位符，符合原有行为
+        let b_locked = lock(&b, None);
+        assert!(b_locked.title_hint.is_none());
+
+        // 列表中两条私密笔记可通过线索区分
+        let list = core.list_notes_for_user(uid, true, None, None, false, None, None).unwrap();
+        let hint_of = |id: &str| {
+            list.iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.title_hint.clone())
+        };
+        assert_eq!(hint_of(&a.id).as_deref(), Some("银行开户资料"));
+        assert!(hint_of(&b.id).is_none());
+
+        // 单独更新线索不改动标题占位符
+        let updated = core
+            .update_note_for_user(
+                uid,
+                true,
+                &a.id,
+                UpdateNoteInput {
+                    title_hint: Some(Some("开户资料".into())),
+                    base_version: a_locked.version,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.title, "🔒 私密笔记");
+        assert_eq!(updated.title_hint.as_deref(), Some("开户资料"));
+
+        // 显式清空线索
+        let cleared = core
+            .update_note_for_user(
+                uid,
+                true,
+                &a.id,
+                UpdateNoteInput {
+                    title_hint: Some(None),
+                    base_version: updated.version,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(cleared.title_hint.is_none());
+
+        // 解锁后线索被清空，标题恢复明文
+        let unlocked = core
+            .unlock_note_for_user(
+                uid,
+                true,
+                &b.id,
+                UnlockNoteInput {
+                    title: "体检报告".into(),
+                    body_md: "正文".into(),
+                    base_version: b_locked.version,
+                },
+            )
+            .unwrap();
+        assert!(unlocked.title_hint.is_none());
+        assert_eq!(unlocked.title, "体检报告");
+
+        // 超长线索按字符截断，不会切坏中文
+        let c = mk("长标题");
+        let long = "备".repeat(MAX_TITLE_HINT_CHARS + 20);
+        let c_locked = lock(&c, Some(&long));
+        assert_eq!(
+            c_locked.title_hint.unwrap().chars().count(),
+            MAX_TITLE_HINT_CHARS
+        );
     }
 }

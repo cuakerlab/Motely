@@ -55,6 +55,8 @@ export interface NoteSummary {
   title: string;
   excerpt: string;
   is_locked: boolean;
+  /** 私密笔记标题线索：上锁时用户选择保留的短标题片段，用于列表区分 */
+  title_hint?: string | null;
   pinned: boolean;
   version: number;
   updated_at: number;
@@ -78,6 +80,8 @@ export interface Note {
   body_md: string;
   is_locked: boolean;
   enc_nonce?: string | null;
+  /** 私密笔记标题线索：上锁时用户选择保留的短标题片段 */
+  title_hint?: string | null;
   pinned: boolean;
   version: number;
   created_at: number;
@@ -1089,6 +1093,8 @@ export const api = {
       title?: string;
       body_md?: string;
       enc_nonce?: string;
+      /** null 表示清除线索，缺省表示不改动 */
+      title_hint?: string | null;
       pinned?: boolean;
       visibility?: string;
       base_version: number;
@@ -1101,7 +1107,14 @@ export const api = {
     }),
   lockNote: (
     id: string,
-    payload: { title_placeholder?: string; ciphertext: string; enc_nonce: string; base_version: number },
+    payload: {
+      title_placeholder?: string;
+      /** 用户选择保留的标题线索（列表里用于区分多条私密笔记） */
+      title_hint?: string;
+      ciphertext: string;
+      enc_nonce: string;
+      base_version: number;
+    },
   ) =>
     req<Note>(`/api/notes/${encodeURIComponent(id)}/lock`, {
       method: 'POST',
