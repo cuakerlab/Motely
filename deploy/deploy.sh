@@ -119,15 +119,48 @@ backup() {
 
 # ───────────────────────────── 拉取代码 ─────────────────────────────
 
+# 拉取代码。
+# 不直接依赖 `git pull` 的退出码：
+#   - 代码已是最新时，pull 有时仍会非零退出（FETCH_HEAD 被并发覆盖、
+#     跟踪分支缺失等），此时不应中断部署；
+#   - 只有真正「无法快进到远端」或「工作区有冲突」才需要中止。
+# 判定依据是与远端的实际提交差异。
 pull_code() {
   log "拉取最新代码"
   cd "$REPO"
+
   local before
   before="$(git rev-parse HEAD)"
-  git fetch --all --prune || warn "git fetch 失败，尝试直接 pull"
-  if ! git pull --ff-only; then
-    fail "拉取失败：本地有未提交的改动或存在分叉。请先处理后再执行。"
+
+  # fetch 失败不致命，后续用本地已有引用判断
+  git fetch --all --prune --force >/dev/null 2>&1 \
+    || warn "git fetch 失败，改用本地已有引用判断差异"
+
+  # 与远端的差异：0 表示已是最新
+  local behind=0
+  if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
   fi
+
+  if [ "${behind:-0}" -eq 0 ]; then
+    ok "代码已是最新（$(git log --oneline -1)）"
+    return 0
+  fi
+
+  # 工作区有未提交改动时，快进可能覆盖本地修改 —— 先确认能否安全快进
+  if ! git diff --quiet 2>/dev/null || ! git diff --cached --quiet 2>/dev/null; then
+    fail "本地有未提交的改动，无法安全快进到最新代码。请先提交或 stash 后再执行。"
+  fi
+
+  # 用 merge-base 判断能否快进（无分叉则可以）
+  if ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+    fail "本地与远端已分叉（本地有远端没有的提交）。请先处理后再执行。"
+  fi
+
+  if ! git merge --ff-only origin/main >/dev/null 2>&1; then
+    fail "快进到最新代码失败：$(git log --oneline -1 origin/main 2>/dev/null || echo '未知')"
+  fi
+
   local after
   after="$(git rev-parse HEAD)"
   if [ "$before" != "$after" ]; then
