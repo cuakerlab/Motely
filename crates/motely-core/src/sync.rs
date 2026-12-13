@@ -25,6 +25,9 @@ const MAX_VAULT_REVISIONS: i64 = 5;
 pub struct SyncNoteDelta {
     pub id: String,
     pub notebook_id: String,
+    /// 所属分组；None 表示「未分组」。旧客户端不识别该字段，忽略即可
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub title: String,
     pub body_md: String,
     pub is_locked: bool,
@@ -75,7 +78,28 @@ pub struct SyncPullResponse {
     pub has_more: bool,
     pub notes: Vec<SyncNoteDelta>,
     pub vault_items: Vec<VaultItemRecord>,
+    /// 分组变更（含软删除墓碑），按 sync_seq 递增
+    #[serde(default)]
+    pub groups: Vec<SyncGroupDelta>,
+    #[serde(default)]
+    pub group_cursor: i64,
+    #[serde(default)]
+    pub latest_group_seq: i64,
     pub server_time: i64,
+}
+
+/// 增量拉取的分组变更记录
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncGroupDelta {
+    pub id: String,
+    pub notebook_id: String,
+    pub name: String,
+    pub sort: i64,
+    pub collapsed: bool,
+    pub sync_seq: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
 }
 
 /// 笔记增量推送操作
@@ -86,6 +110,9 @@ pub enum SyncNoteOp {
         client_op_id: Option<String>,
         id: Option<String>,
         notebook_id: Option<String>,
+        /// 所属分组；缺省或 null 表示不分组
+        #[serde(default)]
+        group_id: Option<String>,
         title: String,
         body_md: String,
         pinned: Option<bool>,
@@ -97,6 +124,13 @@ pub enum SyncNoteOp {
         id: String,
         base_version: i64,
         notebook_id: Option<String>,
+        /// 分组变更：缺省 = 不改动；显式 null = 移到未分组
+        #[serde(
+            default,
+            deserialize_with = "crate::model::deserialize_tri_state",
+            skip_serializing_if = "Option::is_none"
+        )]
+        group_id: Option<Option<String>>,
         title: Option<String>,
         body_md: Option<String>,
         pinned: Option<bool>,
@@ -186,12 +220,14 @@ pub struct SyncPushResponse {
 enum SyncTable {
     Notes,
     VaultItems,
+    Groups,
 }
 
 fn max_seq(conn: &rusqlite::Connection, table: SyncTable) -> i64 {
     let sql = match table {
         SyncTable::Notes => "SELECT COALESCE(MAX(sync_seq), 0) FROM notes",
         SyncTable::VaultItems => "SELECT COALESCE(MAX(sync_seq), 0) FROM vault_items",
+        SyncTable::Groups => "SELECT COALESCE(MAX(sync_seq), 0) FROM note_groups",
     };
     conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
 }
@@ -212,6 +248,31 @@ fn resolve_notebook_id(conn: &rusqlite::Connection, requested: Option<&str>) -> 
         }
     }
     DEFAULT_NOTEBOOK_ID.to_string()
+}
+
+/// 校验分组归属；分组不存在、已删除或不属于该笔记本时返回 None（即未分组）。
+/// 同步路径上宁可退化为未分组，也不要因为一个过期 group_id 让整批写入失败。
+fn resolve_group_id(
+    conn: &rusqlite::Connection,
+    notebook_id: &str,
+    requested: Option<&str>,
+) -> Option<String> {
+    let gid = requested.map(str::trim).filter(|s| !s.is_empty())?;
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM note_groups
+             WHERE id = ?1 AND notebook_id = ?2 AND deleted_at IS NULL",
+            params![gid, notebook_id],
+            |_| Ok(true),
+        )
+        .optional()
+        .unwrap_or(None)
+        .is_some();
+    if exists {
+        Some(gid.to_string())
+    } else {
+        None
+    }
 }
 
 fn build_conflict(
@@ -240,7 +301,7 @@ impl MotelyCore {
         vault_since: i64,
         limit: Option<usize>,
     ) -> CoreResult<SyncPullResponse> {
-        self.sync_pull_for_user(OWNER_USER_ID, true, note_since, vault_since, limit)
+        self.sync_pull_for_user(OWNER_USER_ID, true, note_since, vault_since, 0, limit)
     }
 
     pub fn sync_pull_for_user(
@@ -249,6 +310,7 @@ impl MotelyCore {
         is_owner: bool,
         note_since: i64,
         vault_since: i64,
+        group_since: i64,
         limit: Option<usize>,
     ) -> CoreResult<SyncPullResponse> {
         let capped_limit = limit.unwrap_or(DEFAULT_SYNC_LIMIT).clamp(1, MAX_SYNC_LIMIT);
@@ -261,9 +323,10 @@ impl MotelyCore {
 
         let latest_note_seq = max_seq(conn, SyncTable::Notes);
         let latest_vault_seq = max_seq(conn, SyncTable::VaultItems);
+        let latest_group_seq = max_seq(conn, SyncTable::Groups);
 
         let mut note_stmt = conn.prepare(
-            "SELECT id, notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at, deleted_at,
+            "SELECT id, notebook_id, group_id, title, body_md, is_locked, enc_nonce, pinned, version, sync_seq, created_at, updated_at, deleted_at,
                     COALESCE(owner_id, 'owner') AS owner_id,
                     COALESCE(visibility, 'private') AS visibility,
                     last_editor_id
@@ -278,19 +341,20 @@ impl MotelyCore {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)? != 0,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, i64>(6)? != 0,
-                r.get::<_, i64>(7)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)? != 0,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)? != 0,
                 r.get::<_, i64>(8)?,
                 r.get::<_, i64>(9)?,
                 r.get::<_, i64>(10)?,
-                r.get::<_, Option<i64>>(11)?,
-                r.get::<_, String>(12)?,
+                r.get::<_, i64>(11)?,
+                r.get::<_, Option<i64>>(12)?,
                 r.get::<_, String>(13)?,
-                r.get::<_, Option<String>>(14)?,
+                r.get::<_, String>(14)?,
+                r.get::<_, Option<String>>(15)?,
             ))
         })?;
 
@@ -308,6 +372,7 @@ impl MotelyCore {
         for (
             id,
             notebook_id,
+            group_id,
             title,
             raw_body,
             is_locked,
@@ -346,6 +411,7 @@ impl MotelyCore {
             notes.push(SyncNoteDelta {
                 id,
                 notebook_id,
+                group_id,
                 title,
                 body_md,
                 is_locked,
@@ -400,14 +466,49 @@ impl MotelyCore {
         }
         let vault_cursor = vault_items.last().map(|v| v.sync_seq).unwrap_or(vault_since);
 
+        // 分组变更：分组是笔记本内的组织维度，随笔记一起增量下发。
+        // 已软删的分组也要下发墓碑，客户端据此移除本地条目。
+        let mut group_stmt = conn.prepare(
+            "SELECT id, notebook_id, name, sort, collapsed, sync_seq, created_at, updated_at, deleted_at
+             FROM note_groups
+             WHERE sync_seq > ?1
+             ORDER BY sync_seq ASC
+             LIMIT ?2",
+        )?;
+        let group_rows = group_stmt.query_map(params![group_since, query_limit], |r| {
+            Ok(SyncGroupDelta {
+                id: r.get(0)?,
+                notebook_id: r.get(1)?,
+                name: r.get(2)?,
+                sort: r.get(3)?,
+                collapsed: r.get::<_, i64>(4)? != 0,
+                sync_seq: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+                deleted_at: r.get(8)?,
+            })
+        })?;
+        let mut groups = Vec::new();
+        for row in group_rows {
+            groups.push(row?);
+        }
+        let groups_has_more = groups.len() > capped_limit;
+        if groups_has_more {
+            groups.truncate(capped_limit);
+        }
+        let group_cursor = groups.last().map(|g| g.sync_seq).unwrap_or(group_since);
+
         Ok(SyncPullResponse {
             note_cursor,
             vault_cursor,
             latest_note_seq,
             latest_vault_seq,
-            has_more: notes_has_more || vault_has_more,
+            has_more: notes_has_more || vault_has_more || groups_has_more,
             notes,
             vault_items,
+            groups,
+            group_cursor,
+            latest_group_seq,
             server_time: Utc::now().timestamp_millis(),
         })
     }
@@ -467,6 +568,7 @@ fn apply_note_op(
             client_op_id,
             id,
             notebook_id,
+            group_id,
             title,
             body_md,
             pinned,
@@ -519,13 +621,16 @@ fn apply_note_op(
             } else {
                 title
             };
+            // 分组必须存在且属于目标笔记本；不合法则退化为「未分组」，不让同步整体失败
+            let resolved_group = resolve_group_id(tx, &resolved_nb, group_id.as_deref());
             let seq = next_seq(tx, SyncTable::Notes);
             tx.execute(
-                "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
-                 VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?7, ?8, ?9, ?8)",
+                "INSERT INTO notes (id, notebook_id, group_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 1, ?7, ?8, ?8, ?9, ?10, ?9)",
                 params![
                     &target_id,
                     &resolved_nb,
+                    &resolved_group,
                     &clean_title,
                     &body_md,
                     i64::from(pinned.unwrap_or(false)),
@@ -550,6 +655,7 @@ fn apply_note_op(
             id,
             base_version,
             notebook_id,
+            group_id,
             title,
             body_md,
             pinned,
@@ -557,28 +663,30 @@ fn apply_note_op(
         } => {
             let row = tx
                 .query_row(
-                    "SELECT notebook_id, title, body_md, is_locked, pinned, version, updated_at, deleted_at,
+                    "SELECT notebook_id, group_id, title, body_md, is_locked, pinned, version, updated_at, deleted_at,
                             COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                      FROM notes WHERE id = ?1",
                     params![&id],
                     |r| {
                         Ok((
                             r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(1)?,
                             r.get::<_, String>(2)?,
-                            r.get::<_, i64>(3)? != 0,
+                            r.get::<_, String>(3)?,
                             r.get::<_, i64>(4)? != 0,
-                            r.get::<_, i64>(5)?,
+                            r.get::<_, i64>(5)? != 0,
                             r.get::<_, i64>(6)?,
-                            r.get::<_, Option<i64>>(7)?,
-                            r.get::<_, String>(8)?,
+                            r.get::<_, i64>(7)?,
+                            r.get::<_, Option<i64>>(8)?,
                             r.get::<_, String>(9)?,
+                            r.get::<_, String>(10)?,
                         ))
                     },
                 )
                 .optional()?;
             let Some((
                 cur_nb,
+                cur_group,
                 cur_title,
                 cur_body,
                 is_locked,
@@ -712,10 +820,19 @@ fn apply_note_op(
                 return Ok(());
             }
 
+            let nb_snapshot = cur_nb.clone();
             let new_nb = notebook_id
                 .as_deref()
                 .map(|req_nb| resolve_notebook_id(tx, Some(req_nb)))
                 .unwrap_or(cur_nb);
+            let nb_changed = new_nb != nb_snapshot;
+            // 分组：显式指定则按目标笔记本校验；未指定但换了本则清空（旧分组属于旧本）
+            let new_group: Option<String> = match group_id {
+                Some(None) => None,
+                Some(Some(ref g)) => resolve_group_id(tx, &new_nb, Some(g)),
+                None if nb_changed => None,
+                None => cur_group.clone(),
+            };
             let new_vis = match visibility.as_deref() {
                 Some(v) => validate_visibility(v)?.to_string(),
                 None if new_nb == FAMILY_NOTEBOOK_ID && cur_vis == "private" && owner_id == user_id => {
@@ -742,10 +859,11 @@ fn apply_note_op(
 
             tx.execute(
                 "UPDATE notes
-                 SET notebook_id = ?1, title = ?2, body_md = ?3, pinned = ?4, version = ?5, sync_seq = ?6, updated_at = ?7, visibility = ?8, last_editor_id = ?9
-                 WHERE id = ?10",
+                 SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8, visibility = ?9, last_editor_id = ?10
+                 WHERE id = ?11",
                 params![
                     &new_nb,
+                    &new_group,
                     &new_title,
                     &new_body,
                     i64::from(new_pinned),
@@ -1203,6 +1321,7 @@ mod tests {
                 &n1.id,
                 UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: Some("第一条修改".into()),
                     body_md: None,
                     enc_nonce: None,
@@ -1246,6 +1365,7 @@ mod tests {
             &seed.id,
             UpdateNoteInput {
                 notebook_id: None,
+                group_id: None,
                 title: Some("服务端较新版本".into()),
                 body_md: None,
                 enc_nonce: None,
@@ -1264,6 +1384,7 @@ mod tests {
                         id: seed.id.clone(),
                         base_version: 1,
                         notebook_id: None,
+                        group_id: None,
                         title: Some("旧设备尝试覆盖".into()),
                         body_md: None,
                         pinned: None,
@@ -1273,6 +1394,7 @@ mod tests {
                         client_op_id: Some("op-new".into()),
                         id: Some("note-from-b".into()),
                         notebook_id: Some("non_existent_nb".into()),
+                        group_id: None,
                         title: "设备B新增".into(),
                         body_md: "正文 #sync".into(),
                         pinned: Some(true),

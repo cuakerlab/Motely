@@ -307,11 +307,13 @@ export function replaceDraftWithRealSummary<T extends NoteSummaryLike>(
 }
 
 export interface DraftEntry<
-  TNote extends { id: string; notebook_id: string },
+  TNote extends { id: string; notebook_id: string; group_id?: string | null },
   TSummary extends NoteSummaryLike,
 > {
   draftId: string;
   notebookId: string;
+  /** 所属分组；null / undefined 表示未分组 */
+  groupId: string | null;
   note: TNote;
   summary: TSummary;
   promise: Promise<TNote | null> | null;
@@ -326,7 +328,16 @@ export interface DraftEntry<
  * 乐观新建笔记生命周期注册表：支持 0ms 打开空白页、后台创建、草稿追随与 draftId -> realId 无感转正
  */
 export class DraftNoteRegistry<
-  TNote extends { id: string; notebook_id: string; title: string; body_md: string; pinned?: boolean; version?: number; updated_at?: number },
+  TNote extends {
+    id: string;
+    notebook_id: string;
+    group_id?: string | null;
+    title: string;
+    body_md: string;
+    pinned?: boolean;
+    version?: number;
+    updated_at?: number;
+  },
   TSummary extends NoteSummaryLike,
 > {
   private entries = new Map<string, DraftEntry<TNote, TSummary>>();
@@ -351,6 +362,7 @@ export class DraftNoteRegistry<
     const entry: DraftEntry<TNote, TSummary> = {
       draftId,
       notebookId: note.notebook_id,
+      groupId: note.group_id ?? null,
       note,
       summary,
       promise,
@@ -419,6 +431,18 @@ export class DraftNoteRegistry<
     }
   }
 
+  /** 笔记被移动到别的分组时同步草稿状态，避免乐观列表里的分组信息失真 */
+  updateGroup(id: string, groupId: string | null): void {
+    const entry = this.getEntry(id);
+    if (!entry) return;
+    entry.groupId = groupId;
+    entry.note = { ...entry.note, group_id: groupId };
+    entry.summary = { ...entry.summary, group_id: groupId };
+    if (entry.realNote) {
+      entry.realNote = { ...entry.realNote, group_id: groupId };
+    }
+  }
+
   getEntry(id: string): DraftEntry<TNote, TSummary> | undefined {
     return this.entries.get(id) ?? this.realToEntry.get(id);
   }
@@ -452,7 +476,10 @@ export class DraftNoteRegistry<
     return null;
   }
 
-  mergeIntoList(serverList: TSummary[], filter: { type: string; value?: string }): TSummary[] {
+  mergeIntoList(
+    serverList: TSummary[],
+    filter: { type: string; value?: string; notebook?: string },
+  ): TSummary[] {
     const deletedRealIds = new Set<string>();
     const serverIds = new Set(serverList.map((item) => item.id));
     const pendingItems: TSummary[] = [];
@@ -476,7 +503,12 @@ export class DraftNoteRegistry<
 
       const matches =
         filter.type === 'all' ||
-        (filter.type === 'nb' && entry.notebookId === filter.value);
+        (filter.type === 'nb' && entry.notebookId === filter.value) ||
+        (filter.type === 'group' &&
+          entry.notebookId === filter.notebook &&
+          (filter.value === 'none'
+            ? !entry.groupId
+            : entry.groupId === filter.value));
       if (!matches) continue;
 
       if (!entry.realNote) {

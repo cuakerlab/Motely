@@ -1,5 +1,17 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
+
+/// 反序列化「三态 Option」：字段缺省 = 不改动（None），显式 `null` = 清空（Some(None)），
+/// 显式值 = 设为该值（Some(Some(v)))。
+///
+/// serde 默认把 JSON `null` 解成外层 `None`，与「字段不存在」无法区分，
+/// 所以「移到未分组」这种清空语义必须走自定义反序列化。
+pub fn deserialize_tri_state<'de, D>(de: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(de)?))
+}
 
 pub const OWNER_USER_ID: &str = "owner";
 pub const FAMILY_NOTEBOOK_ID: &str = "family";
@@ -63,11 +75,51 @@ pub struct Notebook {
     pub scope: String,
 }
 
+/// 笔记分组（笔记本内的二级归类）
+///
+/// `note_count` 为该分组下未删除笔记数；`group_id` 为 NULL 的笔记统一归入
+/// 「未分组」虚拟节点，该节点不落库，由客户端根据 `group_id == null` 聚合展示。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteGroup {
+    pub id: String,
+    pub notebook_id: String,
+    pub name: String,
+    pub sort: i64,
+    pub collapsed: bool,
+    pub note_count: i64,
+    pub sync_seq: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 新建分组入参
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreateGroupInput {
+    pub notebook_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub sort: Option<i64>,
+}
+
+/// 更新分组入参（改名 / 排序 / 折叠状态）
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateGroupInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub sort: Option<i64>,
+    #[serde(default)]
+    pub collapsed: Option<bool>,
+}
+
 /// 笔记完整模型
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Note {
     pub id: String,
     pub notebook_id: String,
+    /// 所属分组；None 表示「未分组」（含全部历史笔记）
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub title: String,
     pub body_md: String,
     pub is_locked: bool,
@@ -126,6 +178,9 @@ pub struct RestoreRevisionInput {
 pub struct NoteSummary {
     pub id: String,
     pub notebook_id: String,
+    /// 所属分组；None 表示「未分组」（含全部历史笔记）
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub title: String,
     pub excerpt: String,
     pub is_locked: bool,
@@ -155,6 +210,9 @@ pub struct NoteSummary {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateNoteInput {
     pub notebook_id: Option<String>,
+    /// 所属分组；None 表示不分组
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub title: String,
     pub body_md: String,
     #[serde(default)]
@@ -167,6 +225,14 @@ pub struct CreateNoteInput {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UpdateNoteInput {
     pub notebook_id: Option<String>,
+    /// 分组变更：外层 None = 不改动；`Some(None)` = 移到「未分组」；
+    /// `Some(Some(id))` = 移到指定分组。用双层 Option 才能表达「清空」。
+    #[serde(
+        default,
+        deserialize_with = "deserialize_tri_state",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub group_id: Option<Option<String>>,
     pub title: Option<String>,
     pub body_md: Option<String>,
     pub enc_nonce: Option<String>,

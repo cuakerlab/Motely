@@ -24,9 +24,9 @@ use crate::blob::{compute_sha256_hex, validate_sha256, BlobStore, LocalEncrypted
 use crate::crypto::StorageKey;
 use crate::db::Database;
 use crate::model::{
-    validate_visibility, AttachmentMeta, CoreError, CoreResult, CreateNoteInput, LockNoteInput,
-    Note, NoteRevision, NoteSummary, Notebook, SearchHit, TagCount, UnlockNoteInput,
-    UpdateNoteInput, FAMILY_NOTEBOOK_ID, OWNER_USER_ID,
+    validate_visibility, AttachmentMeta, CoreError, CoreResult, CreateGroupInput, CreateNoteInput,
+    LockNoteInput, Note, NoteGroup, NoteRevision, NoteSummary, Notebook, SearchHit, TagCount,
+    UnlockNoteInput, UpdateGroupInput, UpdateNoteInput, FAMILY_NOTEBOOK_ID, OWNER_USER_ID,
 };
 use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
 
@@ -329,6 +329,316 @@ impl MotelyCore {
         Ok(out)
     }
 
+    /// 列出指定笔记本下的分组（按 sort 升序）。
+    ///
+    /// 不返回「未分组」虚拟节点：该节点由客户端按 `group_id == null` 聚合，
+    /// 避免为历史数据凭空造出分组记录。
+    pub fn list_groups_for_user(
+        &self,
+        user_id: &str,
+        notebook_id: &str,
+    ) -> CoreResult<Vec<NoteGroup>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT g.id, g.notebook_id, g.name, g.sort, g.collapsed, g.sync_seq,
+                    g.created_at, g.updated_at,
+                    (SELECT count(*) FROM notes n
+                     WHERE n.group_id = g.id AND n.deleted_at IS NULL AND n.owner_id = ?2) AS note_count
+             FROM note_groups g
+             WHERE g.notebook_id = ?1 AND g.deleted_at IS NULL
+             ORDER BY g.sort ASC, g.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![notebook_id, user_id], |r| {
+            Ok(NoteGroup {
+                id: r.get(0)?,
+                notebook_id: r.get(1)?,
+                name: r.get(2)?,
+                sort: r.get(3)?,
+                collapsed: r.get::<_, i64>(4)? != 0,
+                sync_seq: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+                note_count: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// 一次拉取全部笔记本下的分组，供侧边栏与离线缓存使用。
+    pub fn list_all_groups_for_user(&self, user_id: &str) -> CoreResult<Vec<NoteGroup>> {
+        let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT g.id, g.notebook_id, g.name, g.sort, g.collapsed, g.sync_seq,
+                    g.created_at, g.updated_at,
+                    (SELECT count(*) FROM notes n
+                     WHERE n.group_id = g.id AND n.deleted_at IS NULL AND n.owner_id = ?1) AS note_count
+             FROM note_groups g
+             WHERE g.deleted_at IS NULL
+             ORDER BY g.notebook_id ASC, g.sort ASC, g.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(NoteGroup {
+                id: r.get(0)?,
+                notebook_id: r.get(1)?,
+                name: r.get(2)?,
+                sort: r.get(3)?,
+                collapsed: r.get::<_, i64>(4)? != 0,
+                sync_seq: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+                note_count: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_group_for_user(
+        &self,
+        user_id: &str,
+        input: CreateGroupInput,
+    ) -> CoreResult<NoteGroup> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("分组名称不能为空".into()));
+        }
+        if name.chars().count() > 80 {
+            return Err(CoreError::InvalidInput("分组名称不能超过 80 个字符".into()));
+        }
+        let notebook_id = input.notebook_id.trim().to_string();
+        if notebook_id.is_empty() {
+            return Err(CoreError::InvalidInput("缺少笔记本 ID".into()));
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let id = Uuid::new_v4().to_string();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let nb_exists: i64 = tx.query_row(
+            "SELECT count(*) FROM notebooks WHERE id = ?1",
+            params![&notebook_id],
+            |r| r.get(0),
+        )?;
+        if nb_exists == 0 {
+            return Err(CoreError::InvalidInput(format!("笔记本不存在: {notebook_id}")));
+        }
+
+        // 同笔记本下不允许重名，避免侧边栏出现两个一模一样的条目
+        let dup: i64 = tx.query_row(
+            "SELECT count(*) FROM note_groups
+             WHERE notebook_id = ?1 AND deleted_at IS NULL AND name = ?2",
+            params![&notebook_id, &name],
+            |r| r.get(0),
+        )?;
+        if dup > 0 {
+            return Err(CoreError::InvalidInput(format!("该笔记本下已存在分组「{name}」")));
+        }
+
+        let sort = match input.sort {
+            Some(s) => s,
+            None => tx
+                .query_row(
+                    "SELECT COALESCE(MAX(sort), -1) + 1 FROM note_groups
+                     WHERE notebook_id = ?1 AND deleted_at IS NULL",
+                    params![&notebook_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0),
+        };
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+
+        tx.execute(
+            "INSERT INTO note_groups (id, notebook_id, name, sort, collapsed, sync_seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6)",
+            params![&id, &notebook_id, &name, sort, next_seq, now],
+        )?;
+        tx.commit()?;
+        let _ = user_id;
+
+        Ok(NoteGroup {
+            id,
+            notebook_id,
+            name,
+            sort,
+            collapsed: false,
+            note_count: 0,
+            sync_seq: next_seq,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn update_group_for_user(
+        &self,
+        id: &str,
+        input: UpdateGroupInput,
+    ) -> CoreResult<NoteGroup> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let (notebook_id, cur_name, cur_sort, cur_collapsed, cur_created) = tx
+            .query_row(
+                "SELECT notebook_id, name, sort, collapsed, created_at FROM note_groups
+                 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    CoreError::NotFound(format!("分组不存在: {id}"))
+                }
+                other => CoreError::Db(other),
+            })?;
+
+        let new_name = match input.name {
+            Some(ref n) => {
+                let n = n.trim().to_string();
+                if n.is_empty() {
+                    return Err(CoreError::InvalidInput("分组名称不能为空".into()));
+                }
+                if n.chars().count() > 80 {
+                    return Err(CoreError::InvalidInput("分组名称不能超过 80 个字符".into()));
+                }
+                if n != cur_name {
+                    let dup: i64 = tx.query_row(
+                        "SELECT count(*) FROM note_groups
+                         WHERE notebook_id = ?1 AND deleted_at IS NULL AND name = ?2 AND id != ?3",
+                        params![&notebook_id, &n, id],
+                        |r| r.get(0),
+                    )?;
+                    if dup > 0 {
+                        return Err(CoreError::InvalidInput(format!(
+                            "该笔记本下已存在分组「{n}」"
+                        )));
+                    }
+                }
+                n
+            }
+            None => cur_name.clone(),
+        };
+        let new_sort = input.sort.unwrap_or(cur_sort);
+        let new_collapsed = input.collapsed.unwrap_or(cur_collapsed);
+
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+
+        tx.execute(
+            "UPDATE note_groups SET name = ?1, sort = ?2, collapsed = ?3, sync_seq = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![
+                &new_name,
+                new_sort,
+                i64::from(new_collapsed),
+                next_seq,
+                now,
+                id
+            ],
+        )?;
+        let note_count: i64 = tx.query_row(
+            "SELECT count(*) FROM notes WHERE group_id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+
+        Ok(NoteGroup {
+            id: id.to_string(),
+            notebook_id,
+            name: new_name,
+            sort: new_sort,
+            collapsed: new_collapsed,
+            note_count,
+            sync_seq: next_seq,
+            created_at: cur_created,
+            updated_at: now,
+        })
+    }
+
+    /// 删除分组：分组内笔记回到「未分组」而非被一并删除，避免误删数据。
+    pub fn delete_group_for_user(&self, id: &str) -> CoreResult<()> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let exists: i64 = tx.query_row(
+            "SELECT count(*) FROM note_groups WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(CoreError::NotFound(format!("分组不存在: {id}")));
+        }
+
+        // 先摘掉归属，再软删分组；两步在同一事务里保证不会出现悬空 group_id
+        let next_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+        tx.execute(
+            "UPDATE notes SET group_id = NULL, sync_seq = ?1, updated_at = ?2
+             WHERE group_id = ?3 AND deleted_at IS NULL",
+            params![next_seq, now, id],
+        )?;
+
+        let gseq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(1);
+        tx.execute(
+            "UPDATE note_groups SET deleted_at = ?1, sync_seq = ?2, updated_at = ?1 WHERE id = ?3",
+            params![now, gseq, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 批量重排分组顺序（拖拽排序后一次提交）
+    pub fn reorder_groups_for_user(&self, notebook_id: &str, ids: &[String]) -> CoreResult<()> {
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+        for (idx, gid) in ids.iter().enumerate() {
+            let next_seq: i64 = tx
+                .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(1);
+            tx.execute(
+                "UPDATE note_groups SET sort = ?1, sync_seq = ?2, updated_at = ?3
+                 WHERE id = ?4 AND notebook_id = ?5 AND deleted_at IS NULL",
+                params![idx as i64, next_seq, now, gid, notebook_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_tags(&self) -> CoreResult<Vec<TagCount>> {
         self.list_tags_for_user(OWNER_USER_ID)
     }
@@ -364,9 +674,14 @@ impl MotelyCore {
         tag: Option<&str>,
         pinned_only: bool,
     ) -> CoreResult<Vec<NoteSummary>> {
-        self.list_notes_for_user(OWNER_USER_ID, true, notebook_id, tag, pinned_only, None)
+        self.list_notes_for_user(OWNER_USER_ID, true, notebook_id, tag, pinned_only, None, None)
     }
 
+    /// 列出笔记。
+    ///
+    /// `group_filter` 语义：`None` = 不按分组过滤；`Some(None)` = 只看「未分组」；
+    /// `Some(Some(id))` = 只看指定分组。
+    #[allow(clippy::too_many_arguments)]
     pub fn list_notes_for_user(
         &self,
         user_id: &str,
@@ -375,10 +690,11 @@ impl MotelyCore {
         tag: Option<&str>,
         pinned_only: bool,
         scope: Option<&str>,
+        group_filter: Option<Option<&str>>,
     ) -> CoreResult<Vec<NoteSummary>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let mut sql = String::from(
-            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.updated_at,
+            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.updated_at,
                     EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 1),
                     EXISTS(SELECT 1 FROM note_attachments na JOIN attachments a ON a.sha256 = na.sha256 WHERE na.note_id = n.id AND a.is_image = 0),
                     COALESCE(n.owner_id, 'owner'),
@@ -419,6 +735,14 @@ impl MotelyCore {
             sql.push_str(" AND EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = n.id AND nt.tag = ?)");
             bind_vals.push(t.to_string());
         }
+        match group_filter {
+            None => {}
+            Some(None) => sql.push_str(" AND n.group_id IS NULL"),
+            Some(Some(gid)) => {
+                sql.push_str(" AND n.group_id = ?");
+                bind_vals.push(gid.to_string());
+            }
+        }
         sql.push_str(" ORDER BY n.pinned DESC, n.updated_at DESC");
 
         let mut stmt = db.conn().prepare(&sql)?;
@@ -426,19 +750,20 @@ impl MotelyCore {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)? != 0,
+                r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)? != 0,
-                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(6)? != 0,
                 r.get::<_, i64>(7)?,
-                r.get::<_, i64>(8)? != 0,
+                r.get::<_, i64>(8)?,
                 r.get::<_, i64>(9)? != 0,
-                r.get::<_, String>(10)?,
+                r.get::<_, i64>(10)? != 0,
                 r.get::<_, String>(11)?,
                 r.get::<_, String>(12)?,
-                r.get::<_, Option<String>>(13)?,
+                r.get::<_, String>(13)?,
                 r.get::<_, Option<String>>(14)?,
+                r.get::<_, Option<String>>(15)?,
             ))
         })?;
 
@@ -447,6 +772,7 @@ impl MotelyCore {
             let (
                 id,
                 nb_id,
+                group_id,
                 title,
                 body_md,
                 is_locked,
@@ -483,6 +809,7 @@ impl MotelyCore {
             summaries.push(NoteSummary {
                 id,
                 notebook_id: nb_id,
+                group_id,
                 title,
                 excerpt,
                 is_locked,
@@ -512,35 +839,36 @@ impl MotelyCore {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let owner_name = user_display_name(db.conn(), user_id);
         let mut stmt = db.conn().prepare(
-            "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at,
+            "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.pinned, n.version, n.deleted_at,
                     COALESCE(n.visibility, 'private'), n.last_editor_id
              FROM notes n
              WHERE n.deleted_at IS NOT NULL AND n.owner_id = ?1
              ORDER BY n.deleted_at DESC",
         )?;
         let rows = stmt.query_map(params![user_id], |r| {
-            let is_locked = r.get::<_, i64>(4)? != 0;
-            let body_md: String = r.get(3)?;
+            let is_locked = r.get::<_, i64>(5)? != 0;
+            let body_md: String = r.get(4)?;
             Ok(NoteSummary {
                 id: r.get(0)?,
                 notebook_id: r.get(1)?,
-                title: r.get(2)?,
+                group_id: r.get(2)?,
+                title: r.get(3)?,
                 excerpt: if is_locked {
                     "[已上锁的私密笔记]".to_string()
                 } else {
                     make_excerpt(&body_md)
                 },
                 is_locked,
-                pinned: r.get::<_, i64>(5)? != 0,
-                version: r.get(6)?,
-                updated_at: r.get(7)?,
+                pinned: r.get::<_, i64>(6)? != 0,
+                version: r.get(7)?,
+                updated_at: r.get(8)?,
                 tags: if is_locked { Vec::new() } else { extract_tags(&body_md) },
                 has_image: false,
                 has_file: false,
                 owner_id: user_id.to_string(),
                 owner_name: owner_name.clone(),
-                visibility: r.get(8)?,
-                last_editor_id: r.get(9)?,
+                visibility: r.get(9)?,
+                last_editor_id: r.get(10)?,
                 last_editor_name: None,
                 can_edit: true,
                 can_delete: true,
@@ -584,6 +912,23 @@ impl MotelyCore {
             return Err(CoreError::InvalidInput(format!("笔记本不存在: {notebook_id}")));
         }
 
+        // 分组必须存在且属于同一笔记本，避免跨笔记本串组
+        let group_id = match input.group_id.as_deref().map(str::trim) {
+            Some(g) if !g.is_empty() => {
+                let ok: i64 = tx.query_row(
+                    "SELECT count(*) FROM note_groups
+                     WHERE id = ?1 AND notebook_id = ?2 AND deleted_at IS NULL",
+                    params![g, &notebook_id],
+                    |r| r.get(0),
+                )?;
+                if ok == 0 {
+                    return Err(CoreError::InvalidInput(format!("分组不存在: {g}")));
+                }
+                Some(g.to_string())
+            }
+            _ => None,
+        };
+
         let next_seq: i64 = tx
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
                 r.get(0)
@@ -591,11 +936,12 @@ impl MotelyCore {
             .unwrap_or(1);
 
         tx.execute(
-            "INSERT INTO notes (id, notebook_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?9)",
+            "INSERT INTO notes (id, notebook_id, group_id, title, body_md, is_locked, pinned, version, sync_seq, created_at, updated_at, owner_id, visibility, last_editor_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?10)",
             params![
                 &id,
                 &notebook_id,
+                &group_id,
                 &input.title,
                 &input.body_md,
                 i64::from(input.pinned),
@@ -615,6 +961,7 @@ impl MotelyCore {
         Ok(Note {
             id,
             notebook_id,
+            group_id,
             title: input.title,
             body_md: input.body_md.clone(),
             is_locked: false,
@@ -650,7 +997,7 @@ impl MotelyCore {
         let mut note = db
             .conn()
             .query_row(
-                "SELECT n.id, n.notebook_id, n.title, n.body_md, n.is_locked, n.enc_nonce, n.pinned, n.version, n.sync_seq, n.created_at, n.updated_at,
+                "SELECT n.id, n.notebook_id, n.group_id, n.title, n.body_md, n.is_locked, n.enc_nonce, n.pinned, n.version, n.sync_seq, n.created_at, n.updated_at,
                         COALESCE(n.owner_id, 'owner'),
                         COALESCE(uo.display_name, CASE WHEN COALESCE(n.owner_id, 'owner') = 'owner' THEN '主人' ELSE n.owner_id END),
                         COALESCE(n.visibility, 'private'),
@@ -662,10 +1009,10 @@ impl MotelyCore {
                  WHERE n.id = ?1 AND n.deleted_at IS NULL",
                 params![id],
                 |r| {
-                    let is_locked = r.get::<_, i64>(4)? != 0;
-                    let raw_body: String = r.get(3)?;
-                    let owner_id: String = r.get(11)?;
-                    let visibility: String = r.get(13)?;
+                    let is_locked = r.get::<_, i64>(5)? != 0;
+                    let raw_body: String = r.get(4)?;
+                    let owner_id: String = r.get(12)?;
+                    let visibility: String = r.get(14)?;
                     let is_author = owner_id == user_id;
                     let body_md = if !is_locked && !is_author {
                         sanitize_secret_refs(&raw_body)
@@ -683,22 +1030,23 @@ impl MotelyCore {
                     Ok(Note {
                         id: r.get(0)?,
                         notebook_id: r.get(1)?,
-                        title: r.get(2)?,
+                        group_id: r.get(2)?,
+                        title: r.get(3)?,
                         body_md,
                         is_locked,
-                        enc_nonce: r.get(5)?,
-                        pinned: r.get::<_, i64>(6)? != 0,
-                        version: r.get(7)?,
-                        sync_seq: r.get(8)?,
-                        created_at: r.get(9)?,
-                        updated_at: r.get(10)?,
+                        enc_nonce: r.get(6)?,
+                        pinned: r.get::<_, i64>(7)? != 0,
+                        version: r.get(8)?,
+                        sync_seq: r.get(9)?,
+                        created_at: r.get(10)?,
+                        updated_at: r.get(11)?,
                         tags,
                         attachments: Vec::new(),
                         owner_id,
-                        owner_name: r.get(12)?,
+                        owner_name: r.get(13)?,
                         visibility,
-                        last_editor_id: r.get(14)?,
-                        last_editor_name: r.get(15)?,
+                        last_editor_id: r.get(15)?,
+                        last_editor_name: r.get(16)?,
                         can_edit,
                         can_delete,
                     })
@@ -736,22 +1084,23 @@ impl MotelyCore {
 
         let cur = tx
             .query_row(
-                "SELECT notebook_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at,
+                "SELECT notebook_id, group_id, title, body_md, is_locked, enc_nonce, pinned, version, created_at,
                         COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)? != 0,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, i64>(5)? != 0,
-                        r.get::<_, i64>(6)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, i64>(6)? != 0,
                         r.get::<_, i64>(7)?,
-                        r.get::<_, String>(8)?,
+                        r.get::<_, i64>(8)?,
                         r.get::<_, String>(9)?,
+                        r.get::<_, String>(10)?,
                     ))
                 },
             )
@@ -764,6 +1113,7 @@ impl MotelyCore {
 
         let (
             cur_nb,
+            cur_group,
             cur_title,
             cur_body,
             is_locked,
@@ -775,6 +1125,8 @@ impl MotelyCore {
             cur_visibility,
         ) = cur;
 
+        // 记录原笔记本，供后续判断「是否换本」时使用（cur_nb 会被 unwrap_or 消费）
+        let cur_nb_snapshot = cur_nb.clone();
         if !can_view_note(&owner_id, &cur_visibility, is_locked, user_id) {
             return Err(CoreError::NotFound(format!("笔记不存在: {id}")));
         }
@@ -810,6 +1162,7 @@ impl MotelyCore {
         }
 
         let new_nb = input.notebook_id.unwrap_or(cur_nb);
+        let nb_changed = new_nb != cur_nb_snapshot;
         let new_visibility = match input.visibility.as_deref() {
             Some(v) => validate_visibility(v)?.to_string(),
             None if !is_locked
@@ -820,6 +1173,31 @@ impl MotelyCore {
                 "family_edit".to_string()
             }
             None => cur_visibility,
+        };
+
+        // 分组变更：None = 不动；Some(None) = 移到未分组；Some(Some(id)) = 指定分组。
+        // 换笔记本时若未显式指定分组，则清空分组——旧分组属于旧笔记本，留着会串组。
+        let new_group: Option<String> = match input.group_id {
+            Some(None) => None,
+            Some(Some(ref g)) => {
+                let g = g.trim();
+                if g.is_empty() {
+                    None
+                } else {
+                    let ok: i64 = tx.query_row(
+                        "SELECT count(*) FROM note_groups
+                         WHERE id = ?1 AND notebook_id = ?2 AND deleted_at IS NULL",
+                        params![g, &new_nb],
+                        |r| r.get(0),
+                    )?;
+                    if ok == 0 {
+                        return Err(CoreError::InvalidInput(format!("分组不存在: {g}")));
+                    }
+                    Some(g.to_string())
+                }
+            }
+            None if nb_changed => None,
+            None => cur_group.clone(),
         };
         let new_title = input.title.unwrap_or(cur_title);
         let new_body = input.body_md.unwrap_or_else(|| cur_body.clone());
@@ -850,10 +1228,11 @@ impl MotelyCore {
 
         tx.execute(
             "UPDATE notes
-             SET notebook_id = ?1, title = ?2, body_md = ?3, enc_nonce = ?4, pinned = ?5, version = ?6, sync_seq = ?7, updated_at = ?8, visibility = ?9, last_editor_id = ?10
-             WHERE id = ?11",
+             SET notebook_id = ?1, group_id = ?2, title = ?3, body_md = ?4, enc_nonce = ?5, pinned = ?6, version = ?7, sync_seq = ?8, updated_at = ?9, visibility = ?10, last_editor_id = ?11
+             WHERE id = ?12",
             params![
                 &new_nb,
+                &new_group,
                 &new_title,
                 &new_body,
                 &new_nonce,
@@ -881,6 +1260,7 @@ impl MotelyCore {
         Ok(Note {
             id: id.to_string(),
             notebook_id: new_nb,
+            group_id: new_group,
             title: new_title,
             body_md: new_body,
             is_locked,
@@ -927,19 +1307,20 @@ impl MotelyCore {
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let (notebook_id, cur_ver, pinned, created_at, owner_id, cur_vis) = tx
+        let (notebook_id, group_id, cur_ver, pinned, created_at, owner_id, cur_vis) = tx
             .query_row(
-                "SELECT notebook_id, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
+                "SELECT notebook_id, group_id, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)? != 0,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)? != 0,
+                        r.get::<_, i64>(4)?,
                         r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
                     ))
                 },
             )
@@ -994,6 +1375,7 @@ impl MotelyCore {
         Ok(Note {
             id: id.to_string(),
             notebook_id,
+            group_id,
             title: placeholder,
             body_md: input.ciphertext,
             is_locked: true,
@@ -1031,20 +1413,21 @@ impl MotelyCore {
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let (notebook_id, is_locked, cur_ver, pinned, created_at, owner_id, visibility) = tx
+        let (notebook_id, group_id, is_locked, cur_ver, pinned, created_at, owner_id, visibility) = tx
             .query_row(
-                "SELECT notebook_id, is_locked, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
+                "SELECT notebook_id, group_id, is_locked, version, pinned, created_at, COALESCE(owner_id, 'owner'), COALESCE(visibility, 'private')
                  FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 params![id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)? != 0,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, i64>(3)? != 0,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, String>(5)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)? != 0,
+                        r.get::<_, i64>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
                     ))
                 },
             )
@@ -1083,6 +1466,7 @@ impl MotelyCore {
         Ok(Note {
             id: id.to_string(),
             notebook_id,
+            group_id,
             title: input.title,
             body_md: input.body_md.clone(),
             is_locked: false,
@@ -1215,6 +1599,7 @@ impl MotelyCore {
             note_id,
             UpdateNoteInput {
                 notebook_id: None,
+                group_id: None,
                 title: None,
                 body_md: Some(target_body),
                 enc_nonce: None,
@@ -2076,6 +2461,7 @@ mod tests {
                 &n.id,
                 UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: Some("二稿".into()),
                     body_md: None,
                     enc_nonce: None,
@@ -2093,6 +2479,7 @@ mod tests {
                 &n.id,
                 UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: Some("过期写入".into()),
                     body_md: None,
                     enc_nonce: None,
@@ -2164,6 +2551,7 @@ mod tests {
                 &n.id,
                 UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: None,
                     body_md: Some("#架构\n\n第二版正文".into()),
                     enc_nonce: None,
@@ -2240,5 +2628,145 @@ mod tests {
         assert!(is_thumb_after);
         assert_eq!(detect_image_mime(&upgraded, "image/webp"), "image/jpeg");
         assert!(upgraded.len() < LEGACY_WEBP_REENCODE_THRESHOLD);
+    }
+
+    #[test]
+    fn note_groups_crud_filter_and_delete_falls_back_to_ungrouped() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        // 存量笔记（建表时已存在，group_id 为 NULL）应当归入未分组
+        let legacy = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                title: "历史笔记".into(),
+                body_md: "没有分组".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(legacy.group_id.is_none());
+
+        let uid = OWNER_USER_ID;
+        let g1 = core
+            .create_group_for_user(
+                uid,
+                CreateGroupInput {
+                    notebook_id: "work".into(),
+                    name: "周报".into(),
+                    sort: None,
+                },
+            )
+            .unwrap();
+        let g2 = core
+            .create_group_for_user(
+                uid,
+                CreateGroupInput {
+                    notebook_id: "work".into(),
+                    name: "素材".into(),
+                    sort: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(core.list_all_groups_for_user(uid).unwrap().len(), 2);
+
+        // 同笔记本内重名应被拒绝
+        assert!(core
+            .create_group_for_user(
+                uid,
+                CreateGroupInput {
+                    notebook_id: "work".into(),
+                    name: "周报".into(),
+                    sort: None,
+                },
+            )
+            .is_err());
+
+        let grouped = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                group_id: Some(g1.id.clone()),
+                title: "本周周报".into(),
+                body_md: "内容".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(grouped.group_id.as_deref(), Some(g1.id.as_str()));
+
+        // 分组计数
+        let groups = core.list_all_groups_for_user(uid).unwrap();
+        let g1_row = groups.iter().find(|g| g.id == g1.id).unwrap();
+        assert_eq!(g1_row.note_count, 1);
+
+        // 未分组过滤
+        let ungrouped = core
+            .list_notes_for_user(uid, true, None, None, false, None, Some(None))
+            .unwrap();
+        assert!(ungrouped.iter().any(|n| n.id == legacy.id));
+        assert!(!ungrouped.iter().any(|n| n.id == grouped.id));
+
+        // 指定分组过滤
+        let in_g1 = core
+            .list_notes_for_user(uid, true, None, None, false, None, Some(Some(&g1.id)))
+            .unwrap();
+        assert_eq!(in_g1.len(), 1);
+        assert_eq!(in_g1[0].id, grouped.id);
+
+        // 换笔记本时分组自动清空（分组不能跨笔记本）
+        let moved = core
+            .update_note(
+                &grouped.id,
+                UpdateNoteInput {
+                    notebook_id: Some("life".into()),
+                    group_id: None,
+                    base_version: grouped.version,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(moved.group_id.is_none());
+
+        // 删除分组：笔记回落未分组而不是被删除
+        core.delete_group_for_user(&g1.id).unwrap();
+        let after = core.get_note(&grouped.id).unwrap();
+        assert!(after.group_id.is_none());
+        // 仍能在正常列表里查到，说明只是丢了分组而不是进了回收站
+        assert!(core
+            .list_notes_for_user(uid, true, None, None, false, None, Some(None))
+            .unwrap()
+            .iter()
+            .any(|n| n.id == grouped.id));
+        assert_eq!(core.list_all_groups_for_user(uid).unwrap().len(), 1);
+        let _ = g2;
+
+        // 排序：按给定顺序重排
+        let ga = core
+            .create_group_for_user(
+                uid,
+                CreateGroupInput {
+                    notebook_id: "work".into(),
+                    name: "A".into(),
+                    sort: Some(10),
+                },
+            )
+            .unwrap();
+        let gb = core
+            .create_group_for_user(
+                uid,
+                CreateGroupInput {
+                    notebook_id: "work".into(),
+                    name: "B".into(),
+                    sort: Some(20),
+                },
+            )
+            .unwrap();
+        core.reorder_groups_for_user("work", &[gb.id.clone(), ga.id.clone()])
+            .unwrap();
+        let sorted = core.list_groups_for_user(uid, "work").unwrap();
+        let pos = |id: &str| sorted.iter().position(|g| g.id == id).unwrap();
+        assert!(pos(&gb.id) < pos(&ga.id), "重排后 B 应排在 A 之前");
+        assert_eq!(sorted[pos(&gb.id)].sort, 0);
+        assert_eq!(sorted[pos(&ga.id)].sort, 1);
     }
 }

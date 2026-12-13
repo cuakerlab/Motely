@@ -1,4 +1,4 @@
-import type { Note, Notebook, NoteSummary, SyncNoteDelta } from '../api/client';
+import type { Note, NoteGroup, Notebook, NoteSummary, SyncGroupDelta, SyncNoteDelta } from '../api/client';
 import { tGlobal } from '../i18n';
 
 const DB_NAME = 'motely-offline-v1';
@@ -17,12 +17,14 @@ export interface OutboxCaptureItem {
 export interface SyncCursorState {
   noteCursor: number;
   vaultCursor: number;
+  groupCursor: number;
   lastSyncedAt: number;
 }
 
 const DEFAULT_CURSOR: SyncCursorState = {
   noteCursor: 0,
   vaultCursor: 0,
+  groupCursor: 0,
   lastSyncedAt: 0,
 };
 
@@ -78,6 +80,23 @@ export async function saveNotebooksCache(notebooks: Notebook[]): Promise<void> {
 export async function loadNotebooksCache(): Promise<Notebook[]> {
   try {
     const res = await withStore<Notebook[] | undefined>(STORE_META, 'readonly', (s) => s.get('notebooks'));
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveGroupsCache(groups: NoteGroup[]): Promise<void> {
+  try {
+    await withStore(STORE_META, 'readwrite', (s) => s.put(groups, 'groups'));
+  } catch {
+    /* ignore cache error */
+  }
+}
+
+export async function loadGroupsCache(): Promise<NoteGroup[]> {
+  try {
+    const res = await withStore<NoteGroup[] | undefined>(STORE_META, 'readonly', (s) => s.get('groups'));
     return Array.isArray(res) ? res : [];
   } catch {
     return [];
@@ -171,7 +190,7 @@ export async function loadSyncCursor(): Promise<SyncCursorState> {
       s.get('sync_cursor'),
     );
     if (res && typeof res.noteCursor === 'number' && typeof res.vaultCursor === 'number') {
-      return res;
+      return { ...DEFAULT_CURSOR, ...res, groupCursor: res.groupCursor ?? 0 };
     }
     return { ...DEFAULT_CURSOR };
   } catch {
@@ -200,6 +219,7 @@ function deltaToSummary(delta: SyncNoteDelta): NoteSummary {
   return {
     id: delta.id,
     notebook_id: delta.notebook_id,
+    group_id: delta.group_id ?? null,
     title: delta.title,
     excerpt,
     is_locked: delta.is_locked,
@@ -237,6 +257,7 @@ export async function applyNoteDeltasToCache(deltas: SyncNoteDelta[]): Promise<v
           const plainNote: Note = {
             id: d.id,
             notebook_id: d.notebook_id,
+            group_id: d.group_id ?? null,
             title: d.title,
             body_md: d.body_md,
             is_locked: false,
@@ -261,6 +282,33 @@ export async function applyNoteDeltasToCache(deltas: SyncNoteDelta[]): Promise<v
       tx.onerror = () => resolve();
     });
     db.close();
+  } catch {
+    /* ignore cache error */
+  }
+}
+
+/** 将分组增量合并进离线缓存；墓碑直接移除 */
+export async function applyGroupDeltasToCache(deltas: SyncGroupDelta[]): Promise<void> {
+  if (!deltas.length) return;
+  try {
+    const current = await loadGroupsCache();
+    const map = new Map<string, NoteGroup>(current.map((g) => [g.id, g]));
+    for (const d of deltas) {
+      if (d.deleted_at !== null) {
+        map.delete(d.id);
+        continue;
+      }
+      map.set(d.id, {
+        id: d.id,
+        notebook_id: d.notebook_id,
+        name: d.name,
+        sort: d.sort,
+        collapsed: d.collapsed,
+        note_count: map.get(d.id)?.note_count ?? 0,
+      });
+    }
+    const sorted = [...map.values()].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+    await saveGroupsCache(sorted);
   } catch {
     /* ignore cache error */
   }

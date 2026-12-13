@@ -146,6 +146,54 @@ a { color: inherit; text-decoration: none; }
 .nav-item.on::before { content: ""; position: absolute; left: -12px; top: 6px; bottom: 6px; width: 2px; background: var(--red); }
 .nav-item .count { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--faint); flex-shrink: 0; }
 
+/* 笔记二级分组树 */
+.sb-groups { display: flex; flex-direction: column; gap: 1px; margin: 1px 0 4px 12px; }
+.sb-group { display: flex; align-items: center; gap: 2px; position: relative; border-radius: 3px; }
+.sb-group:hover { background: var(--hover); }
+.sb-group.on { background: var(--sel); }
+.sb-group.on .sb-group-name .txt { font-weight: 600; }
+.sb-group.drop { box-shadow: inset 0 2px 0 var(--red); }
+.sb-group-caret {
+  display: flex; align-items: center; justify-content: center; width: 16px; height: 26px;
+  flex-shrink: 0; color: var(--faint); background: none; border: 0; cursor: pointer; padding: 0;
+}
+.sb-group-caret:hover { color: var(--text); }
+.sb-group-name {
+  display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; height: 26px;
+  padding: 0 4px; background: none; border: 0; cursor: pointer; text-align: left;
+  font-size: 12.5px; color: var(--muted);
+}
+.sb-group.on .sb-group-name { color: var(--text); }
+.sb-group-name .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-group-name .count { font-family: var(--mono); font-size: 10px; color: var(--faint); flex-shrink: 0; }
+.sb-group-virtual { cursor: pointer; }
+.sb-group-virtual .sb-group-name { color: var(--faint); }
+.sb-group-virtual.on .sb-group-name { color: var(--text); }
+.sb-group-more { position: relative; display: flex; }
+.sb-icon-btn {
+  display: none; align-items: center; justify-content: center; width: 22px; height: 22px;
+  background: none; border: 0; border-radius: 3px; color: var(--faint); cursor: pointer;
+}
+.sb-group:hover .sb-icon-btn { display: flex; }
+.sb-icon-btn:hover { color: var(--text); background: var(--chip); }
+.sb-group-menu {
+  position: absolute; right: 0; top: 24px; z-index: 40; min-width: 132px;
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 4px;
+  box-shadow: 0 8px 24px #00000024; padding: 4px; display: flex; flex-direction: column;
+}
+.sb-group-menu button {
+  text-align: left; padding: 6px 9px; font-size: 12.5px; border: 0; border-radius: 3px;
+  background: none; color: var(--text); cursor: pointer; white-space: nowrap;
+}
+.sb-group-menu button:hover { background: var(--hover); }
+.sb-group-menu button.danger { color: var(--red); }
+.sb-group-add {
+  display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 20px;
+  font-size: 12px; color: var(--faint); background: none; border: 0; cursor: pointer;
+  border-radius: 3px; text-align: left;
+}
+.sb-group-add:hover { color: var(--red); background: var(--hover); }
+
 .sb-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 10px; }
 .sb-tag {
   font-family: var(--mono); font-size: 11px; padding: 2px 7px;

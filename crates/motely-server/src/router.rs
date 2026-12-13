@@ -137,6 +137,15 @@ pub fn build_router(
         )
         .route("/api/backups/:name/restore", post(ops::restore_server_backup))
         .route("/api/notebooks", get(routes::list_notebooks))
+        .route(
+            "/api/groups",
+            get(routes::list_groups).post(routes::create_group),
+        )
+        .route("/api/groups/reorder", post(routes::reorder_groups))
+        .route(
+            "/api/groups/:id",
+            patch(routes::update_group).delete(routes::delete_group),
+        )
         .route("/api/tags", get(routes::list_tags))
         .route("/api/bootstrap", get(routes::bootstrap))
         .route("/api/trash", get(routes::list_trash))

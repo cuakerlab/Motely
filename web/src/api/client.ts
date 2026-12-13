@@ -20,6 +20,16 @@ export interface Notebook {
   scope?: 'personal' | 'family' | string;
 }
 
+/** 笔记二级分组，归属某个笔记本；未分组的笔记 group_id 为 null，不落分组实体 */
+export interface NoteGroup {
+  id: string;
+  notebook_id: string;
+  name: string;
+  sort: number;
+  collapsed: boolean;
+  note_count: number;
+}
+
 export interface TagCount {
   tag: string;
   count: number;
@@ -41,6 +51,7 @@ export interface AttachmentMeta {
 export interface NoteSummary {
   id: string;
   notebook_id: string;
+  group_id?: string | null;
   title: string;
   excerpt: string;
   is_locked: boolean;
@@ -62,6 +73,7 @@ export interface NoteSummary {
 export interface Note {
   id: string;
   notebook_id: string;
+  group_id?: string | null;
   title: string;
   body_md: string;
   is_locked: boolean;
@@ -439,13 +451,28 @@ export interface SyncNoteDelta extends Note {
   deleted_at: number | null;
 }
 
+/** 分组的增量变更（含软删除墓碑） */
+export interface SyncGroupDelta {
+  id: string;
+  notebook_id: string;
+  name: string;
+  sort: number;
+  collapsed: boolean;
+  sync_seq: number;
+  updated_at: number;
+  deleted_at: number | null;
+}
+
 export interface SyncPullResponse {
   note_cursor: number;
   vault_cursor: number;
+  group_cursor: number;
   latest_note_seq: number;
   latest_vault_seq: number;
+  latest_group_seq: number;
   has_more: boolean;
   notes: SyncNoteDelta[];
+  groups: SyncGroupDelta[];
   vault_items: VaultItemRecord[];
   server_time: number;
 }
@@ -973,6 +1000,33 @@ export const api = {
   audit: () => req<AuditEntry[]>('/api/audit'),
 
   notebooks: () => req<Notebook[]>('/api/notebooks'),
+  groups: (notebook?: string) => {
+    const qs = notebook ? `?notebook=${encodeURIComponent(notebook)}` : '';
+    return req<NoteGroup[]>(`/api/groups${qs}`);
+  },
+  createGroup: (notebook_id: string, name: string, sort?: number) =>
+    req<NoteGroup>('/api/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notebook_id, name, ...(sort === undefined ? {} : { sort }) }),
+    }),
+  updateGroup: (
+    id: string,
+    payload: { name?: string; sort?: number; collapsed?: boolean },
+  ) =>
+    req<NoteGroup>(`/api/groups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteGroup: (id: string) =>
+    req<void>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  reorderGroups: (notebook_id: string, ids: string[]) =>
+    req<void>('/api/groups/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notebook_id, ids }),
+    }),
   tags: () => req<TagCount[]>('/api/tags'),
   trash: () => req<NoteSummary[]>('/api/trash'),
   /**
@@ -982,10 +1036,23 @@ export const api = {
    * 服务端未升级到支持该接口时会返回 404，调用方需要能降级。
    */
   bootstrap: () =>
-    req<{ notes: NoteSummary[]; notebooks: Notebook[]; tags: TagCount[] }>('/api/bootstrap'),
-  notes: (params?: { notebook?: string; tag?: string; pinned?: boolean; scope?: 'mine' | 'family' }) => {
+    req<{
+      notes: NoteSummary[];
+      notebooks: Notebook[];
+      tags: TagCount[];
+      groups?: NoteGroup[];
+    }>('/api/bootstrap'),
+  notes: (params?: {
+    notebook?: string;
+    tag?: string;
+    pinned?: boolean;
+    scope?: 'mine' | 'family';
+    /** 分组过滤：分组 id / 'none' 表示未分组 / 缺省表示不按分组过滤 */
+    group?: string;
+  }) => {
     const sp = new URLSearchParams();
     if (params?.notebook) sp.set('notebook', params.notebook);
+    if (params?.group) sp.set('group', params.group);
     if (params?.tag) sp.set('tag', params.tag);
     if (params?.pinned) sp.set('pinned', 'true');
     if (params?.scope) sp.set('scope', params.scope);
@@ -999,16 +1066,26 @@ export const api = {
     body_md: string,
     pinned = false,
     visibility?: string,
+    group_id?: string | null,
   ) =>
     req<Note>('/api/notes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notebook_id, title, body_md, pinned, visibility }),
+      body: JSON.stringify({
+        notebook_id,
+        title,
+        body_md,
+        pinned,
+        visibility,
+        ...(group_id ? { group_id } : {}),
+      }),
     }),
   updateNote: (
     id: string,
     payload: {
       notebook_id?: string;
+      /** null 表示移出分组，缺省表示不改动 */
+      group_id?: string | null;
       title?: string;
       body_md?: string;
       enc_nonce?: string;
@@ -1239,9 +1316,9 @@ export const api = {
       }, 3, 8000),
     );
   },
-  syncPull: (noteSince: number, vaultSince: number, limit = 200) =>
+  syncPull: (noteSince: number, vaultSince: number, limit = 200, groupSince = 0) =>
     req<SyncPullResponse>(
-      `/api/sync/pull?note_since=${encodeURIComponent(String(noteSince))}&vault_since=${encodeURIComponent(String(vaultSince))}&limit=${encodeURIComponent(String(limit))}`,
+      `/api/sync/pull?note_since=${encodeURIComponent(String(noteSince))}&vault_since=${encodeURIComponent(String(vaultSince))}&group_since=${encodeURIComponent(String(groupSince))}&limit=${encodeURIComponent(String(limit))}`,
     ),
   syncPush: (payload: SyncPushRequest) =>
     req<SyncPushResponse>('/api/sync/push', {

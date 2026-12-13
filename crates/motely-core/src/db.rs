@@ -169,6 +169,21 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag);
 
+            -- 笔记本内的二级分组：笔记归属某个笔记本下的一个分组，
+            -- group_id 为 NULL 表示「未分组」（历史数据迁移后即处于此状态）
+            CREATE TABLE IF NOT EXISTS note_groups (
+                id TEXT PRIMARY KEY,
+                notebook_id TEXT NOT NULL REFERENCES notebooks(id),
+                name TEXT NOT NULL,
+                sort INTEGER NOT NULL DEFAULT 0,
+                collapsed INTEGER NOT NULL DEFAULT 0,
+                sync_seq INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                deleted_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_note_groups_nb ON note_groups(notebook_id, deleted_at, sort ASC);
+
             CREATE TABLE IF NOT EXISTS attachments (
                 sha256 TEXT PRIMARY KEY,
                 orig_name TEXT NOT NULL,
@@ -399,6 +414,8 @@ impl Database {
         ensure_column(&self.conn, "notes", "owner_id", "TEXT NOT NULL DEFAULT 'owner'")?;
         ensure_column(&self.conn, "notes", "visibility", "TEXT NOT NULL DEFAULT 'private'")?;
         ensure_column(&self.conn, "notes", "last_editor_id", "TEXT")?;
+        // 笔记二级分组：可空，NULL 即「未分组」。存量笔记不回填，直接归入未分组
+        ensure_column(&self.conn, "notes", "group_id", "TEXT")?;
         ensure_column(&self.conn, "note_revisions", "editor_id", "TEXT")?;
         ensure_column(&self.conn, "devices", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
         ensure_column(&self.conn, "recovery_codes", "user_id", "TEXT NOT NULL DEFAULT 'owner'")?;
@@ -415,7 +432,9 @@ impl Database {
         self.conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_notes_owner_vis ON notes(owner_id, visibility, deleted_at, updated_at DESC);
              CREATE INDEX IF NOT EXISTS idx_vault_items_user ON vault_items(user_id, deleted_at, updated_at DESC);
-             CREATE INDEX IF NOT EXISTS idx_drop_files_owner_vis ON drop_files(owner_id, visibility, created_at DESC);",
+             CREATE INDEX IF NOT EXISTS idx_drop_files_owner_vis ON drop_files(owner_id, visibility, created_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_notes_group ON notes(group_id, deleted_at, updated_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_note_groups_nb_vis ON note_groups(notebook_id, deleted_at);",
         )?;
 
         // 默认笔记本（幂等写入）

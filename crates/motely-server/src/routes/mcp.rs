@@ -983,6 +983,7 @@ async fn dispatch_tool_call(
                 &cur.id,
                 UpdateNoteInput {
                     notebook_id: new_nb,
+                    group_id: None,
                     title: new_title,
                     body_md: Some(new_body),
                     enc_nonce: None,
@@ -1031,6 +1032,7 @@ async fn dispatch_tool_call(
                 &cur.id,
                 UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: None,
                     body_md: Some(next_body),
                     enc_nonce: None,

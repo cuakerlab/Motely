@@ -21,7 +21,10 @@ use crate::middleware::AuthedSession;
 use motely_auth::pairing::PairingManager;
 use motely_auth::ratelimit::LoginRateLimiter;
 use motely_auth::setup::SetupTokenManager;
-use motely_core::model::{CoreError, CreateNoteInput, RestoreRevisionInput, UpdateNoteInput};
+use motely_core::model::{
+    CoreError, CreateGroupInput, CreateNoteInput, RestoreRevisionInput, UpdateGroupInput,
+    UpdateNoteInput,
+};
 use motely_core::MotelyCore;
 
 #[derive(Clone)]
@@ -112,11 +115,12 @@ pub async fn bootstrap(
     let core = st.core.clone();
     let uid = session.user_id.clone();
     let is_owner = session.is_owner();
-    let (notes, notebooks, tags) = tokio::task::spawn_blocking(move || {
-        let notes = core.list_notes_for_user(&uid, is_owner, None, None, false, None)?;
+    let (notes, notebooks, tags, groups) = tokio::task::spawn_blocking(move || {
+        let notes = core.list_notes_for_user(&uid, is_owner, None, None, false, None, None)?;
         let notebooks = core.list_notebooks_for_user(&uid)?;
         let tags = core.list_tags_for_user(&uid)?;
-        Ok::<_, CoreError>((notes, notebooks, tags))
+        let groups = core.list_all_groups_for_user(&uid)?;
+        Ok::<_, CoreError>((notes, notebooks, tags, groups))
     })
     .await
     .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
@@ -124,6 +128,7 @@ pub async fn bootstrap(
         "notes": notes,
         "notebooks": notebooks,
         "tags": tags,
+        "groups": groups,
     })))
 }
 
@@ -134,6 +139,8 @@ pub struct ListNotesQuery {
     #[serde(default)]
     pub pinned: bool,
     pub scope: Option<String>,
+    /// 分组过滤：缺省 = 不过滤；`none` / 空串 = 只看未分组；其余 = 指定分组 ID
+    pub group: Option<String>,
 }
 
 pub async fn list_notes(
@@ -144,7 +151,14 @@ pub async fn list_notes(
     let core = st.core.clone();
     let uid = session.user_id.clone();
     let is_owner = session.is_owner();
+    // group 参数三态：None（不过滤）/ Some(None)（未分组）/ Some(Some(id))（指定分组）
+    let group_owned = q.group.clone();
     let list = tokio::task::spawn_blocking(move || {
+        let group_filter: Option<Option<&str>> = match group_owned.as_deref() {
+            None => None,
+            Some(g) if g.is_empty() || g == "none" => Some(None),
+            Some(g) => Some(Some(g)),
+        };
         core.list_notes_for_user(
             &uid,
             is_owner,
@@ -152,11 +166,81 @@ pub async fn list_notes(
             q.tag.as_deref(),
             q.pinned,
             q.scope.as_deref(),
+            group_filter,
         )
     })
     .await
     .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
+}
+
+/// 列出全部分组（侧边栏用）
+pub async fn list_groups(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let list = tokio::task::spawn_blocking(move || core.list_all_groups_for_user(&uid))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(Json(list))
+}
+
+pub async fn create_group(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Json(input): Json<CreateGroupInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let group = tokio::task::spawn_blocking(move || core.create_group_for_user(&uid, input))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok((StatusCode::CREATED, Json(group)))
+}
+
+pub async fn update_group(
+    State(st): State<AppState>,
+    Extension(_session): Extension<AuthedSession>,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateGroupInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let group = tokio::task::spawn_blocking(move || core.update_group_for_user(&id, input))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(Json(group))
+}
+
+pub async fn delete_group(
+    State(st): State<AppState>,
+    Extension(_session): Extension<AuthedSession>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    tokio::task::spawn_blocking(move || core.delete_group_for_user(&id))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ReorderGroupsInput {
+    pub notebook_id: String,
+    pub ids: Vec<String>,
+}
+
+pub async fn reorder_groups(
+    State(st): State<AppState>,
+    Extension(_session): Extension<AuthedSession>,
+    Json(input): Json<ReorderGroupsInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    tokio::task::spawn_blocking(move || core.reorder_groups_for_user(&input.notebook_id, &input.ids))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn create_note(

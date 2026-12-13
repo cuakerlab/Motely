@@ -20,6 +20,8 @@ pub struct SyncPullQuery {
     pub note_since: i64,
     #[serde(default)]
     pub vault_since: i64,
+    #[serde(default)]
+    pub group_since: i64,
     pub limit: Option<usize>,
 }
 
@@ -33,7 +35,7 @@ pub async fn sync_pull(
     let uid = session.user_id.clone();
     let is_owner = session.is_owner();
     let res = tokio::task::spawn_blocking(move || {
-        core.sync_pull_for_user(&uid, is_owner, q.note_since, q.vault_since, q.limit)
+        core.sync_pull_for_user(&uid, is_owner, q.note_since, q.vault_since, q.group_since, q.limit)
     })
     .await
     .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;

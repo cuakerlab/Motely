@@ -45,6 +45,7 @@ import {
   DecryptedVaultItem,
   DropFile,
   Note,
+  NoteGroup,
   Notebook,
   NoteSummary,
   setUnauthorizedHandler,
@@ -67,10 +68,12 @@ import {
   enqueueOutbox,
   listOutbox,
   loadCachedNote,
+  loadGroupsCache,
   loadNotebooksCache,
   loadNotesListCache,
   loadSyncCursor,
   removeCachedNote,
+  saveGroupsCache,
   saveNotebooksCache,
   saveNotesListCache,
   SyncCursorState,
@@ -79,6 +82,8 @@ import { runIncrementalSync } from './offline/syncEngine';
 import { BrandLogo } from './components/BrandLogo';
 import { CodeMirrorEditor, CodeMirrorHandle } from './components/CodeMirrorEditor';
 import { CommandPalette } from './components/CommandPalette';
+import { GroupTree } from './components/GroupTree';
+import { GroupNameModal } from './components/GroupNameModal';
 import { ConnectingView } from './components/ConnectingView';
 import { DropView } from './components/DropView';
 import { HistoryModal } from './components/HistoryModal';
@@ -158,6 +163,8 @@ type FilterState =
   | { type: 'all' }
   | { type: 'pinned' }
   | { type: 'nb'; value: string }
+  /** 二级分组筛选；value 为 'none' 表示该笔记本下未分组的笔记 */
+  | { type: 'group'; value: string; notebook: string }
   | { type: 'tag'; value: string }
   | { type: 'trash' }
   | { type: 'vault' }
@@ -239,6 +246,7 @@ export function App() {
   const [mobilePane, setMobilePane] = useState<'list' | 'editor'>('list');
   const [online, setOnline] = useState(true);
   const [notebooks, setNotebooks] = useState<Notebook[]>([]);
+  const [groups, setGroups] = useState<NoteGroup[]>([]);
   const [tags, setTags] = useState<TagCount[]>([]);
   const [filter, setFilter] = useState<FilterState>({ type: 'all' });
   const [notes, setNotes] = useState<NoteSummary[]>([]);
@@ -296,6 +304,7 @@ export function App() {
   const [syncCursor, setSyncCursor] = useState<SyncCursorState>({
     noteCursor: 0,
     vaultCursor: 0,
+    groupCursor: 0,
     lastSyncedAt: 0,
   });
   const [syncing, setSyncing] = useState(false);
@@ -674,11 +683,13 @@ export function App() {
       const noteParams =
         f.type === 'nb'
           ? { notebook: f.value }
-          : f.type === 'tag'
-            ? { tag: f.value }
-            : f.type === 'pinned'
-              ? { pinned: true }
-              : undefined;
+          : f.type === 'group'
+            ? { notebook: f.notebook, group: f.value }
+            : f.type === 'tag'
+              ? { tag: f.value }
+              : f.type === 'pinned'
+                ? { pinned: true }
+                : undefined;
 
       // 健康检查不阻塞列表渲染：每次刷新都探活会白白多付一次跨洋握手，
       // 而链路健康与否由下面这些真实业务请求自己就能反映出来。
@@ -691,6 +702,7 @@ export function App() {
       // 省掉两次跨洋握手与隧道建连。服务端尚未升级到该接口时自动降级。
       let nbs: Notebook[];
       let tagList: TagCount[];
+      let groupList: NoteGroup[];
       let trashOrNotes: NoteSummary[] | null;
 
       if (f.type === 'all' && needNotes) {
@@ -699,20 +711,24 @@ export function App() {
           nbs = bs.notebooks;
           tagList = bs.tags;
           trashOrNotes = bs.notes;
+          groupList = bs.groups ?? (await api.groups().catch(() => []));
         } catch {
-          const [n, t, list] = await Promise.all([
+          const [n, t, g, list] = await Promise.all([
             api.notebooks(),
             api.tags(),
+            api.groups().catch(() => []),
             api.notes(noteParams),
           ]);
           nbs = n;
           tagList = t;
+          groupList = g;
           trashOrNotes = list;
         }
       } else {
-        const [n, t, list] = await Promise.all([
+        const [n, t, g, list] = await Promise.all([
           api.notebooks(),
           api.tags(),
+          api.groups().catch(() => []),
           f.type === 'trash'
             ? api.trash()
             : needNotes
@@ -721,6 +737,7 @@ export function App() {
         ]);
         nbs = n;
         tagList = t;
+        groupList = g;
         trashOrNotes = list;
       }
 
@@ -728,7 +745,9 @@ export function App() {
 
       setNotebooks(nbs);
       setTags(tagList);
+      setGroups(groupList);
       void saveNotebooksCache(nbs);
+      void saveGroupsCache(groupList);
 
       if (f.type === 'trash' && Array.isArray(trashOrNotes)) {
         setTrashList(trashOrNotes);
@@ -748,15 +767,21 @@ export function App() {
         return [];
       }
       setOnline(false);
-      const [cachedNbs, cachedList] = await Promise.all([
+      const [cachedNbs, cachedGroups, cachedList] = await Promise.all([
         loadNotebooksCache(),
+        loadGroupsCache(),
         loadNotesListCache(),
       ]);
       if (reqSeq !== listReqSeqRef.current) return [];
       setNotebooks(cachedNbs);
+      setGroups(cachedGroups);
       if (f.type !== 'trash' && f.type !== 'settings' && f.type !== 'vault') {
         const filtered = cachedList.filter((n) => {
           if (f.type === 'nb') return n.notebook_id === f.value;
+          if (f.type === 'group') {
+            if (n.notebook_id !== f.notebook) return false;
+            return f.value === 'none' ? !n.group_id : n.group_id === f.value;
+          }
           if (f.type === 'pinned') return n.pinned;
           if (f.type === 'tag') return n.tags.includes(f.value);
           return true;
@@ -893,6 +918,7 @@ export function App() {
             initBody,
             false,
             draftNote.visibility,
+            draftNote.group_id ?? null,
           );
           const latestEntry = draftRegistryRef.current.getEntry(draftId);
           if (latestEntry?.deleted) {
@@ -1551,7 +1577,15 @@ export function App() {
       void persistNote(title, body, activeNote);
     }
 
-    const nb = filter.type === 'nb' ? filter.value : 'inbox';
+    // 在分组视图下新建笔记时，笔记直接落到当前分组；「未分组」视图则不带分组
+    const nb =
+      filter.type === 'nb'
+        ? filter.value
+        : filter.type === 'group'
+          ? filter.notebook
+          : 'inbox';
+    const draftGroupId =
+      filter.type === 'group' && filter.value !== 'none' ? filter.value : null;
     const defaultVisibility = nb === 'family' ? 'family_edit' : 'private';
     const nextFilter: FilterState =
       filter.type === 'trash' ||
@@ -1566,6 +1600,7 @@ export function App() {
     const draftNote: Note = {
       id: draftId,
       notebook_id: nb,
+      group_id: draftGroupId,
       title: '',
       body_md: '',
       is_locked: false,
@@ -1584,6 +1619,7 @@ export function App() {
     const draftSummary: NoteSummary = {
       id: draftId,
       notebook_id: nb,
+      group_id: draftGroupId,
       title: '',
       excerpt: '',
       is_locked: false,
@@ -2030,9 +2066,149 @@ export function App() {
     });
     saveCoordRef.current.updateVersion(updated.id, updated.version);
     draftRegistryRef.current.updateNotebook(updated.id, nbId);
+    draftRegistryRef.current.updateGroup(updated.id, updated.group_id ?? null);
     setActiveNote(updated);
     await loadSidebarAndList(filter);
     toast(t('app.movedNotebookToast'));
+  };
+
+  // ===== 笔记二级分组 =====
+  const [groupModal, setGroupModal] = useState<
+    { mode: 'create'; notebookId: string } | { mode: 'rename'; group: NoteGroup } | null
+  >(null);
+  const [groupDeleteTarget, setGroupDeleteTarget] = useState<NoteGroup | null>(null);
+
+  const refreshGroups = useCallback(async () => {
+    try {
+      const list = await api.groups();
+      setGroups(list);
+      void saveGroupsCache(list);
+      return list;
+    } catch {
+      return groups;
+    }
+  }, [groups]);
+
+  const handleCreateGroup = async (notebookId: string) => {
+    if (!online) {
+      toast(t('app.groupOffline'));
+      return;
+    }
+    setGroupModal({ mode: 'create', notebookId });
+  };
+
+  const handleRenameGroup = async (group: NoteGroup) => {
+    if (!online) {
+      toast(t('app.groupOffline'));
+      return;
+    }
+    setGroupModal({ mode: 'rename', group });
+  };
+
+  const submitGroupModal = async (name: string) => {
+    if (!groupModal) return;
+    try {
+      if (groupModal.mode === 'create') {
+        const created = await api.createGroup(groupModal.notebookId, name);
+        setGroupModal(null);
+        await loadSidebarAndList(filter);
+        selectSidebarFilter({ type: 'group', value: created.id, notebook: created.notebook_id }, false);
+        toast(t('app.groupCreated'));
+      } else {
+        await api.updateGroup(groupModal.group.id, { name });
+        setGroupModal(null);
+        await loadSidebarAndList(filter);
+        toast(t('app.groupRenamed'));
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.groupCreated'));
+    }
+  };
+
+  const handleDeleteGroup = async (group: NoteGroup) => {
+    if (!online) {
+      toast(t('app.groupOffline'));
+      return;
+    }
+    setGroupDeleteTarget(group);
+  };
+
+  const confirmDeleteGroup = async () => {
+    const target = groupDeleteTarget;
+    if (!target) return;
+    setGroupDeleteTarget(null);
+    try {
+      await api.deleteGroup(target.id);
+      const next: FilterState =
+        filter.type === 'group' && filter.value === target.id
+          ? { type: 'nb', value: target.notebook_id }
+          : filter;
+      if (next !== filter) setFilter(next);
+      await loadSidebarAndList(next);
+      toast(t('app.groupDeleted'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.groupDeleted'));
+    }
+  };
+
+  const handleToggleGroupCollapse = async (group: NoteGroup, collapsed: boolean) => {
+    // 折叠状态是纯视图偏好，先本地生效再异步落库，避免等待网络造成迟滞
+    setGroups((prev) => prev.map((g) => (g.id === group.id ? { ...g, collapsed } : g)));
+    if (!online) return;
+    try {
+      await api.updateGroup(group.id, { collapsed });
+    } catch {
+      /* 折叠状态落库失败不影响本地视图 */
+    }
+  };
+
+  const handleReorderGroups = async (notebookId: string, ids: string[]) => {
+    const byId = new Map(groups.map((g) => [g.id, g]));
+    setGroups((prev) => {
+      const others = prev.filter((g) => g.notebook_id !== notebookId);
+      const reordered = ids
+        .map((id, idx) => {
+          const g = byId.get(id);
+          return g ? { ...g, sort: idx } : null;
+        })
+        .filter((g): g is NoteGroup => g !== null);
+      return [...others, ...reordered];
+    });
+    if (!online) return;
+    try {
+      await api.reorderGroups(notebookId, ids);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.groupOffline'));
+      void refreshGroups();
+    }
+  };
+
+  const handleMoveNoteToGroup = async (groupId: string | null) => {
+    if (!activeNote) return;
+    if (!online) {
+      toast(t('app.groupOffline'));
+      return;
+    }
+    const targetNote = isDraftNoteId(activeNote.id)
+      ? await ensureRealNote(activeNote)
+      : activeNote;
+    if (!targetNote) return;
+    await saveCoordRef.current.waitForIdle(targetNote.id);
+    const baseVer = saveCoordRef.current.getVersion(targetNote.id) ?? targetNote.version;
+    try {
+      const updated = await api.updateNote(targetNote.id, {
+        group_id: groupId,
+        base_version: baseVer,
+      });
+      saveCoordRef.current.updateVersion(updated.id, updated.version);
+      draftRegistryRef.current.updateGroup(updated.id, groupId);
+      setActiveNote(updated);
+      rememberNote(updated);
+      await loadSidebarAndList(filter);
+      toast(t('app.groupMoved'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.groupMoved'));
+    }
   };
 
   const handleChangeVisibility = async (nextVisibility: 'private' | 'family_read' | 'family_edit') => {
@@ -3086,6 +3262,44 @@ export function App() {
       <div className="mac-drag-strip" data-tauri-drag-region />
       {showGlobalProgress ? <div className="global-progress" aria-hidden="true" /> : null}
       {closeConfirmModal}
+      {groupModal && (
+        <GroupNameModal
+          title={
+            groupModal.mode === 'create' ? t('app.groupNewTitle') : t('app.groupRenameTitle')
+          }
+          initial={groupModal.mode === 'rename' ? groupModal.group.name : ''}
+          onSubmit={(name) => void submitGroupModal(name)}
+          onClose={() => setGroupModal(null)}
+        />
+      )}
+      {groupDeleteTarget && (
+        <div className="modal-bg" onClick={() => setGroupDeleteTarget(null)}>
+          <div
+            className="modal"
+            style={{ width: 'min(430px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="k-label">// GROUP</div>
+              <button type="button" className="icon-btn" onClick={() => setGroupDeleteTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <h3 style={{ marginTop: 6 }}>{t('app.groupDelete')}</h3>
+            <p className="modal-sub">
+              {t('app.groupDeleteConfirm', { name: groupDeleteTarget.name })}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button type="button" className="btn-ghost" onClick={() => setGroupDeleteTarget(null)}>
+                {t('app.groupCancel')}
+              </button>
+              <button type="button" className="btn-red" onClick={() => void confirmDeleteGroup()}>
+                {t('app.groupDelete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 
@@ -3226,10 +3440,16 @@ export function App() {
                 ? t('app.navSettings')
                 : filter.type === 'tag'
                   ? `#${filter.value}`
-                  : (() => {
-                      const found = notebooks.find((b) => b.id === filter.value);
-                      return found ? notebookLabel(found) : filter.value;
-                    })();
+                  : filter.type === 'group'
+                    ? (() => {
+                        if (filter.value === 'none') return t('app.groupUngrouped');
+                        const g = groups.find((x) => x.id === filter.value);
+                        return g ? g.name : t('app.groupUngrouped');
+                      })()
+                    : (() => {
+                        const found = notebooks.find((b) => b.id === filter.value);
+                        return found ? notebookLabel(found) : filter.value;
+                      })();
 
   const selectSidebarFilter = (next: FilterState, reloadList = true) => {
     setMobileNavOpen(false);
@@ -3351,23 +3571,46 @@ export function App() {
         </button>
 
         <div className="sb-label">{t('app.secNotebooks')}</div>
-        {notebooks.map((nb) => (
-          <button
-            key={nb.id}
-            className={`nav-item${filter.type === 'nb' && filter.value === nb.id ? ' on' : ''}`}
-            onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
-          >
-            {nb.id === 'inbox' ? (
-              <Inbox size={15} />
-            ) : nb.id === 'family' ? (
-              <Users size={15} style={{ color: 'var(--red)' }} />
-            ) : (
-              <Book size={15} />
-            )}
-            {notebookLabel(nb)}
-            <span className="count">{nb.note_count}</span>
-          </button>
-        ))}
+        {notebooks.map((nb) => {
+          const nbActive =
+            (filter.type === 'nb' && filter.value === nb.id) ||
+            (filter.type === 'group' && filter.notebook === nb.id);
+          return (
+            <div key={nb.id} className="sb-nb-block">
+              <button
+                className={`nav-item${nbActive ? ' on' : ''}`}
+                onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
+              >
+                {nb.id === 'inbox' ? (
+                  <Inbox size={15} />
+                ) : nb.id === 'family' ? (
+                  <Users size={15} style={{ color: 'var(--red)' }} />
+                ) : (
+                  <Book size={15} />
+                )}
+                {notebookLabel(nb)}
+                <span className="count">{nb.note_count}</span>
+              </button>
+              {nbActive && (
+                <GroupTree
+                  notebooks={notebooks}
+                  groups={groups}
+                  activeNotebookId={nb.id}
+                  activeGroupKey={filter.type === 'group' ? filter.value : null}
+                  offline={!online}
+                  onSelectGroup={(nbId, groupKey) =>
+                    selectSidebarFilter({ type: 'group', value: groupKey, notebook: nbId })
+                  }
+                  onCreateGroup={(nbId) => void handleCreateGroup(nbId)}
+                  onRenameGroup={(g) => void handleRenameGroup(g)}
+                  onDeleteGroup={(g) => void handleDeleteGroup(g)}
+                  onToggleCollapse={(g, collapsed) => void handleToggleGroupCollapse(g, collapsed)}
+                  onReorderGroups={(nbId, ids) => void handleReorderGroups(nbId, ids)}
+                />
+              )}
+            </div>
+          );
+        })}
 
         {tags.length > 0 && (
           <>
@@ -4670,7 +4913,9 @@ export function App() {
           online={online}
           currentUserId={currentUserId}
           notebooks={notebooks}
+          groups={groups.filter((g) => g.notebook_id === ctxMenu.note.notebook_id)}
           onClose={() => setCtxMenu(null)}
+          onMoveGroup={(gid) => void handleMoveNoteToGroup(gid)}
           onOpenEdit={async () => {
             if (activeNote?.id !== ctxMenu.note.id) {
               await openNote(ctxMenu.note.id);
@@ -4713,6 +4958,8 @@ export function App() {
             });
             saveCoordRef.current.updateVersion(updated.id, updated.version);
             draftRegistryRef.current.updateNotebook(updated.id, nbId);
+            // 换笔记本时服务端会清空分组（分组不跨笔记本），这里同步回来
+            draftRegistryRef.current.updateGroup(updated.id, updated.group_id ?? null);
             await loadSidebarAndList(filter);
             toast(t('app.movedNotebookToast'));
           }}

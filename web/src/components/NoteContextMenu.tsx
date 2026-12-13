@@ -10,6 +10,8 @@ import {
   Eye,
   FilePlus2,
   Files,
+  FolderClosed,
+  Layers,
   Link2,
   Lock,
   Pin,
@@ -19,7 +21,7 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
-import { Notebook, NoteSummary } from '../api/client';
+import { NoteGroup, Notebook, NoteSummary } from '../api/client';
 import { useI18n } from '../i18n';
 
 interface Props {
@@ -31,12 +33,15 @@ interface Props {
   online: boolean;
   currentUserId?: string;
   notebooks: Notebook[];
+  /** 当前笔记所属笔记本下的分组，用于「移到分组」子菜单 */
+  groups?: NoteGroup[];
   onClose: () => void;
   onOpenEdit: () => void;
   onTogglePreview: () => void;
   onNewNote: () => void;
   onTogglePin: () => void;
   onMoveNotebook: (notebookId: string) => void;
+  onMoveGroup?: (groupId: string | null) => void;
   onDuplicate: () => void;
   onToggleLock: () => void;
   onOpenHistory: () => void;
@@ -59,12 +64,14 @@ export function NoteContextMenu({
   online,
   currentUserId,
   notebooks,
+  groups = [],
   onClose,
   onOpenEdit,
   onTogglePreview,
   onNewNote,
   onTogglePin,
   onMoveNotebook,
+  onMoveGroup,
   onDuplicate,
   onToggleLock,
   onOpenHistory,
@@ -81,6 +88,7 @@ export function NoteContextMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y, openLeft: false });
   const [subOpen, setSubOpen] = useState(false);
+  const [groupSubOpen, setGroupSubOpen] = useState(false);
 
   useLayoutEffect(() => {
     const el = menuRef.current;
@@ -215,6 +223,53 @@ export function NoteContextMenu({
           </div>
         )}
       </div>
+
+      {onMoveGroup && (
+        <div
+          className="ctx-sub"
+          onMouseEnter={() => {
+            if (isOwnerNote) setGroupSubOpen(true);
+          }}
+          onMouseLeave={() => setGroupSubOpen(false)}
+        >
+          <button
+            type="button"
+            className="ctx-item"
+            disabled={!online || !isOwnerNote}
+            onClick={() => setGroupSubOpen((v) => !v)}
+          >
+            <FolderClosed size={14} />
+            <span>{t('app.groupMoveTo')}</span>
+            <ChevronRight size={13} style={{ marginLeft: 'auto', opacity: 0.6 }} />
+          </button>
+          {groupSubOpen && online && isOwnerNote && (
+            <div className={`ctx-sub-list${pos.openLeft ? ' left' : ''}`}>
+              <button
+                type="button"
+                className={`ctx-item${!note.group_id ? ' on' : ''}`}
+                onClick={() => run(() => onMoveGroup(null))}
+              >
+                <Layers size={13} style={{ opacity: !note.group_id ? 1 : 0, color: 'var(--red)' }} />
+                <span>{t('app.groupMoveNone')}</span>
+              </button>
+              {groups.map((g) => {
+                const current = note.group_id === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={`ctx-item${current ? ' on' : ''}`}
+                    onClick={() => run(() => onMoveGroup(g.id))}
+                  >
+                    <Check size={13} style={{ opacity: current ? 1 : 0, color: 'var(--red)' }} />
+                    <span>{g.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <button
         type="button"

@@ -229,6 +229,7 @@ fn sample_notes(pass: &str, max_bytes: u64) -> Vec<CreateNoteInput> {
     vec![
         CreateNoteInput {
             notebook_id: Some("inbox".into()),
+            group_id: None,
             title: "欢迎来到 Motely 公开演示".into(),
             pinned: true,
             visibility: Some("private".into()),
@@ -250,6 +251,7 @@ fn sample_notes(pass: &str, max_bytes: u64) -> Vec<CreateNoteInput> {
         },
         CreateNoteInput {
             notebook_id: Some("work".into()),
+            group_id: None,
             title: "示例：一周工作备忘".into(),
             pinned: false,
             visibility: Some("private".into()),
@@ -272,6 +274,7 @@ docker compose pull && docker compose up -d
         },
         CreateNoteInput {
             notebook_id: Some("life".into()),
+            group_id: None,
             title: "示例：生活清单".into(),
             pinned: false,
             visibility: Some("private".into()),
@@ -288,6 +291,7 @@ docker compose pull && docker compose up -d
         },
         CreateNoteInput {
             notebook_id: Some("read".into()),
+            group_id: None,
             title: "示例：阅读摘录".into(),
             pinned: false,
             visibility: Some("private".into()),
@@ -486,13 +490,14 @@ mod tests {
         let core = MotelyCore::open(dir.path(), None).unwrap();
         reset_content(&core).unwrap();
         let notes = core
-            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None)
+            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None, None)
             .unwrap();
         assert!(notes.len() >= 4);
         assert!(notes.iter().any(|n| n.title.contains("公开演示")));
 
         core.create_note(CreateNoteInput {
             notebook_id: Some("inbox".into()),
+            group_id: None,
             title: "临时笔记不应过夜".into(),
             body_md: "会被重置清掉".into(),
             pinned: false,
@@ -502,14 +507,14 @@ mod tests {
 
         assert!(!reset_if_new_utc_day(&core).unwrap());
         let still = core
-            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None)
+            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None, None)
             .unwrap();
         assert!(still.iter().any(|n| n.title == "临时笔记不应过夜"));
 
         fs::write(dir.path().join(".demo-last-reset"), "2000-01-01").unwrap();
         assert!(reset_if_new_utc_day(&core).unwrap());
         let restored = core
-            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None)
+            .list_notes_for_user(OWNER_USER_ID, true, None, None, false, None, None)
             .unwrap();
         assert!(restored.iter().all(|n| n.title != "临时笔记不应过夜"));
         assert!(restored.iter().any(|n| n.title.contains("公开演示")));

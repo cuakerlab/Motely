@@ -640,6 +640,7 @@ mod tests {
                 &n1.id,
                 crate::model::UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: None,
                     body_md: Some("生产服务器新密码记录 #机密".into()),
                     enc_nonce: None,
@@ -676,6 +677,7 @@ mod tests {
                 &n1.id,
                 crate::model::UpdateNoteInput {
                     notebook_id: None,
+                    group_id: None,
                     title: None,
                     body_md: Some("cafebabe12345678".into()),
                     enc_nonce: Some("bb".repeat(12)),
