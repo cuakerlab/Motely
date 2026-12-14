@@ -139,6 +139,16 @@ impl Database {
                 sort INTEGER NOT NULL DEFAULT 0
             );
 
+            -- 按用户保存的笔记本显示名：默认笔记本的 id 与默认名是全局的，
+            -- 改名只改变自己侧边栏看到的称呼，不影响家庭其他成员
+            CREATE TABLE IF NOT EXISTS notebook_names (
+                user_id TEXT NOT NULL,
+                notebook_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, notebook_id)
+            );
+
             CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY,
                 notebook_id TEXT NOT NULL REFERENCES notebooks(id),
@@ -411,6 +421,10 @@ impl Database {
         // 幂等补齐家庭版所需扩展字段（兼容所有存量个人版 SQLCipher 数据库）
         ensure_column(&self.conn, "mcp_note_grants", "expires_at", "INTEGER")?;
         ensure_column(&self.conn, "notebooks", "scope", "TEXT NOT NULL DEFAULT 'personal'")?;
+        // 自建笔记本的归属；NULL 表示内置的默认笔记本（所有人可见）
+        ensure_column(&self.conn, "notebooks", "owner_id", "TEXT")?;
+        // 笔记本删除用软删：硬删会让分组无法留墓碑，增量同步的下游就清不掉旧分组
+        ensure_column(&self.conn, "notebooks", "deleted_at", "INTEGER")?;
         ensure_column(&self.conn, "notes", "owner_id", "TEXT NOT NULL DEFAULT 'owner'")?;
         ensure_column(&self.conn, "notes", "visibility", "TEXT NOT NULL DEFAULT 'private'")?;
         ensure_column(&self.conn, "notes", "last_editor_id", "TEXT")?;

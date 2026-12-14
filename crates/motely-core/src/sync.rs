@@ -246,14 +246,15 @@ fn next_seq(tx: &rusqlite::Transaction<'_>, table: SyncTable) -> i64 {
     max_seq(tx, table) + 1
 }
 
-fn resolve_notebook_id(conn: &rusqlite::Connection, requested: Option<&str>) -> String {
+fn resolve_notebook_id(
+    conn: &rusqlite::Connection,
+    requested: Option<&str>,
+    user_id: &str,
+) -> String {
     if let Some(nb_id) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        let exists = conn
-            .query_row("SELECT 1 FROM notebooks WHERE id = ?1", params![nb_id], |_| Ok(true))
-            .optional()
-            .unwrap_or(None)
-            .is_some();
-        if exists {
+        // 与 REST 侧一致：别人私有的笔记本等同于不存在，避免笔记落进看不见的笔记本
+        let visible = crate::notebook_visible(conn, user_id, nb_id).unwrap_or(false);
+        if visible {
             return nb_id.to_string();
         }
     }
@@ -481,14 +482,18 @@ impl MotelyCore {
 
         // 分组变更：分组是笔记本内的组织维度，随笔记一起增量下发。
         // 已软删的分组也要下发墓碑，客户端据此移除本地条目。
+        // 只下发调用者可见笔记本下的分组：自建笔记本是私有的，分组名不该串给别的成员
         let mut group_stmt = conn.prepare(
             "SELECT id, notebook_id, name, sort, collapsed, sync_seq, created_at, updated_at, deleted_at
-             FROM note_groups
-             WHERE sync_seq > ?1
-             ORDER BY sync_seq ASC
+             FROM note_groups g
+             WHERE g.sync_seq > ?1
+               AND EXISTS (SELECT 1 FROM notebooks nb
+                           WHERE nb.id = g.notebook_id
+                             AND (nb.owner_id IS NULL OR nb.owner_id = ?3))
+             ORDER BY g.sync_seq ASC
              LIMIT ?2",
         )?;
-        let group_rows = group_stmt.query_map(params![group_since, query_limit], |r| {
+        let group_rows = group_stmt.query_map(params![group_since, query_limit, user_id], |r| {
             Ok(SyncGroupDelta {
                 id: r.get(0)?,
                 notebook_id: r.get(1)?,
@@ -610,7 +615,7 @@ fn apply_note_op(
                 return Ok(());
             }
 
-            let resolved_nb = resolve_notebook_id(tx, notebook_id.as_deref());
+            let resolved_nb = resolve_notebook_id(tx, notebook_id.as_deref(), user_id);
             let vis = match visibility.as_deref() {
                 Some(v) => match validate_visibility(v) {
                     Ok(valid) => valid.to_string(),
@@ -810,6 +815,19 @@ fn apply_note_op(
                     ));
                     return Ok(());
                 }
+                if req_nb != &cur_nb
+                    && !crate::notebook_visible(tx, user_id, req_nb).unwrap_or(false)
+                {
+                    conflicts.push(build_conflict(
+                        "note",
+                        id,
+                        client_op_id,
+                        "invalid_notebook",
+                        Some(cur_ver),
+                        Some(cur_upd),
+                    ));
+                    return Ok(());
+                }
             }
             if let Some(req_pin) = pinned {
                 if req_pin != cur_pinned && owner_id != user_id {
@@ -839,7 +857,7 @@ fn apply_note_op(
             let nb_snapshot = cur_nb.clone();
             let new_nb = notebook_id
                 .as_deref()
-                .map(|req_nb| resolve_notebook_id(tx, Some(req_nb)))
+                .map(|req_nb| resolve_notebook_id(tx, Some(req_nb), user_id))
                 .unwrap_or(cur_nb);
             let nb_changed = new_nb != nb_snapshot;
             // 分组：显式指定则按目标笔记本校验；未指定但换了本则清空（旧分组属于旧本）
@@ -1381,6 +1399,84 @@ mod tests {
         assert_eq!(pull4.notes.len(), 1);
         assert_eq!(pull4.notes[0].deleted_at, None);
         assert_eq!(pull4.notes[0].sync_seq, restored.sync_seq);
+    }
+
+    #[test]
+    fn sync_push_cannot_write_into_private_notebook_of_another_user() {
+        let (_dir, core) = make_core();
+        let private_nb = core
+            .create_notebook_for_user(
+                OWNER_USER_ID,
+                crate::model::CreateNotebookInput { name: "只属于主人".into() },
+            )
+            .unwrap();
+        let member = "member-1";
+        let note = core
+            .create_note_for_user(
+                member,
+                false,
+                CreateNoteInput {
+                    notebook_id: Some("inbox".into()),
+                    title: "成员的笔记".into(),
+                    body_md: "正文".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // 换本到别人的私有笔记本：报冲突，笔记留在收件箱
+        let res = core
+            .sync_push_for_user(
+                member,
+                false,
+                SyncPushRequest {
+                    notes: vec![SyncNoteOp::Update {
+                        client_op_id: Some("op-move".into()),
+                        id: note.id.clone(),
+                        base_version: note.version,
+                        notebook_id: Some(private_nb.id.clone()),
+                        group_id: None,
+                        title_hint: None,
+                        title: None,
+                        body_md: None,
+                        pinned: None,
+                        visibility: None,
+                    }],
+                    vault_items: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!(res.conflicts.len(), 1);
+        assert_eq!(res.conflicts[0].reason, "invalid_notebook");
+        assert_eq!(core.get_note_for_user(member, false, &note.id).unwrap().notebook_id, "inbox");
+
+        // 新建时指名别人的私有笔记本：回落到收件箱，不串门
+        let res = core
+            .sync_push_for_user(
+                member,
+                false,
+                SyncPushRequest {
+                    notes: vec![SyncNoteOp::Create {
+                        client_op_id: Some("op-create".into()),
+                        id: Some("note-from-member".into()),
+                        notebook_id: Some(private_nb.id.clone()),
+                        group_id: None,
+                        title: "串门笔记".into(),
+                        body_md: "正文".into(),
+                        pinned: None,
+                        visibility: None,
+                    }],
+                    vault_items: vec![],
+                },
+            )
+            .unwrap();
+        assert!(res.conflicts.is_empty());
+        assert_eq!(
+            core.get_note_for_user(member, false, "note-from-member")
+                .unwrap()
+                .notebook_id,
+            "inbox"
+        );
     }
 
     #[test]

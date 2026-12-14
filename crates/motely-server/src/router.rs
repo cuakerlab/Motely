@@ -136,7 +136,14 @@ pub fn build_router(
             get(ops::download_backup).delete(ops::delete_backup),
         )
         .route("/api/backups/:name/restore", post(ops::restore_server_backup))
-        .route("/api/notebooks", get(routes::list_notebooks))
+        .route(
+            "/api/notebooks",
+            get(routes::list_notebooks).post(routes::create_notebook),
+        )
+        .route(
+            "/api/notebooks/:id",
+            put(routes::rename_notebook).delete(routes::delete_notebook),
+        )
         .route(
             "/api/groups",
             get(routes::list_groups).post(routes::create_group),

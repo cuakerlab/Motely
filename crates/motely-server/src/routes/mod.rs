@@ -22,8 +22,8 @@ use motely_auth::pairing::PairingManager;
 use motely_auth::ratelimit::LoginRateLimiter;
 use motely_auth::setup::SetupTokenManager;
 use motely_core::model::{
-    CoreError, CreateGroupInput, CreateNoteInput, RestoreRevisionInput, UpdateGroupInput,
-    UpdateNoteInput,
+    CoreError, CreateGroupInput, CreateNotebookInput, CreateNoteInput, RestoreRevisionInput,
+    UpdateGroupInput, UpdateNoteInput, UpdateNotebookInput,
 };
 use motely_core::MotelyCore;
 
@@ -101,6 +101,54 @@ pub async fn list_notebooks(
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(list))
+}
+
+/// 新建只属于调用者的笔记本。
+pub async fn create_notebook(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Json(input): Json<CreateNotebookInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let notebook =
+        tokio::task::spawn_blocking(move || core.create_notebook_for_user(&uid, input))
+            .await
+            .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok((StatusCode::CREATED, Json(notebook)))
+}
+
+/// 删除自建笔记本，其中笔记回收到收件箱。
+pub async fn delete_notebook(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let uid = session.user_id.clone();
+    tokio::task::spawn_blocking(move || core.delete_notebook_for_user(&uid, &id))
+        .await
+        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 给默认笔记本改名（按用户保存）。
+///
+/// 名字只影响调用者自己的侧边栏；`{"name": null}` 或空串表示恢复默认名
+pub async fn rename_notebook(
+    State(st): State<AppState>,
+    Extension(session): Extension<AuthedSession>,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateNotebookInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let core = st.core.clone();
+    let uid = session.user_id.clone();
+    let notebook = tokio::task::spawn_blocking(move || {
+        core.rename_notebook_for_user(&uid, &id, input.name.as_deref())
+    })
+    .await
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    Ok(Json(notebook))
 }
 
 /// 首屏聚合接口：一次返回笔记列表、笔记本与标签。
@@ -202,12 +250,13 @@ pub async fn create_group(
 
 pub async fn update_group(
     State(st): State<AppState>,
-    Extension(_session): Extension<AuthedSession>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
     Json(input): Json<UpdateGroupInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    let group = tokio::task::spawn_blocking(move || core.update_group_for_user(&id, input))
+    let uid = session.user_id.clone();
+    let group = tokio::task::spawn_blocking(move || core.update_group_for_user(&uid, &id, input))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(Json(group))
@@ -215,11 +264,12 @@ pub async fn update_group(
 
 pub async fn delete_group(
     State(st): State<AppState>,
-    Extension(_session): Extension<AuthedSession>,
+    Extension(session): Extension<AuthedSession>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    tokio::task::spawn_blocking(move || core.delete_group_for_user(&id))
+    let uid = session.user_id.clone();
+    tokio::task::spawn_blocking(move || core.delete_group_for_user(&uid, &id))
         .await
         .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(StatusCode::NO_CONTENT)
@@ -233,13 +283,16 @@ pub struct ReorderGroupsInput {
 
 pub async fn reorder_groups(
     State(st): State<AppState>,
-    Extension(_session): Extension<AuthedSession>,
+    Extension(session): Extension<AuthedSession>,
     Json(input): Json<ReorderGroupsInput>,
 ) -> Result<impl IntoResponse, ApiError> {
     let core = st.core.clone();
-    tokio::task::spawn_blocking(move || core.reorder_groups_for_user(&input.notebook_id, &input.ids))
-        .await
-        .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
+    let uid = session.user_id.clone();
+    tokio::task::spawn_blocking(move || {
+        core.reorder_groups_for_user(&uid, &input.notebook_id, &input.ids)
+    })
+    .await
+    .map_err(|e| CoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, e)))??;
     Ok(StatusCode::NO_CONTENT)
 }
 

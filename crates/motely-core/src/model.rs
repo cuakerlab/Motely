@@ -73,12 +73,36 @@ pub struct Notebook {
     pub note_count: i64,
     #[serde(default)]
     pub scope: String,
+    /// 当前用户给这个笔记本起的名字；`None` 表示沿用默认名。
+    /// 默认名留在 `name` 里，客户端按「自定义名 → 本地化默认名 → name」回退
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
+    /// 自建笔记本的创建者；`None` 表示内置默认笔记本（所有人可见）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
+}
+
+/// 新建笔记本入参
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreateNotebookInput {
+    pub name: String,
+}
+
+/// 笔记本改名入参。
+///
+/// `name` 为 `None`、空串或纯空白都表示恢复默认名，与分组改名不同——
+/// 这里不要求「必须给出名字」，因为默认名本身就是一个合法取值
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateNotebookInput {
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// 笔记分组（笔记本内的二级归类）
 ///
-/// `note_count` 为该分组下未删除笔记数；`group_id` 为 NULL 的笔记统一归入
-/// 「未分组」虚拟节点，该节点不落库，由客户端根据 `group_id == null` 聚合展示。
+/// `note_count` 为该分组下未删除笔记数。分组是笔记本下的可选层：
+/// `group_id` 为 NULL 的笔记不属于任何分组，直接归在笔记本（父级）列表里，
+/// 既不落库也不需要「未分组」这类实体记录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteGroup {
     pub id: String,

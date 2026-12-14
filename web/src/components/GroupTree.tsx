@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FolderClosed, FolderPlus, Layers, MoreHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronRight, FolderClosed, MoreHorizontal } from 'lucide-react';
 import type { NoteGroup, Notebook } from '../api/client';
 import { useI18n } from '../i18n';
-
-/** 未分组虚拟节点的固定 key：不落库，仅用于列表筛选 */
-export const UNGROUPED_KEY = 'none';
 
 interface GroupTreeProps {
   notebooks: Notebook[];
@@ -14,7 +11,6 @@ interface GroupTreeProps {
   activeGroupKey: string | null;
   offline?: boolean;
   onSelectGroup: (notebookId: string, groupKey: string) => void;
-  onCreateGroup: (notebookId: string) => void;
   onRenameGroup: (group: NoteGroup) => void;
   onDeleteGroup: (group: NoteGroup) => void;
   onToggleCollapse: (group: NoteGroup, collapsed: boolean) => void;
@@ -26,7 +22,9 @@ interface GroupTreeProps {
  * 侧边栏二级分组树。
  *
  * 只有当前笔记本的分组会展开显示，避免笔记本一多侧边栏就变成一长串。
- * 「未分组」是一个虚拟节点：数据库里没有对应记录，笔记的 group_id 为 NULL 时归入其中。
+ * 分组是笔记本下的可选层：`group_id` 为 NULL 的笔记不属于任何分组，
+ * 直接归在笔记本（父级）列表里，因此这里没有「未分组」虚拟节点。
+ * 新建分组的入口在笔记本行右侧的加号上。
  */
 export function GroupTree({
   notebooks,
@@ -35,7 +33,6 @@ export function GroupTree({
   activeGroupKey,
   offline,
   onSelectGroup,
-  onCreateGroup,
   onRenameGroup,
   onDeleteGroup,
   onToggleCollapse,
@@ -62,11 +59,6 @@ export function GroupTree({
   const nbGroups = activeNb ? groups.filter((g) => g.notebook_id === activeNb.id) : [];
 
   if (!activeNb) return null;
-
-  const ungroupedCount = Math.max(
-    0,
-    activeNb.note_count - nbGroups.reduce((s, g) => s + g.note_count, 0),
-  );
 
   const handleDrop = (targetId: string) => {
     if (!dragId || dragId === targetId) {
@@ -163,25 +155,6 @@ export function GroupTree({
           </div>
         );
       })}
-
-      <button
-        className={`sb-group sb-group-virtual${activeGroupKey === UNGROUPED_KEY ? ' on' : ''}`}
-        onClick={() => onSelectGroup(activeNb.id, UNGROUPED_KEY)}
-      >
-        <span className="sb-group-caret" />
-        <span className="sb-group-name">
-          <Layers size={14} />
-          <span className="txt">{t('app.groupUngrouped')}</span>
-          <span className="count">{ungroupedCount}</span>
-        </span>
-      </button>
-
-      {!offline && (
-        <button className="sb-group-add" onClick={() => onCreateGroup(activeNb.id)}>
-          <FolderPlus size={13} />
-          {t('app.groupNew')}
-        </button>
-      )}
     </div>
   );
 }

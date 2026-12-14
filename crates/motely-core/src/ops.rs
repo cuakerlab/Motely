@@ -512,8 +512,16 @@ impl MotelyCore {
 
         let mut nb_names: HashMap<String, String> = HashMap::new();
         {
-            let mut stmt = db.conn().prepare("SELECT id, name FROM notebooks")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            // 导出目录名跟随用户自己看到的称呼：改名过的笔记本不该在导出里还是默认名
+            let mut stmt = db.conn().prepare(
+                "SELECT nb.id, COALESCE(nn.name, nb.name)
+                 FROM notebooks nb
+                 LEFT JOIN notebook_names nn ON nn.notebook_id = nb.id AND nn.user_id = ?1
+                 WHERE nb.deleted_at IS NULL",
+            )?;
+            let rows = stmt.query_map(params![user_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
             for row in rows {
                 let (id, name) = row?;
                 nb_names.insert(id, name);
@@ -1097,6 +1105,21 @@ mod tests {
 
         let att_path = out_dir.join(format!("attachments/{}_design.pdf", &pdf.sha256[..12]));
         assert!(att_path.exists());
+
+        // 改名后导出目录与 frontmatter 跟随用户自己的称呼，而不是默认名
+        core.rename_notebook_for_user(crate::model::OWNER_USER_ID, "work", Some("项目"))
+            .unwrap();
+        let renamed_dir = dir.path().join("export-renamed");
+        core.export_obsidian_dir(&renamed_dir).unwrap();
+        let renamed_nb_dir = renamed_dir.join("项目");
+        assert!(renamed_nb_dir.is_dir(), "导出目录应使用自定义名");
+        let md = fs::read_dir(&renamed_nb_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let body = fs::read_to_string(md.path()).unwrap();
+        assert!(body.contains("notebook: \"项目\""), "frontmatter 应记录自定义名");
 
         let (zip_bytes, zip_sum) = core.export_obsidian_zip_bytes().unwrap();
         assert_eq!(zip_sum.notes_exported, 1);

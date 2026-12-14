@@ -5,12 +5,28 @@ import { useI18n } from '../i18n';
 interface GroupNameModalProps {
   title: string;
   initial?: string;
+  /** 名称长度上限（字符数）；分组 80，笔记本 40 */
+  maxLength?: number;
+  /** 超出上限时的提示，缺省用分组文案 */
+  tooLongText?: string;
+  placeholder?: string;
+  /** 弹窗左上角的分类标签，缺省为分组 */
+  eyebrow?: string;
   onSubmit: (name: string) => void;
   onClose: () => void;
 }
 
-/** 新建 / 重命名分组的轻量输入弹窗 */
-export function GroupNameModal({ title, initial = '', onSubmit, onClose }: GroupNameModalProps) {
+/** 新建 / 重命名分组或笔记本的轻量输入弹窗 */
+export function GroupNameModal({
+  title,
+  initial = '',
+  maxLength = 80,
+  tooLongText,
+  placeholder,
+  eyebrow = '// GROUP',
+  onSubmit,
+  onClose,
+}: GroupNameModalProps) {
   const { t } = useI18n();
   const [name, setName] = useState(initial);
   const [err, setErr] = useState<string | null>(null);
@@ -27,8 +43,9 @@ export function GroupNameModal({ title, initial = '', onSubmit, onClose }: Group
       setErr(t('app.groupNameRequired'));
       return;
     }
-    if (trimmed.length > 80) {
-      setErr(t('app.groupNameTooLong'));
+    // 后端按 Unicode 字符计数，这里不能用 .length：UTF-16 会把 emoji 算成两个
+    if (Array.from(trimmed).length > maxLength) {
+      setErr(tooLongText ?? t('app.groupNameTooLong'));
       return;
     }
     onSubmit(trimmed);
@@ -38,19 +55,20 @@ export function GroupNameModal({ title, initial = '', onSubmit, onClose }: Group
     <div className="modal-bg" onClick={onClose}>
       <div className="modal" style={{ width: 'min(420px, 100%)' }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div className="k-label">// GROUP</div>
+          <div className="k-label">{eyebrow}</div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
         <h3 style={{ marginTop: 6 }}>{title}</h3>
         <label className="modal-field">
-          <span>{t('app.groupNamePlaceholder')}</span>
+          <span>{placeholder ?? t('app.groupNamePlaceholder')}</span>
           <input
             ref={inputRef}
             value={name}
-            maxLength={80}
-            placeholder={t('app.groupNamePlaceholder')}
+            // 属性按 UTF-16 码元计数，放宽一倍只做输入上限，真正的长度校验看字符数
+            maxLength={maxLength * 2}
+            placeholder={placeholder ?? t('app.groupNamePlaceholder')}
             onChange={(e) => {
               setName(e.target.value);
               if (err) setErr(null);

@@ -434,6 +434,26 @@ export class DraftNoteRegistry<
     }
   }
 
+  /**
+   * 笔记本被删时让本地草稿跟着换归属。
+   *
+   * 服务端把该本笔记回收到收件箱，草稿也一并改到收件箱，保留未保存内容。
+   * 未创建的草稿不能直接丢弃：编辑器里那篇草稿会失去登记，之后的输入
+   * 静默存不进去；而服务端对未知笔记本本来也会回落到收件箱，两处一致
+   */
+  detachNotebook(notebookId: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.notebookId !== notebookId) continue;
+      entry.notebookId = 'inbox';
+      entry.groupId = null;
+      entry.note = { ...entry.note, notebook_id: 'inbox', group_id: null };
+      entry.summary = { ...entry.summary, notebook_id: 'inbox' };
+      if (entry.realNote) {
+        entry.realNote = { ...entry.realNote, notebook_id: 'inbox', group_id: null };
+      }
+    }
+  }
+
   updateNotebook(id: string, notebookId: string): void {
     const entry = this.getEntry(id);
     if (!entry) return;
@@ -520,9 +540,7 @@ export class DraftNoteRegistry<
         (filter.type === 'nb' && entry.notebookId === filter.value) ||
         (filter.type === 'group' &&
           entry.notebookId === filter.notebook &&
-          (filter.value === 'none'
-            ? !entry.groupId
-            : entry.groupId === filter.value));
+          entry.groupId === filter.value);
       if (!matches) continue;
 
       if (!entry.realNote) {

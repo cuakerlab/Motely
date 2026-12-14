@@ -24,9 +24,10 @@ use crate::blob::{compute_sha256_hex, validate_sha256, BlobStore, LocalEncrypted
 use crate::crypto::StorageKey;
 use crate::db::Database;
 use crate::model::{
-    validate_visibility, AttachmentMeta, CoreError, CoreResult, CreateGroupInput, CreateNoteInput,
-    LockNoteInput, Note, NoteGroup, NoteRevision, NoteSummary, Notebook, SearchHit, TagCount,
-    UnlockNoteInput, UpdateGroupInput, UpdateNoteInput, FAMILY_NOTEBOOK_ID, OWNER_USER_ID,
+    validate_visibility, AttachmentMeta, CoreError, CoreResult, CreateGroupInput,
+    CreateNotebookInput, CreateNoteInput, LockNoteInput, Note, NoteGroup, NoteRevision,
+    NoteSummary, Notebook, SearchHit, TagCount, UnlockNoteInput, UpdateGroupInput, UpdateNoteInput,
+    FAMILY_NOTEBOOK_ID, OWNER_USER_ID,
 };
 use crate::search::{build_fts_query, extract_tags, parse_search_query, split_blocks, tokenize_cjk};
 
@@ -44,6 +45,26 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 
 /// 私密笔记标题线索最大字符数（按 Unicode 字符计，不切坏中文/emoji）
 pub(crate) const MAX_TITLE_HINT_CHARS: usize = 60;
+
+/// 笔记本自定义名最大字符数。比分组名（80）短——侧边栏一行要放得下
+pub const MAX_NOTEBOOK_NAME_CHARS: usize = 40;
+
+/// 笔记本对用户是否可见：内置笔记本（`owner_id` 为 NULL）所有人可见，
+/// 自建笔记本只对创建者可见。所有写入路径都要过这一关，否则笔记或分组
+/// 会落进别人看不见的笔记本里——列表查不到，等于凭空消失
+pub(crate) fn notebook_visible(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    notebook_id: &str,
+) -> CoreResult<bool> {
+    let visible: i64 = conn.query_row(
+        "SELECT count(*) FROM notebooks
+         WHERE id = ?1 AND deleted_at IS NULL AND (owner_id IS NULL OR owner_id = ?2)",
+        params![notebook_id, user_id],
+        |r| r.get(0),
+    )?;
+    Ok(visible > 0)
+}
 
 /// 按字符（而非字节）截断，避免把多字节字符切坏
 pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
@@ -309,6 +330,7 @@ impl MotelyCore {
 
         let mut stmt = db.conn().prepare(
             "SELECT nb.id, nb.name, nb.sort, COALESCE(nb.scope, 'personal') AS scope,
+                    nn.name AS custom_name, nb.owner_id,
                     CASE
                       WHEN COALESCE(nb.scope, 'personal') = 'family' THEN (
                         SELECT count(*) FROM notes n
@@ -321,7 +343,10 @@ impl MotelyCore {
                       )
                     END AS note_count
              FROM notebooks nb
-             WHERE COALESCE(nb.scope, 'personal') != 'family' OR ?2 = 1
+             LEFT JOIN notebook_names nn ON nn.notebook_id = nb.id AND nn.user_id = ?1
+             WHERE (COALESCE(nb.scope, 'personal') != 'family' OR ?2 = 1)
+               AND (nb.owner_id IS NULL OR nb.owner_id = ?1)
+               AND nb.deleted_at IS NULL
              ORDER BY nb.sort ASC",
         )?;
         let rows = stmt.query_map(params![user_id, i64::from(family_enabled)], |r| {
@@ -330,7 +355,9 @@ impl MotelyCore {
                 name: r.get(1)?,
                 sort: r.get(2)?,
                 scope: r.get(3)?,
-                note_count: r.get(4)?,
+                custom_name: r.get(4)?,
+                owner_id: r.get(5)?,
+                note_count: r.get(6)?,
             })
         })?;
         let mut out = Vec::new();
@@ -338,6 +365,225 @@ impl MotelyCore {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// 取单个笔记本（带当前用户的自定义名）。
+    pub fn notebook_for_user(&self, user_id: &str, notebook_id: &str) -> CoreResult<Notebook> {
+        self.list_notebooks_for_user(user_id)?
+            .into_iter()
+            .find(|nb| nb.id == notebook_id)
+            .ok_or_else(|| CoreError::NotFound(format!("笔记本 {notebook_id}")))
+    }
+
+    /// 给笔记本改名（按用户保存）。
+    ///
+    /// 可改名的是所有对自己可见、且不是共享空间的笔记本——内置四个默认笔记本
+    /// 与自建笔记本都算。`name` 为空或全空白时删除该用户的自定义名，回退默认名。
+    /// 共享空间 `family` 的名字由家庭配置持有，这里不受理
+    pub fn rename_notebook_for_user(
+        &self,
+        user_id: &str,
+        notebook_id: &str,
+        name: Option<&str>,
+    ) -> CoreResult<Notebook> {
+        if notebook_id == FAMILY_NOTEBOOK_ID {
+            return Err(CoreError::InvalidInput(
+                "共享空间的名字走家庭配置，不能在这里改名".into(),
+            ));
+        }
+        let target = self.notebook_for_user(user_id, notebook_id)?;
+        if target.scope == "family" {
+            return Err(CoreError::InvalidInput(
+                "共享空间的名字走家庭配置，不能在这里改名".into(),
+            ));
+        }
+
+        let trimmed = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+        if let Some(n) = &trimmed {
+            if n.chars().count() > MAX_NOTEBOOK_NAME_CHARS {
+                return Err(CoreError::InvalidInput(format!(
+                    "笔记本名称不能超过 {MAX_NOTEBOOK_NAME_CHARS} 个字符"
+                )));
+            }
+        }
+
+        let now = Utc::now().timestamp_millis();
+        {
+            let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            // 与新建保持一致：可见范围内不允许重名（自定义名也参与去重），
+            // 否则改名可以把侧边栏变成两个一模一样的条目
+            if let Some(n) = &trimmed {
+                let dup: i64 = db.conn().query_row(
+                    "SELECT count(*) FROM notebooks nb
+                     LEFT JOIN notebook_names nn ON nn.notebook_id = nb.id AND nn.user_id = ?2
+                     WHERE nb.id != ?3
+                       AND (nb.owner_id IS NULL OR nb.owner_id = ?2)
+                       AND nb.deleted_at IS NULL
+                       AND (nb.name = ?1 OR nn.name = ?1)",
+                    params![n, user_id, notebook_id],
+                    |r| r.get(0),
+                )?;
+                if dup > 0 {
+                    return Err(CoreError::InvalidInput(format!("已存在同名笔记本「{n}」")));
+                }
+            }
+            match &trimmed {
+                Some(n) => {
+                    db.conn().execute(
+                        "INSERT INTO notebook_names (user_id, notebook_id, name, updated_at)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(user_id, notebook_id)
+                         DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
+                        params![user_id, notebook_id, n, now],
+                    )?;
+                }
+                None => {
+                    db.conn().execute(
+                        "DELETE FROM notebook_names WHERE user_id = ?1 AND notebook_id = ?2",
+                        params![user_id, notebook_id],
+                    )?;
+                }
+            }
+        }
+
+        self.notebook_for_user(user_id, notebook_id)
+    }
+
+    /// 新建一个只属于调用者的笔记本，追加到侧边栏末尾。
+    ///
+    /// 内置笔记本是全局共享的（`owner_id` 为 NULL），自建笔记本带 `owner_id`，
+    /// 只出现在创建者自己的列表里；同一用户可见范围内不允许重名
+    pub fn create_notebook_for_user(
+        &self,
+        user_id: &str,
+        input: CreateNotebookInput,
+    ) -> CoreResult<Notebook> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput("笔记本名称不能为空".into()));
+        }
+        if name.chars().count() > MAX_NOTEBOOK_NAME_CHARS {
+            return Err(CoreError::InvalidInput(format!(
+                "笔记本名称不能超过 {MAX_NOTEBOOK_NAME_CHARS} 个字符"
+            )));
+        }
+
+        let id = Uuid::new_v4().to_string();
+        {
+            let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+            let tx = db.conn_mut().transaction()?;
+            // 重名判断要把自定义名也算进去，否则「改名成 A」再新建 A 会出现两个 A
+            let dup: i64 = tx.query_row(
+                "SELECT count(*) FROM notebooks nb
+                 LEFT JOIN notebook_names nn ON nn.notebook_id = nb.id AND nn.user_id = ?2
+                 WHERE (nb.owner_id IS NULL OR nb.owner_id = ?2)
+                   AND nb.deleted_at IS NULL
+                   AND (nb.name = ?1 OR nn.name = ?1)",
+                params![&name, user_id],
+                |r| r.get(0),
+            )?;
+            if dup > 0 {
+                return Err(CoreError::InvalidInput(format!("已存在同名笔记本「{name}」")));
+            }
+            let sort: i64 = tx
+                .query_row("SELECT COALESCE(MAX(sort), 0) + 1 FROM notebooks", [], |r| r.get(0))
+                .unwrap_or(1);
+            tx.execute(
+                "INSERT INTO notebooks (id, name, sort, scope, owner_id)
+                 VALUES (?1, ?2, ?3, 'personal', ?4)",
+                params![&id, &name, sort, user_id],
+            )?;
+            tx.commit()?;
+        }
+
+        self.notebook_for_user(user_id, &id)
+    }
+
+    /// 删除自建的笔记本：其中的笔记回收到收件箱，不删数据。
+    ///
+    /// 内置笔记本（`owner_id` 为 NULL）不能删。笔记换本时递增版本与同步序号，
+    /// 分组连同笔记本一起消失，避免留下指向已删笔记本的孤儿行
+    pub fn delete_notebook_for_user(&self, user_id: &str, notebook_id: &str) -> CoreResult<()> {
+        if notebook_id == FAMILY_NOTEBOOK_ID {
+            return Err(CoreError::InvalidInput("共享空间不能删除".into()));
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        let tx = db.conn_mut().transaction()?;
+
+        let owner: Option<String> = match tx.query_row(
+            "SELECT owner_id FROM notebooks WHERE id = ?1",
+            params![notebook_id],
+            |r| r.get(0),
+        ) {
+            Ok(v) => v,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(CoreError::NotFound(format!("笔记本 {notebook_id}")))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        match owner.as_deref() {
+            None => {
+                return Err(CoreError::InvalidInput("内置笔记本不能删除".into()));
+            }
+            Some(o) if o != user_id => {
+                return Err(CoreError::Forbidden("只能删除自己创建的笔记本".into()));
+            }
+            Some(_) => {}
+        }
+
+        // 逐行分配不同的 sync_seq：客户端游标按「本页最后一条的 seq」前进，
+        // 整批共用同一个 seq 时，被分页 LIMIT 截断的剩余行会被当成已读跳过
+        // （单本笔记数超过 DEFAULT_SYNC_LIMIT 才会撞上），只能等下次 bootstrap 纠正
+        let note_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM notes WHERE notebook_id = ?1 ORDER BY id")?;
+            let rows = stmt.query_map(params![notebook_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut note_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) FROM notes", [], |r| r.get(0))
+            .unwrap_or(0);
+        for id in &note_ids {
+            note_seq += 1;
+            tx.execute(
+                "UPDATE notes SET notebook_id = 'inbox', group_id = NULL,
+                                  version = version + 1, sync_seq = ?1, updated_at = ?2
+                 WHERE id = ?3",
+                params![note_seq, now, id],
+            )?;
+        }
+        // 分组留墓碑而不是物理删除：增量同步靠墓碑把下游的旧条目清掉
+        let group_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM note_groups WHERE notebook_id = ?1 AND deleted_at IS NULL
+                 ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![notebook_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut group_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) FROM note_groups", [], |r| r.get(0))
+            .unwrap_or(0);
+        for id in &group_ids {
+            group_seq += 1;
+            tx.execute(
+                "UPDATE note_groups SET deleted_at = ?1, sync_seq = ?2, updated_at = ?1
+                 WHERE id = ?3",
+                params![now, group_seq, id],
+            )?;
+        }
+        tx.execute("DELETE FROM notebook_names WHERE notebook_id = ?1", params![notebook_id])?;
+        // 笔记本本身软删：行要留着，否则墓碑分组的外键就断了
+        tx.execute(
+            "UPDATE notebooks SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+            params![now, notebook_id],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// 列出指定笔记本下的分组（按 sort 升序）。
@@ -350,6 +596,11 @@ impl MotelyCore {
         notebook_id: &str,
     ) -> CoreResult<Vec<NoteGroup>> {
         let db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
+        if !notebook_visible(db.conn(), user_id, notebook_id)? {
+            return Err(CoreError::InvalidInput(format!(
+                "笔记本不存在或无权访问: {notebook_id}"
+            )));
+        }
         let mut stmt = db.conn().prepare(
             "SELECT g.id, g.notebook_id, g.name, g.sort, g.collapsed, g.sync_seq,
                     g.created_at, g.updated_at,
@@ -389,6 +640,9 @@ impl MotelyCore {
                      WHERE n.group_id = g.id AND n.deleted_at IS NULL AND n.owner_id = ?1) AS note_count
              FROM note_groups g
              WHERE g.deleted_at IS NULL
+               AND EXISTS (SELECT 1 FROM notebooks nb
+                           WHERE nb.id = g.notebook_id
+                             AND (nb.owner_id IS NULL OR nb.owner_id = ?1))
              ORDER BY g.notebook_id ASC, g.sort ASC, g.created_at ASC",
         )?;
         let rows = stmt.query_map(params![user_id], |r| {
@@ -433,13 +687,10 @@ impl MotelyCore {
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let nb_exists: i64 = tx.query_row(
-            "SELECT count(*) FROM notebooks WHERE id = ?1",
-            params![&notebook_id],
-            |r| r.get(0),
-        )?;
-        if nb_exists == 0 {
-            return Err(CoreError::InvalidInput(format!("笔记本不存在: {notebook_id}")));
+        if !notebook_visible(&tx, user_id, &notebook_id)? {
+            return Err(CoreError::InvalidInput(format!(
+                "笔记本不存在或无权访问: {notebook_id}"
+            )));
         }
 
         // 同笔记本下不允许重名，避免侧边栏出现两个一模一样的条目
@@ -493,6 +744,7 @@ impl MotelyCore {
 
     pub fn update_group_for_user(
         &self,
+        user_id: &str,
         id: &str,
         input: UpdateGroupInput,
     ) -> CoreResult<NoteGroup> {
@@ -521,6 +773,10 @@ impl MotelyCore {
                 }
                 other => CoreError::Db(other),
             })?;
+        // 别人的私有笔记本里的分组等同于不存在：分组 id 不该成为越过笔记本权限的后门
+        if !notebook_visible(&tx, user_id, &notebook_id)? {
+            return Err(CoreError::NotFound(format!("分组不存在: {id}")));
+        }
 
         let new_name = match input.name {
             Some(ref n) => {
@@ -589,32 +845,47 @@ impl MotelyCore {
         })
     }
 
-    /// 删除分组：分组内笔记回到「未分组」而非被一并删除，避免误删数据。
-    pub fn delete_group_for_user(&self, id: &str) -> CoreResult<()> {
+    /// 删除分组：分组内笔记回到笔记本（父级）而非被一并删除，避免误删数据。
+    pub fn delete_group_for_user(&self, user_id: &str, id: &str) -> CoreResult<()> {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let exists: i64 = tx.query_row(
-            "SELECT count(*) FROM note_groups WHERE id = ?1 AND deleted_at IS NULL",
+        let notebook_id: String = match tx.query_row(
+            "SELECT notebook_id FROM note_groups WHERE id = ?1 AND deleted_at IS NULL",
             params![id],
             |r| r.get(0),
-        )?;
-        if exists == 0 {
+        ) {
+            Ok(v) => v,
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                return Err(CoreError::NotFound(format!("分组不存在: {id}")))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // 与改名一致：看不见的笔记本里的分组等同于不存在
+        if !notebook_visible(&tx, user_id, &notebook_id)? {
             return Err(CoreError::NotFound(format!("分组不存在: {id}")));
         }
 
-        // 先摘掉归属，再软删分组；两步在同一事务里保证不会出现悬空 group_id
-        let next_seq: i64 = tx
-            .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM notes", [], |r| {
-                r.get(0)
-            })
-            .unwrap_or(1);
-        tx.execute(
-            "UPDATE notes SET group_id = NULL, sync_seq = ?1, updated_at = ?2
-             WHERE group_id = ?3 AND deleted_at IS NULL",
-            params![next_seq, now, id],
-        )?;
+        // 先摘掉归属，再软删分组；两步在同一事务里保证不会出现悬空 group_id。
+        // 每条笔记各占一个 sync_seq，避免整批共用序号被分页截断后漏同步
+        let note_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM notes WHERE group_id = ?1 AND deleted_at IS NULL ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut note_seq: i64 = tx
+            .query_row("SELECT COALESCE(MAX(sync_seq), 0) FROM notes", [], |r| r.get(0))
+            .unwrap_or(0);
+        for note_id in &note_ids {
+            note_seq += 1;
+            tx.execute(
+                "UPDATE notes SET group_id = NULL, sync_seq = ?1, updated_at = ?2 WHERE id = ?3",
+                params![note_seq, now, note_id],
+            )?;
+        }
 
         let gseq: i64 = tx
             .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
@@ -630,10 +901,19 @@ impl MotelyCore {
     }
 
     /// 批量重排分组顺序（拖拽排序后一次提交）
-    pub fn reorder_groups_for_user(&self, notebook_id: &str, ids: &[String]) -> CoreResult<()> {
+    pub fn reorder_groups_for_user(
+        &self,
+        user_id: &str,
+        notebook_id: &str,
+        ids: &[String],
+    ) -> CoreResult<()> {
         let now = Utc::now().timestamp_millis();
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
+        // 排序同样要先过笔记本可见性，否则拿到分组 id 就能改动别人的私有笔记本
+        if !notebook_visible(&tx, user_id, notebook_id)? {
+            return Err(CoreError::NotFound(format!("笔记本 {notebook_id}")));
+        }
         for (idx, gid) in ids.iter().enumerate() {
             let next_seq: i64 = tx
                 .query_row("SELECT COALESCE(MAX(sync_seq), 0) + 1 FROM note_groups", [], |r| {
@@ -918,13 +1198,10 @@ impl MotelyCore {
         let mut db = self.db.lock().map_err(|_| CoreError::Db(rusqlite::Error::InvalidQuery))?;
         let tx = db.conn_mut().transaction()?;
 
-        let nb_exists: i64 = tx.query_row(
-            "SELECT count(*) FROM notebooks WHERE id = ?1",
-            params![&notebook_id],
-            |r| r.get(0),
-        )?;
-        if nb_exists == 0 {
-            return Err(CoreError::InvalidInput(format!("笔记本不存在: {notebook_id}")));
+        if !notebook_visible(&tx, user_id, &notebook_id)? {
+            return Err(CoreError::InvalidInput(format!(
+                "笔记本不存在或无权访问: {notebook_id}"
+            )));
         }
 
         // 分组必须存在且属于同一笔记本，避免跨笔记本串组
@@ -1173,6 +1450,12 @@ impl MotelyCore {
         if let Some(ref req_nb) = input.notebook_id {
             if req_nb != &cur_nb && owner_id != user_id {
                 return Err(CoreError::Forbidden("仅笔记作者可移动所属笔记本".into()));
+            }
+            // 换到别人看不见的笔记本后，这篇笔记会从作者自己的列表里消失
+            if req_nb != &cur_nb && !notebook_visible(&tx, user_id, req_nb)? {
+                return Err(CoreError::InvalidInput(format!(
+                    "笔记本不存在或无权访问: {req_nb}"
+                )));
             }
         }
 
@@ -1809,7 +2092,7 @@ impl MotelyCore {
             filter_params.push(rusqlite::types::Value::Text(tag.clone()));
         }
         if let Some(nb) = &parsed.notebook {
-            filter_sql.push_str(" AND (n.notebook_id = ? OR EXISTS (SELECT 1 FROM notebooks nb WHERE nb.id = n.notebook_id AND nb.name = ?))");
+            filter_sql.push_str(" AND (n.notebook_id = ? OR EXISTS (SELECT 1 FROM notebooks nb WHERE nb.id = n.notebook_id AND nb.deleted_at IS NULL AND nb.name = ?))");
             filter_params.push(rusqlite::types::Value::Text(nb.clone()));
             filter_params.push(rusqlite::types::Value::Text(nb.clone()));
         }
@@ -2778,10 +3061,43 @@ mod tests {
             .unwrap();
         assert!(moved.group_id.is_none());
 
-        // 删除分组：笔记回落未分组而不是被删除
-        core.delete_group_for_user(&g1.id).unwrap();
+        // 分组里再放两篇，删除分组时它们要各自占用不同的 sync_seq
+        let g1n1 = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                group_id: Some(g1.id.clone()),
+                title: "组内一".into(),
+                body_md: "a".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let g1n2 = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some("work".into()),
+                group_id: Some(g1.id.clone()),
+                title: "组内二".into(),
+                body_md: "b".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 删除分组：组内笔记回到笔记本而不是被删除
+        core.delete_group_for_user(uid, &g1.id).unwrap();
         let after = core.get_note(&grouped.id).unwrap();
         assert!(after.group_id.is_none());
+        let mut seqs = vec![
+            core.get_note(&g1n1.id).unwrap().sync_seq,
+            core.get_note(&g1n2.id).unwrap().sync_seq,
+        ];
+        seqs.sort_unstable();
+        assert_eq!(
+            seqs[0] + 1,
+            seqs[1],
+            "组内笔记应各自递增占用 sync_seq: {seqs:?}"
+        );
+        assert!(core.get_note(&g1n1.id).unwrap().group_id.is_none());
         // 仍能在正常列表里查到，说明只是丢了分组而不是进了回收站
         assert!(core
             .list_notes_for_user(uid, true, None, None, false, None, Some(None))
@@ -2812,7 +3128,7 @@ mod tests {
                 },
             )
             .unwrap();
-        core.reorder_groups_for_user("work", &[gb.id.clone(), ga.id.clone()])
+        core.reorder_groups_for_user(uid, "work", &[gb.id.clone(), ga.id.clone()])
             .unwrap();
         let sorted = core.list_groups_for_user(uid, "work").unwrap();
         let pos = |id: &str| sorted.iter().position(|g| g.id == id).unwrap();
@@ -2931,5 +3247,294 @@ mod tests {
             c_locked.title_hint.unwrap().chars().count(),
             MAX_TITLE_HINT_CHARS
         );
+    }
+
+    #[test]
+    fn notebook_rename_is_per_user_and_falls_back_to_default() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+
+        let owner = OWNER_USER_ID;
+        let member = "member-1";
+
+        // 初始沿用默认名，没有自定义名
+        let initial = core.notebook_for_user(owner, "work").unwrap();
+        assert_eq!(initial.name, "工作");
+        assert!(initial.custom_name.is_none());
+
+        // 改名只写调用者自己的记录，默认名保持不变以便回退
+        let renamed = core
+            .rename_notebook_for_user(owner, "work", Some("  项目  "))
+            .unwrap();
+        assert_eq!(renamed.custom_name.as_deref(), Some("项目"));
+        assert_eq!(renamed.name, "工作");
+        assert!(core.notebook_for_user(member, "work").unwrap().custom_name.is_none());
+
+        // 再次改名覆盖旧值
+        let renamed_again = core
+            .rename_notebook_for_user(owner, "work", Some("项目 A"))
+            .unwrap();
+        assert_eq!(renamed_again.custom_name.as_deref(), Some("项目 A"));
+
+        // 空串 / 纯空白 / None 都回到默认名
+        assert!(core
+            .rename_notebook_for_user(owner, "work", Some("   "))
+            .unwrap()
+            .custom_name
+            .is_none());
+        assert!(core
+            .rename_notebook_for_user(owner, "work", None)
+            .unwrap()
+            .custom_name
+            .is_none());
+
+        // 共享空间与未知 id 不在白名单内
+        assert!(core
+            .rename_notebook_for_user(owner, "family", Some("家"))
+            .is_err());
+        assert!(core
+            .rename_notebook_for_user(owner, "unknown", Some("x"))
+            .is_err());
+
+        // 长度按字符计：超一个字符拒绝，正好卡上限接受
+        let too_long = "长".repeat(MAX_NOTEBOOK_NAME_CHARS + 1);
+        assert!(core
+            .rename_notebook_for_user(owner, "life", Some(&too_long))
+            .is_err());
+        let at_limit = "长".repeat(MAX_NOTEBOOK_NAME_CHARS);
+        let ok = core
+            .rename_notebook_for_user(owner, "life", Some(&at_limit))
+            .unwrap();
+        assert_eq!(
+            ok.custom_name.as_deref().map(|n| n.chars().count()),
+            Some(MAX_NOTEBOOK_NAME_CHARS)
+        );
+
+        // 列表接口要带出自定义名，供侧边栏与 bootstrap 使用
+        let list = core.list_notebooks_for_user(owner).unwrap();
+        assert!(list
+            .iter()
+            .find(|nb| nb.id == "work")
+            .unwrap()
+            .custom_name
+            .is_none());
+        assert_eq!(
+            list.iter()
+                .find(|nb| nb.id == "life")
+                .unwrap()
+                .custom_name
+                .as_deref(),
+            Some(at_limit.as_str())
+        );
+    }
+
+    #[test]
+    fn custom_notebooks_are_private_ordered_and_deletable() {
+        let dir = tempdir().unwrap();
+        let core = MotelyCore::open(dir.path(), None).unwrap();
+        let owner = OWNER_USER_ID;
+        let member = "member-1";
+        let mk = |name: &str| CreateNotebookInput { name: name.into() };
+
+        // 新建：去掉首尾空白，归属创建者，追加到末尾
+        let nb = core.create_notebook_for_user(owner, mk(" 旅行 ")).unwrap();
+        assert_eq!(nb.name, "旅行");
+        assert_eq!(nb.owner_id.as_deref(), Some(owner));
+        let owner_list = core.list_notebooks_for_user(owner).unwrap();
+        assert_eq!(owner_list.last().unwrap().id, nb.id);
+        // 只出现在创建者自己的列表里
+        assert!(!core
+            .list_notebooks_for_user(member)
+            .unwrap()
+            .iter()
+            .any(|n| n.id == nb.id));
+
+        // 同名拒绝；改名后的名字也占位，但只在同一个人的可见范围内
+        assert!(core.create_notebook_for_user(owner, mk("旅行")).is_err());
+        core.rename_notebook_for_user(owner, "work", Some("工作台")).unwrap();
+        assert!(core.create_notebook_for_user(owner, mk("工作台")).is_err());
+        assert!(core.create_notebook_for_user(member, mk("工作台")).is_ok());
+
+        // 改名也不能撞上可见范围内的其他笔记本，但恢复自己的名字不算冲突
+        assert!(core.rename_notebook_for_user(owner, "work", Some("旅行")).is_err());
+        assert!(core.rename_notebook_for_user(owner, "work", Some("生活")).is_err());
+        assert!(core.rename_notebook_for_user(owner, "work", Some("工作")).is_ok());
+
+        // 空名与超长拒绝
+        assert!(core.create_notebook_for_user(owner, mk("   ")).is_err());
+        let too_long = "长".repeat(MAX_NOTEBOOK_NAME_CHARS + 1);
+        assert!(core.create_notebook_for_user(owner, mk(&too_long)).is_err());
+
+        // 组内笔记：删除笔记本后回收到收件箱、分组清空、版本与同步序号递增
+        let group = core
+            .create_group_for_user(
+                owner,
+                CreateGroupInput {
+                    notebook_id: nb.id.clone(),
+                    name: "行程".into(),
+                    sort: None,
+                },
+            )
+            .unwrap();
+        let note = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some(nb.id.clone()),
+                group_id: Some(group.id.clone()),
+                title: "东京五日".into(),
+                body_md: "行程草稿".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+
+        // 私有笔记本：别的成员既不能往里写笔记、建分组，也不能把笔记换进去
+        assert!(core
+            .create_note_for_user(
+                member,
+                false,
+                CreateNoteInput {
+                    notebook_id: Some(nb.id.clone()),
+                    title: "串门".into(),
+                    body_md: "不该写进来".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        assert!(core
+            .create_group_for_user(
+                member,
+                CreateGroupInput {
+                    notebook_id: nb.id.clone(),
+                    name: "偷偷".into(),
+                    sort: None,
+                },
+            )
+            .is_err());
+        let member_note = core
+            .create_note_for_user(
+                member,
+                false,
+                CreateNoteInput {
+                    notebook_id: Some("inbox".into()),
+                    title: "成员的笔记".into(),
+                    body_md: "正文".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(core
+            .update_note_for_user(
+                member,
+                false,
+                &member_note.id,
+                UpdateNoteInput {
+                    notebook_id: Some(nb.id.clone()),
+                    base_version: member_note.version,
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        // 分组列表与 bootstrap 聚合都不下发别人私有笔记本的分组
+        assert!(!core
+            .list_all_groups_for_user(member)
+            .unwrap()
+            .iter()
+            .any(|g| g.notebook_id == nb.id));
+        assert!(core.list_groups_for_user(member, &nb.id).is_err());
+        assert!(core
+            .list_all_groups_for_user(owner)
+            .unwrap()
+            .iter()
+            .any(|g| g.notebook_id == nb.id));
+        // 分组 id 也不能越过笔记本权限：改名、删除、排序都得先看得见那个笔记本
+        assert!(core
+            .update_group_for_user(
+                member,
+                &group.id,
+                UpdateGroupInput {
+                    name: Some("别人改的".into()),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        assert!(core.delete_group_for_user(member, &group.id).is_err());
+        assert!(core
+            .reorder_groups_for_user(member, &nb.id, std::slice::from_ref(&group.id))
+            .is_err());
+        assert_eq!(
+            core.list_groups_for_user(owner, &nb.id).unwrap()[0].name,
+            "行程",
+            "别人的改名请求不该生效"
+        );
+
+        // 内置笔记本不能删；别人的自建笔记本也不能删
+        assert!(core.delete_notebook_for_user(owner, "work").is_err());
+        assert!(core.delete_notebook_for_user(member, &nb.id).is_err());
+
+        // 同一本里放三篇，删除后各自占用不同的 sync_seq：
+        // 共用同一序号时，客户端分页拉取会把同 seq 的剩余行当成已读跳过
+        let extra_a = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some(nb.id.clone()),
+                group_id: Some(group.id.clone()),
+                title: "大阪三日".into(),
+                body_md: "草稿".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let extra_b = core
+            .create_note(CreateNoteInput {
+                notebook_id: Some(nb.id.clone()),
+                group_id: None,
+                title: "京都两日".into(),
+                body_md: "草稿".into(),
+                pinned: false,
+                ..Default::default()
+            })
+            .unwrap();
+
+        core.delete_notebook_for_user(owner, &nb.id).unwrap();
+        let moved = core.get_note(&note.id).unwrap();
+        assert_eq!(moved.notebook_id, "inbox");
+        assert!(moved.group_id.is_none());
+        assert_eq!(moved.version, note.version + 1);
+        let mut seqs = vec![
+            moved.sync_seq,
+            core.get_note(&extra_a.id).unwrap().sync_seq,
+            core.get_note(&extra_b.id).unwrap().sync_seq,
+        ];
+        seqs.sort_unstable();
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "搬回收件箱的笔记应各自占用递增的 sync_seq: {seqs:?}"
+        );
+        assert!(!core
+            .list_notebooks_for_user(owner)
+            .unwrap()
+            .iter()
+            .any(|n| n.id == nb.id));
+        assert!(core
+            .list_all_groups_for_user(owner)
+            .unwrap()
+            .iter()
+            .all(|g| g.notebook_id != nb.id));
+        // 分组以墓碑形式下发，增量同步的客户端才能把本地条目清掉
+        let pull = core.sync_pull_for_user(owner, true, 0, 0, 0, None).unwrap();
+        let tomb = pull
+            .groups
+            .iter()
+            .find(|g| g.notebook_id == nb.id)
+            .expect("分组应作为墓碑下发");
+        assert!(tomb.deleted_at.is_some());
+        // 别人的同步里不该出现这个笔记本的分组（含墓碑）
+        assert!(!core
+            .sync_pull_for_user(member, false, 0, 0, 0, None)
+            .unwrap()
+            .groups
+            .iter()
+            .any(|g| g.notebook_id == nb.id));
+        // 删除后同名可以重建
+        assert!(core.create_notebook_for_user(owner, mk("旅行")).is_ok());
     }
 }

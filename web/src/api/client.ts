@@ -18,6 +18,10 @@ export interface Notebook {
   sort: number;
   note_count: number;
   scope?: 'personal' | 'family' | string;
+  /** 当前用户给这个笔记本起的名字；缺省表示沿用默认名 */
+  custom_name?: string | null;
+  /** 自建笔记本的创建者；缺省表示内置默认笔记本 */
+  owner_id?: string | null;
 }
 
 /** 笔记二级分组，归属某个笔记本；未分组的笔记 group_id 为 null，不落分组实体 */
@@ -1004,6 +1008,23 @@ export const api = {
   audit: () => req<AuditEntry[]>('/api/audit'),
 
   notebooks: () => req<Notebook[]>('/api/notebooks'),
+  /** 新建只属于自己的笔记本，追加到末尾 */
+  createNotebook: (name: string) =>
+    req<Notebook>('/api/notebooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  /** 删除自建笔记本；其中笔记回收到收件箱 */
+  deleteNotebook: (id: string) =>
+    req<void>(`/api/notebooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** 给默认笔记本改名；`null` 或空串表示恢复默认名 */
+  renameNotebook: (id: string, name: string | null) =>
+    req<Notebook>(`/api/notebooks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
   groups: (notebook?: string) => {
     const qs = notebook ? `?notebook=${encodeURIComponent(notebook)}` : '';
     return req<NoteGroup[]>(`/api/groups${qs}`);
@@ -1051,7 +1072,7 @@ export const api = {
     tag?: string;
     pinned?: boolean;
     scope?: 'mine' | 'family';
-    /** 分组过滤：分组 id / 'none' 表示未分组 / 缺省表示不按分组过滤 */
+    /** 分组过滤：分组 id；缺省表示不按分组过滤 */
     group?: string;
   }) => {
     const sp = new URLSearchParams();

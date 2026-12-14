@@ -101,7 +101,13 @@ export function formatDateGlobal(input: number | string | Date): string {
   }
 }
 
-export function notebookLabelGlobal(nb: { id: string; name: string }): string {
+export function notebookLabelGlobal(nb: {
+  id: string;
+  name: string;
+  custom_name?: string | null;
+}): string {
+  const custom = nb.custom_name?.trim();
+  if (custom) return custom;
   switch (nb.id) {
     case 'inbox':
       return tGlobal('nb.inbox');
@@ -248,7 +254,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   );
 
   const notebookLabel = useCallback(
-    (nb: { id: string; name: string }) => {
+    (nb: { id: string; name: string; custom_name?: string | null }) => {
+      const custom = nb.custom_name?.trim();
+      if (custom) return custom;
       switch (nb.id) {
         case 'inbox':
           return t('nb.inbox');

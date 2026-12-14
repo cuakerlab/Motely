@@ -1421,4 +1421,157 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// 笔记本接口走 HTTP 全链路：新建、改名与清空回退、列表下发、删除与内置保护
+    #[tokio::test]
+    async fn notebook_routes_create_rename_list_and_delete() {
+        async fn put_notebook(
+            app: &mut axum::Router,
+            token: &str,
+            id: &str,
+            body: serde_json::Value,
+        ) -> (StatusCode, serde_json::Value) {
+            let req = axum::http::Request::builder()
+                .method("PUT")
+                .uri(format!("/api/notebooks/{id}"))
+                .header("content-type", "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let (st, _h, json) = call_router(app, req).await;
+            (st, json)
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("motely-nb-test-{nanos}-{}", std::process::id()));
+        let core = motely_core::MotelyCore::open(&tmp, None).unwrap();
+        let setup = motely_auth::setup::SetupTokenManager::new();
+        let setup_token = setup.current_or_create();
+        let mut app = crate::router::build_router(core, None, setup, None);
+
+        let finish_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/setup/finish")
+            .header("content-type", "application/json")
+            .header("x-motely-client", "native")
+            .body(axum::body::Body::from(
+                json!({ "token": setup_token, "passphrase": "correct-horse-battery" }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, body) = call_router(&mut app, finish_req).await;
+        assert_eq!(st, StatusCode::OK);
+        let token = body["session_token"].as_str().unwrap().to_string();
+
+        // 改名成功：默认名保留，自定义名单独下发
+        let (st, body) = put_notebook(&mut app, &token, "work", json!({ "name": " 项目 " })).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["custom_name"], "项目");
+        assert_eq!(body["name"], "工作");
+
+        // 列表接口带出自定义名
+        let list_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/notebooks")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, list) = call_router(&mut app, list_req).await;
+        assert_eq!(st, StatusCode::OK);
+        let work = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|nb| nb["id"] == "work")
+            .unwrap();
+        assert_eq!(work["custom_name"], "项目");
+
+        // null 恢复默认名：字段不再下发
+        let (st, body) = put_notebook(&mut app, &token, "work", json!({ "name": null })).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(body.get("custom_name").is_none());
+
+        // 共享空间不在白名单
+        let (st, _body) = put_notebook(&mut app, &token, "family", json!({ "name": "家" })).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 超过 40 个字符拒绝
+        let too_long = "长".repeat(41);
+        let (st, _body) = put_notebook(&mut app, &token, "life", json!({ "name": too_long })).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 新建自建笔记本：201，归属当前用户，排在末尾
+        let create_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/notebooks")
+            .header("content-type", "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::from(json!({ "name": " 旅行 " }).to_string()))
+            .unwrap();
+        let (st, _h, created) = call_router(&mut app, create_req).await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created["name"], "旅行");
+        assert!(created["owner_id"].is_string());
+        let new_id = created["id"].as_str().unwrap().to_string();
+
+        // 同名再次新建被拒
+        let dup_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/notebooks")
+            .header("content-type", "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::from(json!({ "name": "旅行" }).to_string()))
+            .unwrap();
+        let (st, _h, _body) = call_router(&mut app, dup_req).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // 列表末尾就是刚建的笔记本
+        let list_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/notebooks")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, list) = call_router(&mut app, list_req).await;
+        assert_eq!(st, StatusCode::OK);
+        let arr = list.as_array().unwrap();
+        assert_eq!(arr.last().unwrap()["id"], new_id.as_str());
+
+        // 内置笔记本不可删；自建的可删且返回 204
+        let del_builtin = axum::http::Request::builder()
+            .method("DELETE")
+            .uri("/api/notebooks/work")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, _body) = call_router(&mut app, del_builtin).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        let del_req = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/notebooks/{new_id}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, _body) = call_router(&mut app, del_req).await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+
+        let list_after = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/notebooks")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, list) = call_router(&mut app, list_after).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(!list
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|nb| nb["id"] == new_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

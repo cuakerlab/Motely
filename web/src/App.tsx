@@ -15,6 +15,7 @@ import {
   Lock,
   Menu,
   Moon,
+  MoreHorizontal,
   PanelLeft,
   Paperclip,
   Pin,
@@ -165,7 +166,7 @@ type FilterState =
   | { type: 'all' }
   | { type: 'pinned' }
   | { type: 'nb'; value: string }
-  /** 二级分组筛选；value 为 'none' 表示该笔记本下未分组的笔记 */
+  /** 二级分组筛选；`notebook` 为父级笔记本，分组被删时标题用它兜底 */
   | { type: 'group'; value: string; notebook: string }
   | { type: 'tag'; value: string }
   | { type: 'trash' }
@@ -184,6 +185,9 @@ const SAFE_IMAGE_MIMES = new Set([
 // 慢请求超过该阈值再展示骨架屏，快请求与缓存命中直接秒开不闪烁
 const NOTE_SKELETON_DELAY_MS = 120;
 const NOTE_MEM_CACHE_MAX = 120;
+
+// 与后端 motely_core::MAX_NOTEBOOK_NAME_CHARS 对齐
+const MAX_NOTEBOOK_NAME_CHARS = 40;
 
 function fmtTime(ms: number): string {
   const diff = Date.now() - ms;
@@ -781,8 +785,7 @@ export function App() {
         const filtered = cachedList.filter((n) => {
           if (f.type === 'nb') return n.notebook_id === f.value;
           if (f.type === 'group') {
-            if (n.notebook_id !== f.notebook) return false;
-            return f.value === 'none' ? !n.group_id : n.group_id === f.value;
+            return n.notebook_id === f.notebook && n.group_id === f.value;
           }
           if (f.type === 'pinned') return n.pinned;
           if (f.type === 'tag') return n.tags.includes(f.value);
@@ -1579,15 +1582,14 @@ export function App() {
       void persistNote(title, body, activeNote);
     }
 
-    // 在分组视图下新建笔记时，笔记直接落到当前分组；「未分组」视图则不带分组
+    // 在分组视图下新建笔记时，笔记直接落到当前分组；笔记本视图与全部视图则不带分组
     const nb =
       filter.type === 'nb'
         ? filter.value
         : filter.type === 'group'
           ? filter.notebook
           : 'inbox';
-    const draftGroupId =
-      filter.type === 'group' && filter.value !== 'none' ? filter.value : null;
+    const draftGroupId = filter.type === 'group' ? filter.value : null;
     const defaultVisibility = nb === 'family' ? 'family_edit' : 'private';
     const nextFilter: FilterState =
       filter.type === 'trash' ||
@@ -2080,6 +2082,14 @@ export function App() {
     { mode: 'create'; notebookId: string } | { mode: 'rename'; group: NoteGroup } | null
   >(null);
   const [groupDeleteTarget, setGroupDeleteTarget] = useState<NoteGroup | null>(null);
+  // 笔记本行右侧菜单：同一时刻只开一个
+  const [nbMenuFor, setNbMenuFor] = useState<string | null>(null);
+  const nbMenuRef = useRef<HTMLDivElement | null>(null);
+  // 待改名的笔记本
+  const [nbNameModal, setNbNameModal] = useState<Notebook | null>(null);
+  // 新建笔记本弹窗 / 删除确认
+  const [nbCreateOpen, setNbCreateOpen] = useState(false);
+  const [nbDeleteTarget, setNbDeleteTarget] = useState<Notebook | null>(null);
   // 私密笔记标题线索：待设置线索的目标笔记
   const [titleHintTarget, setTitleHintTarget] = useState<NoteSummary | null>(null);
 
@@ -2125,6 +2135,120 @@ export function App() {
       return groups;
     }
   }, [groups]);
+
+  // 点空白处收起笔记本菜单（只在菜单打开时挂监听）
+  useEffect(() => {
+    if (!nbMenuFor) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (nbMenuRef.current && !nbMenuRef.current.contains(e.target as Node)) setNbMenuFor(null);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [nbMenuFor]);
+
+  /** 打开笔记本改名弹窗；离线时只提示不动弹窗 */
+  const handleRenameNotebook = (nb: Notebook) => {
+    if (!online) {
+      toast(t('app.nbOffline'));
+      return;
+    }
+    setNbNameModal(nb);
+  };
+
+  /** 清除自定义名，回到默认名 */
+  const resetNotebookName = async (nb: Notebook) => {
+    if (!online) {
+      toast(t('app.nbOffline'));
+      return;
+    }
+    try {
+      await api.renameNotebook(nb.id, null);
+      await loadSidebarAndList(filter);
+      toast(t('app.nbNameReset'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.nbRenameFailed'));
+    }
+  };
+
+  const submitNotebookRename = async (name: string) => {
+    if (!nbNameModal) return;
+    const target = nbNameModal;
+    const trimmed = name.trim();
+    if (notebookNameTaken(trimmed, target.id)) {
+      toast(t('app.nbNameTaken', { name: trimmed }));
+      return;
+    }
+    try {
+      await api.renameNotebook(target.id, name);
+      setNbNameModal(null);
+      await loadSidebarAndList(filter);
+      toast(t('app.nbRenamed'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.nbRenameFailed'));
+    }
+  };
+
+  /** 侧边栏里是否已有同名笔记本（比较的是当前语言下显示的名字） */
+  const notebookNameTaken = (name: string, exceptId?: string) =>
+    notebooks.some((nb) => nb.id !== exceptId && notebookLabel(nb) === name);
+
+  /** 新建笔记本：建完直接切过去 */
+  const submitCreateNotebook = async (name: string) => {
+    if (!online) {
+      toast(t('app.nbOffline'));
+      return;
+    }
+    const trimmed = name.trim();
+    if (notebookNameTaken(trimmed)) {
+      toast(t('app.nbNameTaken', { name: trimmed }));
+      return;
+    }
+    try {
+      const created = await api.createNotebook(name);
+      setNbCreateOpen(false);
+      // selectSidebarFilter 会带新筛选条件刷新侧边栏与列表，不必再单独拉一次
+      selectSidebarFilter({ type: 'nb', value: created.id });
+      toast(t('app.nbCreated'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.nbCreateFailed'));
+    }
+  };
+
+  /** 删除自建笔记本：先确认，删完把视图挪回收件箱 */
+  const requestDeleteNotebook = (nb: Notebook) => {
+    if (!online) {
+      toast(t('app.nbOffline'));
+      return;
+    }
+    setNbDeleteTarget(nb);
+  };
+
+  const confirmDeleteNotebook = async () => {
+    const target = nbDeleteTarget;
+    if (!target) return;
+    try {
+      await api.deleteNotebook(target.id);
+      setNbDeleteTarget(null);
+      // 服务端把笔记回收到收件箱：本地草稿跟着改归属，当前打开的笔记一并换本
+      draftRegistryRef.current.detachNotebook(target.id);
+      setActiveNote((cur) =>
+        cur && cur.notebook_id === target.id
+          ? { ...cur, notebook_id: 'inbox', group_id: null }
+          : cur,
+      );
+      const wasActive =
+        (filter.type === 'nb' && filter.value === target.id) ||
+        (filter.type === 'group' && filter.notebook === target.id);
+      if (wasActive) {
+        selectSidebarFilter({ type: 'nb', value: 'inbox' });
+      } else {
+        await loadSidebarAndList(filter);
+      }
+      toast(t('app.nbDeleted'));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : t('app.nbDeleteFailed'));
+    }
+  };
 
   const handleCreateGroup = async (notebookId: string) => {
     if (!online) {
@@ -3310,6 +3434,31 @@ export function App() {
           onClose={() => setGroupModal(null)}
         />
       )}
+      {nbCreateOpen && (
+        <GroupNameModal
+          title={t('app.nbNewTitle')}
+          maxLength={MAX_NOTEBOOK_NAME_CHARS}
+          tooLongText={t('app.nbNameTooLong')}
+          placeholder={t('app.nbNamePlaceholder')}
+          eyebrow="// NOTEBOOK"
+          onSubmit={(name) => void submitCreateNotebook(name)}
+          onClose={() => setNbCreateOpen(false)}
+        />
+      )}
+      {nbNameModal && (
+        <GroupNameModal
+          title={t('app.nbRenameTitle')}
+          initial={
+            nbNameModal.owner_id ? notebookLabel(nbNameModal) : nbNameModal.custom_name || ''
+          }
+          maxLength={MAX_NOTEBOOK_NAME_CHARS}
+          tooLongText={t('app.nbNameTooLong')}
+          placeholder={t('app.nbNamePlaceholder')}
+          eyebrow="// NOTEBOOK"
+          onSubmit={(name) => void submitNotebookRename(name)}
+          onClose={() => setNbNameModal(null)}
+        />
+      )}
       {groupDeleteTarget && (
         <div className="modal-bg" onClick={() => setGroupDeleteTarget(null)}>
           <div
@@ -3333,6 +3482,34 @@ export function App() {
               </button>
               <button type="button" className="btn-red" onClick={() => void confirmDeleteGroup()}>
                 {t('app.groupDelete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {nbDeleteTarget && (
+        <div className="modal-bg" onClick={() => setNbDeleteTarget(null)}>
+          <div
+            className="modal"
+            style={{ width: 'min(430px, 100%)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="k-label">// NOTEBOOK</div>
+              <button type="button" className="icon-btn" onClick={() => setNbDeleteTarget(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <h3 style={{ marginTop: 6 }}>{t('app.nbDelete')}</h3>
+            <p className="modal-sub">
+              {t('app.nbDeleteConfirm', { name: notebookLabel(nbDeleteTarget) })}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 }}>
+              <button type="button" className="btn-ghost" onClick={() => setNbDeleteTarget(null)}>
+                {t('app.groupCancel')}
+              </button>
+              <button type="button" className="btn-red" onClick={() => void confirmDeleteNotebook()}>
+                {t('app.nbDelete')}
               </button>
             </div>
           </div>
@@ -3487,9 +3664,12 @@ export function App() {
                   ? `#${filter.value}`
                   : filter.type === 'group'
                     ? (() => {
-                        if (filter.value === 'none') return t('app.groupUngrouped');
+                        // 分组被删（例如另一台设备删掉）后 filter 可能还指着它：
+                        // 标题回退到所属笔记本，组内笔记此刻也确实回到了那个笔记本
                         const g = groups.find((x) => x.id === filter.value);
-                        return g ? g.name : t('app.groupUngrouped');
+                        if (g) return g.name;
+                        const nb = notebooks.find((b) => b.id === filter.notebook);
+                        return nb ? notebookLabel(nb) : filter.value;
                       })()
                     : (() => {
                         const found = notebooks.find((b) => b.id === filter.value);
@@ -3615,27 +3795,116 @@ export function App() {
           )}
         </button>
 
-        <div className="sb-label">{t('app.secNotebooks')}</div>
+        <div className="sb-label-row">
+          <div className="sb-label">{t('app.secNotebooks')}</div>
+          <button
+            className="sb-icon-btn sb-nb-new"
+            title={t('app.nbNew')}
+            aria-label={t('app.nbNew')}
+            onClick={() => {
+              if (!online) {
+                toast(t('app.nbOffline'));
+                return;
+              }
+              setNbCreateOpen(true);
+            }}
+          >
+            <Plus size={13} />
+          </button>
+        </div>
         {notebooks.map((nb) => {
           const nbActive =
             (filter.type === 'nb' && filter.value === nb.id) ||
             (filter.type === 'group' && filter.notebook === nb.id);
+          const nbMenuOpen = nbMenuFor === nb.id;
+          const nbCanRename = nb.scope !== 'family';
+          const nbCanDelete = Boolean(nb.owner_id) && nb.owner_id === currentUserId;
           return (
             <div key={nb.id} className="sb-nb-block">
-              <button
-                className={`nav-item${nbActive ? ' on' : ''}`}
-                onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
+              {/* 菜单挂在行内：判断「点到外面」以整行为界，点菜单自己不算外面 */}
+              <div
+                className={`sb-nb-row${nbMenuOpen ? ' menu-open' : ''}`}
+                ref={nbMenuOpen ? nbMenuRef : undefined}
               >
-                {nb.id === 'inbox' ? (
-                  <Inbox size={15} />
-                ) : nb.id === 'family' ? (
-                  <Users size={15} style={{ color: 'var(--red)' }} />
-                ) : (
-                  <Book size={15} />
-                )}
-                {notebookLabel(nb)}
-                <span className="count">{nb.note_count}</span>
-              </button>
+                <button
+                  className={`nav-item${nbActive ? ' on' : ''}`}
+                  onClick={() => selectSidebarFilter({ type: 'nb', value: nb.id })}
+                >
+                  {nb.id === 'inbox' ? (
+                    <Inbox size={15} />
+                  ) : nb.id === 'family' ? (
+                    <Users size={15} style={{ color: 'var(--red)' }} />
+                  ) : (
+                    <Book size={15} />
+                  )}
+                  {notebookLabel(nb)}
+                  <span className="count">{nb.note_count}</span>
+                </button>
+                <div className="sb-nb-actions">
+                  <button
+                    className="sb-icon-btn sb-nb-add"
+                    title={t('app.groupNew')}
+                    aria-label={t('app.groupNew')}
+                    onClick={() => void handleCreateGroup(nb.id)}
+                  >
+                    <Plus size={14} />
+                  </button>
+                  <div className="sb-group-more">
+                    <button
+                      className="sb-icon-btn sb-nb-more"
+                      title={t('app.nbMenu')}
+                      aria-label={t('app.nbMenu')}
+                      data-open={nbMenuOpen ? 'true' : undefined}
+                      onClick={() => setNbMenuFor((cur) => (cur === nb.id ? null : nb.id))}
+                    >
+                      <MoreHorizontal size={14} />
+                    </button>
+                    {nbMenuOpen && (
+                      <div className="sb-group-menu">
+                        <button
+                          onClick={() => {
+                            setNbMenuFor(null);
+                            void handleCreateGroup(nb.id);
+                          }}
+                        >
+                          {t('app.groupNew')}
+                        </button>
+                        {nbCanRename && (
+                          <button
+                            onClick={() => {
+                              setNbMenuFor(null);
+                              handleRenameNotebook(nb);
+                            }}
+                          >
+                            {t('app.nbRename')}
+                          </button>
+                        )}
+                        {nbCanRename && nb.custom_name?.trim() ? (
+                          <button
+                            onClick={() => {
+                              setNbMenuFor(null);
+                              void resetNotebookName(nb);
+                            }}
+                          >
+                            {t('app.nbRenameReset')}
+                          </button>
+                        ) : null}
+                        {nbCanDelete && (
+                          <button
+                            className="danger"
+                            onClick={() => {
+                              setNbMenuFor(null);
+                              requestDeleteNotebook(nb);
+                            }}
+                          >
+                            {t('app.nbDelete')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
               {nbActive && (
                 <GroupTree
                   notebooks={notebooks}
@@ -3646,7 +3915,6 @@ export function App() {
                   onSelectGroup={(nbId, groupKey) =>
                     selectSidebarFilter({ type: 'group', value: groupKey, notebook: nbId })
                   }
-                  onCreateGroup={(nbId) => void handleCreateGroup(nbId)}
                   onRenameGroup={(g) => void handleRenameGroup(g)}
                   onDeleteGroup={(g) => void handleDeleteGroup(g)}
                   onToggleCollapse={(g, collapsed) => void handleToggleGroupCollapse(g, collapsed)}
