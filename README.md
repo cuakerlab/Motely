@@ -504,7 +504,7 @@ cargo test --workspace
 cd apps/client/src-tauri && cargo test
 ```
 
-- 预览桌面客户端开发态：`cd apps/client && npm run dev:mac`（打包 macOS 安装包：`npm run build:mac`）。
+- 预览桌面客户端开发态：`cd apps/client && npm run dev:mac`（本机打包 macOS：先 `npm run build:mac` 出 `.app`，再 `npm run build:dmg` 出 DMG）。
 - 若自配反代，参考 [deploy/Caddyfile.example](deploy/Caddyfile.example) 与 [deploy/nginx.conf.example](deploy/nginx.conf.example)；当请求头包含 `X-Forwarded-Proto: https` 时，会话 Cookie 会自动附加 `Secure` 属性。
 
 ---
