@@ -23,6 +23,19 @@ BUNDLE="space.aiepoch.motely"
 HAP_DIR="${HARMONY_DIR}/entry/build/default/outputs/default"
 HAP="${HAP_DIR}/entry-default-signed.hap"
 UNSIGNED_HAP="${HAP_DIR}/entry-default-unsigned.hap"
+BUILD_PROFILE="${HARMONY_DIR}/build-profile.json5"
+SIGNING_LOCAL="${HARMONY_DIR}/signing.local.json5"
+
+# 仓库里的 build-profile.json5 不带签名材料。本机若放了 signing.local.json5，
+# 构建时临时套用其 signingConfigs，构建完立刻还原，保证仓库里始终没有凭据。
+PROFILE_BACKUP=""
+restore_build_profile() {
+  if [[ -n "${PROFILE_BACKUP}" && -f "${PROFILE_BACKUP}" ]]; then
+    mv -f "${PROFILE_BACKUP}" "${BUILD_PROFILE}"
+    PROFILE_BACKUP=""
+  fi
+}
+trap restore_build_profile EXIT
 
 SYNC_WEB=0
 BUILD_ONLY=0
@@ -47,7 +60,46 @@ fi
 
 echo "==> 构建 HAP ..."
 cd "${HARMONY_DIR}"
+if [[ -f "${SIGNING_LOCAL}" ]]; then
+  echo "==> 套用本机签名配置（${SIGNING_LOCAL}，已 gitignore）"
+  PROFILE_BACKUP="$(mktemp)"
+  cp "${BUILD_PROFILE}" "${PROFILE_BACKUP}"
+  python3 - "${BUILD_PROFILE}" "${SIGNING_LOCAL}" <<'PY'
+import re, sys
+bp, sl = sys.argv[1], sys.argv[2]
+src = open(bp, encoding='utf-8').read()
+local = open(sl, encoding='utf-8').read()
+m = re.search(r'"signingConfigs"\s*:\s*\[.*?\]', local, re.S)
+if not m:
+    sys.exit('signing.local.json5 里没有 signingConfigs 数组')
+block = m.group(0)
+# 1) 填入 signingConfigs
+new, n = re.subn(r'"signingConfigs"\s*:\s*\[[^\]]*\]', lambda _m: block, src, count=1, flags=re.S)
+if n == 0:
+    sys.exit('build-profile.json5 里找不到 signingConfigs 字段')
+# 2) 取第一个签名配置名
+name = re.search(r'"name"\s*:\s*"([^"]+)"', block)
+if not name:
+    sys.exit('signing.local.json5 里第一个签名配置缺少 name')
+signing_name = name.group(1)
+# 3) 给产品块补上 "signingConfig" 引用，否则 hvigor 不会执行签名
+products = re.search(r'"products"\s*:\s*\[', new)
+if not products:
+    sys.exit('build-profile.json5 里找不到 products')
+head = new[:products.end()]
+tail = new[products.end():]
+if '"signingConfig"' not in tail.split(']')[0]:
+    tail, k = re.subn(r'("name"\s*:\s*"[^"]+"\s*,)',
+                      lambda mm: mm.group(1) + f'\n        "signingConfig": "{signing_name}",',
+                      tail, count=1)
+    if k == 0:
+        sys.exit('无法在 products 里定位 name 字段')
+new = head + tail
+open(bp, 'w', encoding='utf-8').write(new)
+PY
+fi
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+restore_build_profile
 
 if [[ ! -f "${HAP}" && -f "${UNSIGNED_HAP}" ]]; then
   HAP="${UNSIGNED_HAP}"
@@ -60,8 +112,20 @@ if [[ ! -f "${HAP}" ]]; then
 fi
 
 # 打印签名有效期，避免装完才发现包已过期
-PROFILE="$(ls "${HOME}/.ohos/config/"*"${BUNDLE}"*".p7b" 2>/dev/null | head -1 || true)"
-if [[ -z "${PROFILE}" ]]; then
+PROFILE=""
+if [[ -f "${SIGNING_LOCAL}" ]]; then
+  PROFILE="$(python3 - "${SIGNING_LOCAL}" <<'PY' 2>/dev/null || true
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+m = re.search(r'"profile"\s*:\s*"([^"]+)"', s)
+print(m.group(1) if m else '')
+PY
+)"
+fi
+if [[ -z "${PROFILE}" || ! -f "${PROFILE}" ]]; then
+  PROFILE="$(ls "${HOME}/.ohos/config/"*"${BUNDLE}"*".p7b" 2>/dev/null | head -1 || true)"
+fi
+if [[ -z "${PROFILE}" || ! -f "${PROFILE}" ]]; then
   PROFILE="$(ls -t "${HOME}/.ohos/config/"*.p7b 2>/dev/null | head -1 || true)"
 fi
 if [[ -n "${PROFILE}" ]]; then

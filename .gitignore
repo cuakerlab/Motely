@@ -33,6 +33,8 @@ apps/harmony/**/build/
 apps/harmony/oh_modules/
 apps/harmony/**/oh_modules/
 apps/harmony/local.properties
+# 本机签名材料（.p12 / .p7b / 证书密码），仅本机使用，不入库
+apps/harmony/signing.local.json5
 apps/harmony/.idea/
 apps/harmony/entry/src/main/resources/rawfile/web/
 

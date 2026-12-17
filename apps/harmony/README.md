@@ -63,6 +63,10 @@ cd /path/to/Motely
 脚本会自动完成：定位 DevEco Studio 工具链 → 编译签名 HAP → 打印当前签名到期时间 → 用 `hdc` 安装到已连接设备并拉起应用。
 产物位于 `apps/harmony/entry/build/default/outputs/default/entry-default-signed.hap`。
 
+> 若本机存在 `apps/harmony/signing.local.json5`，脚本会在构建前临时把其中的签名配置套进
+> `build-profile.json5`（并给产品块补上 `signingConfig` 引用），构建结束立即还原。
+> 这样命令行产出的就是**已签名** HAP，同时仓库里始终不含任何凭据。
+
 ### 3. 命令行编译未签名调试包（HAP）
 
 以 macOS 默认安装的 DevEco Studio 工具链为例：
@@ -107,25 +111,29 @@ DevEco Studio 自动生成的**调试签名**由两部分组成：
 1. 注册 [AppGallery Connect](https://developer.huawei.com/consumer/cn/service/josp/agc/index.html) 个人开发者账号并完成实名认证；
 2. 在「我的应用 → 应用管理 → 证书管理」中创建**发布证书**（下载 `.cer` 与 `.p12`）；
 3. 在「版本管理 → 描述文件」中创建**发布描述文件**（`.p7b`），绑定目标设备 UDID，类型选「预览」或「正式」；
-4. 将两份凭据填入 `apps/harmony/build-profile.json5` 的 `signingConfigs`：
+4. 将两份凭据填进本机私有的 `apps/harmony/signing.local.json5`（该文件已被 `.gitignore` 忽略，**不要提交**）：
 
 ```json5
 {
-  "name": "default",
-  "type": "HarmonyOS",
-  "material": {
-    "certpath": "/path/to/release.cer",
-    "keyAlias": "releaseKey",
-    "keyPassword": "<p12 密码>",
-    "profile": "/path/to/release.p7b",
-    "signAlg": "SHA256withECDSA",
-    "storeFile": "/path/to/release.p12",
-    "storePassword": "<p12 密码>"
-  }
+  "signingConfigs": [
+    {
+      "name": "default",
+      "type": "HarmonyOS",
+      "material": {
+        "certpath": "/path/to/release.cer",
+        "keyAlias": "releaseKey",
+        "keyPassword": "<p12 密码>",
+        "profile": "/path/to/release.p7b",
+        "signAlg": "SHA256withECDSA",
+        "storeFile": "/path/to/release.p12",
+        "storePassword": "<p12 密码>"
+      }
+    }
+  ]
 }
 ```
 
-5. 重新执行 `./apps/harmony/scripts/build-install.sh`。
+5. 重新执行 `./apps/harmony/scripts/build-install.sh`，脚本会自动套用该配置并打出签名包。
 
 发布描述文件有效期最长可达 **3 年**，期间可直接覆盖安装升级，**不需要上架、不需要审核**。
 若使用发布证书签名，设备也可以**关闭开发者模式**正常运行。
