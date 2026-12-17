@@ -58,6 +58,70 @@ if [[ "${SYNC_WEB}" -eq 1 ]]; then
   "${SCRIPT_DIR}/sync-web.sh"
 fi
 
+# ---- 签名描述文件有效期 ----
+# 调试描述文件约 30 天到期。过期后打出来的包装不上机，手机上已装的应用也会打不开，
+# 所以在构建前就要拦住，不要等装完才发现。
+resolve_profile() {
+  local p=""
+  if [[ -f "${SIGNING_LOCAL}" ]]; then
+    p="$(python3 - "${SIGNING_LOCAL}" <<'PY' 2>/dev/null || true
+import re, sys
+s = open(sys.argv[1], encoding='utf-8').read()
+m = re.search(r'"profile"\s*:\s*"([^"]+)"', s)
+print(m.group(1) if m else '')
+PY
+)"
+  fi
+  if [[ -z "${p}" || ! -f "${p}" ]]; then
+    p="$(ls "${HOME}/.ohos/config/"*"${BUNDLE}"*".p7b" 2>/dev/null | head -1 || true)"
+  fi
+  if [[ -z "${p}" || ! -f "${p}" ]]; then
+    p="$(ls -t "${HOME}/.ohos/config/"*.p7b 2>/dev/null | head -1 || true)"
+  fi
+  printf '%s' "${p}"
+}
+
+# 输出描述文件的 not-after（epoch 秒）；取不到则输出空
+profile_expiry_epoch() {
+  local p="$1"
+  [[ -n "${p}" && -f "${p}" ]] || return 0
+  python3 - "${p}" <<'PY' 2>/dev/null || true
+import json, re, subprocess, sys
+out = subprocess.run(['openssl', 'pkcs7', '-inform', 'DER', '-in', sys.argv[1], '-print', '-noout'],
+                     capture_output=True, text=True).stdout
+m = re.search(r'd\.data:(.*)', out, re.S)
+if not m:
+    raise SystemExit(0)
+hexs = []
+for line in m.group(1).split('\n'):
+    # 行格式： "  0000 - 7b 22 ... 6f-6e 2d 6e 61 6d 65 22   {"version-name""
+    # 十六进制列与 ASCII 列之间用 2 个以上空格分隔，'-' 是列内折行标记
+    mm = re.match(r'^\s*[0-9a-f]{4}\s*-\s*(.*)$', line)
+    if mm:
+        hexs.append(re.sub(r'[^0-9a-f]', '', re.split(r'\s{2,}', mm.group(1))[0]))
+raw = bytes.fromhex(''.join(hexs)).decode('utf-8', 'ignore')
+d = json.JSONDecoder().raw_decode(raw.lstrip())[0]
+print(int(d.get('validity', {}).get('not-after', 0)))
+PY
+}
+
+PROFILE="$(resolve_profile)"
+EXPIRY_EPOCH="$(profile_expiry_epoch "${PROFILE}")"
+if [[ -n "${EXPIRY_EPOCH}" && "${EXPIRY_EPOCH}" -gt 0 ]]; then
+  NOW_EPOCH="$(date +%s)"
+  if [[ "${EXPIRY_EPOCH}" -le "${NOW_EPOCH}" ]]; then
+    echo "✗ 签名描述文件已于 $(date -r "${EXPIRY_EPOCH}" '+%Y-%m-%d %H:%M') 过期，已中止打包。" >&2
+    echo "  过期包装不上机，手机上已装的应用也会因签名失效而无法启动。" >&2
+    echo "  请先在 DevEco Studio 重新自动签名（或改用发布证书），并更新 ${SIGNING_LOCAL}。" >&2
+    exit 1
+  fi
+  REMAIN_H=$(( (EXPIRY_EPOCH - NOW_EPOCH) / 3600 ))
+  if [[ "${REMAIN_H}" -lt 48 ]]; then
+    echo "⚠️  签名描述文件将于 $(date -r "${EXPIRY_EPOCH}" '+%Y-%m-%d %H:%M') 到期（还剩约 ${REMAIN_H} 小时）"
+    echo "    到期后手机上已装的 ${BUNDLE} 将无法启动或更新，务必在此之前完成安装。"
+  fi
+fi
+
 echo "==> 构建 HAP ..."
 cd "${HARMONY_DIR}"
 if [[ -f "${SIGNING_LOCAL}" ]]; then
@@ -112,47 +176,9 @@ if [[ ! -f "${HAP}" ]]; then
 fi
 
 # 打印签名有效期，避免装完才发现包已过期
-PROFILE=""
-if [[ -f "${SIGNING_LOCAL}" ]]; then
-  PROFILE="$(python3 - "${SIGNING_LOCAL}" <<'PY' 2>/dev/null || true
-import re, sys
-s = open(sys.argv[1], encoding='utf-8').read()
-m = re.search(r'"profile"\s*:\s*"([^"]+)"', s)
-print(m.group(1) if m else '')
-PY
-)"
-fi
-if [[ -z "${PROFILE}" || ! -f "${PROFILE}" ]]; then
-  PROFILE="$(ls "${HOME}/.ohos/config/"*"${BUNDLE}"*".p7b" 2>/dev/null | head -1 || true)"
-fi
-if [[ -z "${PROFILE}" || ! -f "${PROFILE}" ]]; then
-  PROFILE="$(ls -t "${HOME}/.ohos/config/"*.p7b 2>/dev/null | head -1 || true)"
-fi
-if [[ -n "${PROFILE}" ]]; then
-  EXPIRY="$(python3 - "${PROFILE}" <<'PY' 2>/dev/null || true
-import json, re, subprocess, sys, datetime
-out = subprocess.run(['openssl', 'pkcs7', '-inform', 'DER', '-in', sys.argv[1], '-print', '-noout'],
-                     capture_output=True, text=True).stdout
-m = re.search(r'd\.data:(.*)', out, re.S)
-if not m:
-    raise SystemExit(0)
-hexs = []
-for line in m.group(1).split('\n'):
-    # 行格式： "  0000 - 7b 22 ... 6f-6e 2d 6e 61 6d 65 22   {"version-name""
-    # 十六进制列与 ASCII 列之间用 2 个以上空格分隔，'-' 是列内折行标记
-    mm = re.match(r'^\s*[0-9a-f]{4}\s*-\s*(.*)$', line)
-    if mm:
-        hexs.append(re.sub(r'[^0-9a-f]', '', re.split(r'\s{2,}', mm.group(1))[0]))
-raw = bytes.fromhex(''.join(hexs)).decode('utf-8', 'ignore')
-d = json.JSONDecoder().raw_decode(raw.lstrip())[0]
-v = d.get('validity', {})
-print(datetime.datetime.fromtimestamp(int(v['not-after'])).strftime('%Y-%m-%d %H:%M'))
-PY
-)"
-  if [[ -n "${EXPIRY}" ]]; then
-    echo "==> 签名描述文件到期时间: ${EXPIRY}"
-    echo "    (调试签名有效期约 30 天；到期后需在 DevEco Studio 重新自动签名并重装)"
-  fi
+if [[ -n "${PROFILE}" && -n "${EXPIRY_EPOCH}" && "${EXPIRY_EPOCH}" -gt 0 ]]; then
+  echo "==> 签名描述文件到期时间: $(date -r "${EXPIRY_EPOCH}" '+%Y-%m-%d %H:%M')"
+  echo "    (调试签名有效期约 30 天；到期后需在 DevEco Studio 重新自动签名并重装)"
 fi
 
 if [[ "${BUILD_ONLY}" -eq 1 ]]; then
