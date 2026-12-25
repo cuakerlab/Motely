@@ -1086,6 +1086,7 @@ mod tests {
             core,
             setup_tokens: SetupTokenManager::new(),
             rate_limiter: LoginRateLimiter::new(),
+            captcha: crate::captcha::CaptchaManager::new(),
             pairing: PairingManager::new(),
             pending_totp: Default::default(),
             public_domain: Some("notes.example.com".to_string()),

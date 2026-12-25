@@ -16,6 +16,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::captcha::CaptchaManager;
 use crate::middleware::AuthedSession;
 
 use motely_auth::pairing::PairingManager;
@@ -32,6 +33,7 @@ pub struct AppState {
     pub core: MotelyCore,
     pub setup_tokens: SetupTokenManager,
     pub rate_limiter: LoginRateLimiter,
+    pub captcha: CaptchaManager,
     pub pairing: PairingManager,
     pub pending_totp: auth::PendingTotp,
     pub public_domain: Option<String>,

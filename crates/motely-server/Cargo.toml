@@ -9,6 +9,7 @@ bytes = "1"
 chrono.workspace = true
 futures-core = "0.3"
 hex.workspace = true
+image.workspace = true
 motely-auth = { path = "../motely-auth" }
 motely-core = { path = "../motely-core" }
 rand.workspace = true

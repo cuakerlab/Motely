@@ -70,6 +70,14 @@ export const enUS: Record<MessageKey, string> = {
   'auth.recoveryDesc': 'Each recovery code can only be used once. Consider rotating your passphrase and reviewing devices afterward.',
   'auth.recoveryCode': 'Recovery Code',
   'auth.verifyRecoveryCode': 'Verify Recovery Code',
+  'auth.captchaTitle': 'Human Verification',
+  'auth.captchaRefresh': 'Refresh puzzle',
+  'auth.captchaSlideHint': 'Drag slider right to fit the puzzle',
+  'auth.captchaChecking': 'Verifying gesture…',
+  'auth.captchaVerified': 'Verification passed',
+  'auth.captchaVerifyFailed': 'Misaligned or invalid gesture, refreshed',
+  'auth.captchaLoadFailed': 'Failed to load puzzle, click refresh',
+  'auth.captchaRequired': 'Please complete the slider verification first',
 
   // SetupView
   'setup.verifyFailed': 'Token verification failed',

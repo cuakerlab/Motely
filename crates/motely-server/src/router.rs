@@ -15,6 +15,7 @@ use motely_auth::ratelimit::LoginRateLimiter;
 use motely_auth::setup::SetupTokenManager;
 use motely_core::MotelyCore;
 
+use crate::captcha::CaptchaManager;
 use crate::middleware::{require_auth, security_headers};
 use crate::routes::{self, auth, drop, family, mcp, ops, share, updates, vault, AppState};
 
@@ -28,6 +29,7 @@ pub fn build_router(
         core,
         setup_tokens,
         rate_limiter: LoginRateLimiter::new(),
+        captcha: CaptchaManager::new(),
         pairing: PairingManager::new(),
         pending_totp: Default::default(),
         public_domain,
@@ -41,6 +43,8 @@ pub fn build_router(
     let public_api = Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/auth/status", get(auth::auth_status))
+        .route("/api/auth/captcha", get(auth::issue_captcha))
+        .route("/api/auth/captcha/verify", post(auth::verify_captcha))
         .route("/api/setup/verify-token", post(auth::setup_verify_token))
         .route("/api/setup/finish", post(auth::setup_finish))
         .route("/api/auth/passphrase", post(auth::login_passphrase))

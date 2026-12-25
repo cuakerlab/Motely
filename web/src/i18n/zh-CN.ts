@@ -68,6 +68,14 @@ export const zhCN = {
   'auth.recoveryDesc': '每个恢复码只能使用一次。登录后建议修改访问口令并检查已信任设备。',
   'auth.recoveryCode': '恢复码',
   'auth.verifyRecoveryCode': '验证恢复码',
+  'auth.captchaTitle': '行为验证',
+  'auth.captchaRefresh': '刷新拼图',
+  'auth.captchaSlideHint': '向右拖动滑块完成拼图',
+  'auth.captchaChecking': '正在校验行为轨迹…',
+  'auth.captchaVerified': '已通过人机验证',
+  'auth.captchaVerifyFailed': '拼图未对齐或校验未通过，已刷新',
+  'auth.captchaLoadFailed': '验证码加载失败，点击右侧刷新',
+  'auth.captchaRequired': '请先向右拖动滑块完成行为验证',
 
   // SetupView
   'setup.verifyFailed': '令牌验证失败',

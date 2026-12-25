@@ -621,12 +621,13 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
 
+        let owner_cap = crate::routes::auth::tests::solve_captcha_for_test(&mut app).await;
         let (st, owner_hdrs, owner_login) = call_json(
             &mut app,
             "POST",
             "/api/auth/passphrase",
             None,
-            Some(json!({ "passphrase": "owner-secret-pass-1" })),
+            Some(json!({ "passphrase": "owner-secret-pass-1", "captcha_token": owner_cap })),
         )
         .await;
         assert_eq!(st, StatusCode::OK);
@@ -1084,12 +1085,13 @@ mod tests {
             call_json(&mut app, "GET", "/api/notes", Some(&alice_cookie), None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
+        let alice_cap = crate::routes::auth::tests::solve_captcha_for_test(&mut app).await;
         let (st, _, _) = call_json(
             &mut app,
             "POST",
             "/api/auth/passphrase",
             None,
-            Some(json!({ "username": "alice", "passphrase": "alice-secret-pass-1" })),
+            Some(json!({ "username": "alice", "passphrase": "alice-secret-pass-1", "captcha_token": alice_cap })),
         )
         .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);

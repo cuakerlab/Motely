@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Key, Loader2, QrCode } from 'lucide-react';
 import { api, PairStartInfo, TotpRequiredError } from '../api/client';
 import { LanguageToggle, useI18n } from '../i18n';
+import { BehaviorCaptcha } from './BehaviorCaptcha';
 import { BrandLogo } from './BrandLogo';
 import { CuakerLabIcon } from './CuakerLabIcon';
 
@@ -59,6 +60,8 @@ export function LoginView({
   const [pairInfo, setPairInfo] = useState<PairStartInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   useEffect(() => {
     setShowTotp(totpEnabled);
@@ -105,11 +108,20 @@ export function LoginView({
   }, [mode, onSuccess, t]);
 
   const handlePassphraseLogin = async () => {
+    if (!captchaToken) {
+      setErr(t('auth.captchaRequired'));
+      return;
+    }
     setErr(null);
     setBusy(true);
     try {
       const cleanUser = showUsernameField ? username.trim() || undefined : undefined;
-      await api.loginPassphrase(passphrase, showTotp ? totpCode : undefined, cleanUser);
+      await api.loginPassphrase(
+        passphrase,
+        showTotp ? totpCode : undefined,
+        cleanUser,
+        captchaToken,
+      );
       if (cleanUser) {
         try {
           window.localStorage.setItem(LAST_USERNAME_KEY, cleanUser);
@@ -122,6 +134,8 @@ export function LoginView({
       if (e instanceof TotpRequiredError) {
         setShowTotp(true);
       }
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
       setErr(e instanceof Error ? e.message : t('auth.loginFailed'));
     } finally {
       setBusy(false);
@@ -129,11 +143,15 @@ export function LoginView({
   };
 
   const handleRecoveryLogin = async () => {
+    if (!captchaToken) {
+      setErr(t('auth.captchaRequired'));
+      return;
+    }
     setErr(null);
     setBusy(true);
     try {
       const cleanUser = showUsernameField ? username.trim() || undefined : undefined;
-      await api.loginRecovery(recCode, cleanUser);
+      await api.loginRecovery(recCode, cleanUser, captchaToken);
       if (cleanUser) {
         try {
           window.localStorage.setItem(LAST_USERNAME_KEY, cleanUser);
@@ -143,6 +161,8 @@ export function LoginView({
       }
       onSuccess();
     } catch (e) {
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
       setErr(e instanceof Error ? e.message : t('auth.recoveryInvalid'));
     } finally {
       setBusy(false);
@@ -226,10 +246,15 @@ export function LoginView({
                 />
               </label>
             )}
+            <BehaviorCaptcha
+              resetKey={captchaResetKey}
+              disabled={busy}
+              onTokenChange={setCaptchaToken}
+            />
             {err && <div className="auth-err">{err}</div>}
             <button
               className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
-              disabled={busy || !passphrase}
+              disabled={busy || !passphrase || !captchaToken}
               onClick={() => void handlePassphraseLogin()}
             >
               {busy ? <Loader2 size={16} className="spin" /> : <Key size={16} />}
@@ -239,7 +264,7 @@ export function LoginView({
               <button type="button" onClick={() => { setErr(null); setMode('pair'); }}>
                 <QrCode size={13} /> {t('auth.pairWithDevice')}
               </button>
-              <button type="button" onClick={() => { setErr(null); setMode('recovery'); }}>
+              <button type="button" onClick={() => { setErr(null); setCaptchaToken(null); setCaptchaResetKey((k) => k + 1); setMode('recovery'); }}>
                 {t('auth.useRecoveryCode')}
               </button>
             </div>
@@ -303,10 +328,15 @@ export function LoginView({
                 onKeyDown={(e) => { if (e.key === 'Enter') void handleRecoveryLogin(); }}
               />
             </label>
+            <BehaviorCaptcha
+              resetKey={captchaResetKey}
+              disabled={busy}
+              onTokenChange={setCaptchaToken}
+            />
             {err && <div className="auth-err">{err}</div>}
             <button
               className={`btn-red auth-btn${busy ? ' is-busy' : ''}`}
-              disabled={busy || !recCode.trim()}
+              disabled={busy || !recCode.trim() || !captchaToken}
               onClick={() => void handleRecoveryLogin()}
             >
               {busy ? (
@@ -320,7 +350,7 @@ export function LoginView({
               )}
             </button>
             <div className="auth-links">
-              <button type="button" onClick={() => setMode('passphrase')}>{t('auth.backToPassphrase')}</button>
+              <button type="button" onClick={() => { setErr(null); setCaptchaToken(null); setCaptchaResetKey((k) => k + 1); setMode('passphrase'); }}>{t('auth.backToPassphrase')}</button>
             </div>
           </>
         )}

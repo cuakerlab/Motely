@@ -1,3 +1,4 @@
+pub mod captcha;
 pub mod demo;
 pub mod middleware;
 pub mod router;

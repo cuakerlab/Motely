@@ -38,6 +38,7 @@ use motely_auth::totp::{
 };
 use motely_core::model::{CoreError, CreateNoteInput};
 
+use crate::captcha::{CaptchaError, VerifyCaptchaInput};
 use crate::middleware::{build_session_cookie, extract_session_token, AuthedSession};
 use crate::routes::{ApiError, AppState};
 
@@ -269,6 +270,55 @@ pub async fn auth_status(
     })))
 }
 
+pub async fn issue_captcha(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let ip = client_ip(&headers);
+    match st.captcha.issue(&ip) {
+        Ok(issued) => Ok(Json(issued).into_response()),
+        Err(CaptchaError::RateLimited) => Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "验证码请求过于频繁，请稍后再试" })),
+        )
+            .into_response()),
+        Err(_) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "生成验证码失败" })),
+        )
+            .into_response()),
+    }
+}
+
+pub async fn verify_captcha(
+    State(st): State<AppState>,
+    Json(req): Json<VerifyCaptchaInput>,
+) -> Result<Response, ApiError> {
+    match st.captcha.verify(&req) {
+        Ok(captcha_token) => Ok(Json(json!({
+            "ok": true,
+            "captcha_token": captcha_token,
+            "expires_in_secs": 180,
+        }))
+        .into_response()),
+        Err(CaptchaError::InvalidOrExpired) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "验证码已过期，请刷新重试", "code": "CAPTCHA_EXPIRED" })),
+        )
+            .into_response()),
+        Err(CaptchaError::VerificationFailed) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "滑块拼图未对齐或行为校验未通过，请重试", "code": "CAPTCHA_FAILED" })),
+        )
+            .into_response()),
+        Err(CaptchaError::RateLimited) => Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "验证码尝试过于频繁，请稍后再试" })),
+        )
+            .into_response()),
+    }
+}
+
 #[derive(Deserialize)]
 pub struct VerifyTokenReq {
     pub token: String,
@@ -386,6 +436,8 @@ pub struct LoginPassphraseReq {
     pub passphrase: String,
     pub totp_code: Option<String>,
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub captcha_token: Option<String>,
 }
 
 pub async fn login_passphrase(
@@ -408,6 +460,13 @@ pub async fn login_passphrase(
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": "登录尝试过于频繁，请稍后再试" })),
+        )
+            .into_response());
+    }
+    if !st.captcha.consume_token(req.captcha_token.as_deref()) {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "请先完成行为验证码", "code": "CAPTCHA_REQUIRED" })),
         )
             .into_response());
     }
@@ -560,6 +619,8 @@ pub struct LoginRecoveryReq {
     pub username: Option<String>,
     pub code: String,
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub captcha_token: Option<String>,
 }
 
 pub async fn login_recovery(
@@ -581,6 +642,13 @@ pub async fn login_recovery(
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({ "error": "登录尝试过于频繁，请稍后再试" })),
+        )
+            .into_response());
+    }
+    if !st.captcha.consume_token(req.captcha_token.as_deref()) {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "请先完成行为验证码", "code": "CAPTCHA_REQUIRED" })),
         )
             .into_response());
     }
@@ -1280,7 +1348,7 @@ pub async fn get_audit_log(
 pub type PendingTotp = Arc<Mutex<HashMap<String, String>>>;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1396,12 +1464,13 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
 
         // 3. Web 端登录不返回 session_token，仅签发 Cookie 且 Cookie 鉴权正常
+        let captcha_tok = solve_captcha_for_test(&mut app).await;
         let web_login = axum::http::Request::builder()
             .method("POST")
             .uri("/api/auth/passphrase")
             .header("content-type", "application/json")
             .body(axum::body::Body::from(
-                json!({ "passphrase": "correct-horse-battery" }).to_string(),
+                json!({ "passphrase": "correct-horse-battery", "captcha_token": captcha_tok }).to_string(),
             ))
             .unwrap();
         let (st, hdrs, body) = call_router(&mut app, web_login).await;
@@ -1571,6 +1640,163 @@ mod tests {
             .unwrap()
             .iter()
             .any(|nb| nb["id"] == new_id.as_str()));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    pub(crate) async fn solve_captcha_for_test(app: &mut axum::Router) -> String {
+        let cap_req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/auth/captcha")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (st, _h, cap_body) = call_router(app, cap_req).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let challenge_id = cap_body["challenge_id"].as_str().unwrap().to_string();
+        let bg_data = cap_body["bg_image"].as_str().unwrap();
+        let b64 = bg_data.strip_prefix("data:image/png;base64,").unwrap();
+        let png_bytes = decode_base64_for_test(b64);
+        let img = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+
+        let mut min_x = u32::MAX;
+        for (x, _y, px) in img.enumerate_pixels() {
+            if px.0 == [244, 61, 63, 210] && x < min_x {
+                min_x = x;
+            }
+        }
+        assert!(min_x != u32::MAX, "should locate puzzle notch in bg_image");
+        let target_x = (min_x as i32) - 2;
+
+        let mut trail = Vec::new();
+        for i in 0..=8 {
+            let ratio = i as f64 / 8.0;
+            trail.push(json!({
+                "x": (target_x as f64) * ratio,
+                "y": if i % 2 == 0 { 1.0 } else { -1.0 },
+                "t": i * 35,
+            }));
+        }
+
+        let verify_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/captcha/verify")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({
+                    "challenge_id": challenge_id,
+                    "x": target_x,
+                    "duration_ms": 280,
+                    "trail": trail,
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (st, _h, ver_body) = call_router(app, verify_req).await;
+        assert_eq!(st, StatusCode::OK);
+        ver_body["captcha_token"].as_str().unwrap().to_string()
+    }
+
+    fn decode_base64_for_test(input: &str) -> Vec<u8> {
+        let val = |c: u8| -> Option<u32> {
+            match c {
+                b'A'..=b'Z' => Some((c - b'A') as u32),
+                b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+                b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        };
+        let bytes = input.as_bytes();
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(4) {
+            if chunk.len() < 2 {
+                break;
+            }
+            let a = val(chunk[0]).unwrap();
+            let b = val(chunk[1]).unwrap();
+            out.push(((a << 2) | (b >> 4)) as u8);
+            if chunk.len() > 2 && chunk[2] != b'=' {
+                let c = val(chunk[2]).unwrap();
+                out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+                if chunk.len() > 3 && chunk[3] != b'=' {
+                    let d = val(chunk[3]).unwrap();
+                    out.push((((c & 0x03) << 6) | d) as u8);
+                }
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn login_requires_behavior_captcha_and_blocks_replay() {
+        let tmp = std::env::temp_dir().join(format!("motely_captcha_test_{}", uuid::Uuid::new_v4()));
+        let core = motely_core::MotelyCore::open(&tmp, None).unwrap();
+        let setup_tokens = motely_auth::setup::SetupTokenManager::new();
+        let setup_token = setup_tokens.current_or_create();
+        let mut app = crate::router::build_router(core, None, setup_tokens, None);
+
+        let finish_req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/setup/finish")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "token": setup_token, "passphrase": "correct-horse-battery" }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, _) = call_router(&mut app, finish_req).await;
+        assert_eq!(st, StatusCode::OK);
+
+        // 1. 缺失 captcha_token 时，/api/auth/passphrase 与 /api/auth/recovery 均被 403 拒绝
+        let no_cap_pass = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/passphrase")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "passphrase": "correct-horse-battery" }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, body) = call_router(&mut app, no_cap_pass).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "CAPTCHA_REQUIRED");
+
+        let no_cap_rec = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/recovery")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "code": "AAAA-BBBB" }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, body) = call_router(&mut app, no_cap_rec).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "CAPTCHA_REQUIRED");
+
+        // 2. 完成滑块验证后拿到一次性 token，首次登录成功；同一 token 重放被拒绝
+        let captcha_tok = solve_captcha_for_test(&mut app).await;
+        let ok_login = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/passphrase")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "passphrase": "correct-horse-battery", "captcha_token": captcha_tok }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, _) = call_router(&mut app, ok_login).await;
+        assert_eq!(st, StatusCode::OK);
+
+        let replay_login = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/auth/passphrase")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({ "passphrase": "correct-horse-battery", "captcha_token": captcha_tok }).to_string(),
+            ))
+            .unwrap();
+        let (st, _h, body) = call_router(&mut app, replay_login).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(body["code"], "CAPTCHA_REQUIRED");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
