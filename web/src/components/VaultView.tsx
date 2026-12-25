@@ -24,6 +24,7 @@ import {
   VaultItemPayload,
   VaultItemType,
   VaultKeysResponse,
+  VaultWrappedKey,
 } from '../api/client';
 import {
   calcPasswordStrength,
@@ -33,6 +34,7 @@ import {
   generatePassword,
 } from '../crypto/vaultCrypto';
 import { TotpLiveRow } from './TotpLiveRow';
+import { VaultChangePassModal } from './VaultChangePassModal';
 import { useI18n } from '../i18n';
 
 interface Props {
@@ -44,6 +46,8 @@ interface Props {
   onOpenUnlockModal: () => void;
   onLock: () => void;
   onItemsChanged: (next: DecryptedVaultItem[]) => void;
+  onVaultKeysUpdated: (nextKeys: VaultWrappedKey[]) => void;
+  onNeedStepUp: (retry: () => Promise<void>) => void;
   onCopySecret: (value: string, label: string) => void;
   onToast: (msg: string) => void;
 }
@@ -80,6 +84,8 @@ export function VaultView({
   onOpenUnlockModal,
   onLock,
   onItemsChanged,
+  onVaultKeysUpdated,
+  onNeedStepUp,
   onCopySecret,
   onToast,
 }: Props) {
@@ -118,6 +124,7 @@ export function VaultView({
     notes: '',
   }));
   const [saving, setSaving] = useState(false);
+  const [changePassOpen, setChangePassOpen] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [revOpen, setRevOpen] = useState(false);
@@ -319,6 +326,17 @@ export function VaultView({
     setRevOpen(true);
   };
 
+  const changePassModal = (
+    <VaultChangePassModal
+      open={changePassOpen}
+      vaultMeta={vaultMeta}
+      onClose={() => setChangePassOpen(false)}
+      onKeysUpdated={onVaultKeysUpdated}
+      onNeedStepUp={onNeedStepUp}
+      onToast={onToast}
+    />
+  );
+
   if (!vaultKey) {
     const initialized = Boolean(vaultMeta?.initialized);
     const count = vaultMeta?.item_count ?? 0;
@@ -342,10 +360,24 @@ export function VaultView({
             <Shield size={16} />
             {initialized ? t('vault.unlockAction') : t('vault.initAction')}
           </button>
+          {initialized && (
+            <div style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn-ghost"
+                style={{ fontSize: 12 }}
+                onClick={() => setChangePassOpen(true)}
+              >
+                <KeyRound size={13} />
+                {t('vchange.openBtn')}
+              </button>
+            </div>
+          )}
           <div className="vl-meta mono">
             PBKDF2-SHA256 · EXTRACTABLE=FALSE · AUTO-LOCK 5 MIN
           </div>
         </div>
+        {changePassModal}
       </div>
     );
   }
@@ -388,6 +420,13 @@ export function VaultView({
               }}
             >
               <Trash2 size={15} />
+            </button>
+            <button
+              className="icon-btn"
+              title={t('vchange.openBtn')}
+              onClick={() => setChangePassOpen(true)}
+            >
+              <KeyRound size={15} />
             </button>
             <button className="icon-btn" title={t('vault.lockNowTitle')} onClick={onLock}>
               <Lock size={15} />
@@ -898,6 +937,7 @@ export function VaultView({
           </div>
         </div>
       )}
+      {changePassModal}
     </div>
   );
 }

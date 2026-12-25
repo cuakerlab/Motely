@@ -4054,6 +4054,12 @@ export function App() {
               setVaultItems(next);
               setVaultMeta((prev) => (prev ? { ...prev, item_count: next.length } : prev));
             }}
+            onVaultKeysUpdated={(nextKeys) => {
+              setVaultMeta((prev) =>
+                prev ? { ...prev, initialized: true, keys: nextKeys } : prev,
+              );
+            }}
+            onNeedStepUp={(retry) => setStepUpRetry(() => retry)}
             onCopySecret={copySecret}
             onToast={toast}
           />

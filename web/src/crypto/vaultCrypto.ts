@@ -147,7 +147,10 @@ export async function createInitialVaultBundle(masterPassphrase: string): Promis
   }
 }
 
-export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): Promise<CryptoKey> {
+async function unwrapRawVaultKeyBytes(
+  secret: string,
+  wrapped: VaultWrappedKey,
+): Promise<Uint8Array> {
   const subtle = requireSubtle();
   if (!wrapped.salt_hex) {
     throw new Error(tGlobal('crypto.missingSalt'));
@@ -181,9 +184,43 @@ export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): 
     throw new Error(tGlobal('crypto.wrongPassphraseOrRecovery'));
   }
 
-  const rawVk = new Uint8Array(plainBuf);
+  return new Uint8Array(plainBuf);
+}
+
+export async function unwrapVaultKey(secret: string, wrapped: VaultWrappedKey): Promise<CryptoKey> {
+  const rawVk = await unwrapRawVaultKeyBytes(secret, wrapped);
   try {
     return await importNonExtractableVaultKey(rawVk);
+  } finally {
+    rawVk.fill(0);
+  }
+}
+
+/**
+ * 验证当前主密码或恢复密钥后，使用新主密码重新包装保险库主密钥（不重加密条目内容）。
+ */
+export async function rewrapVaultPassphrase(
+  currentSecret: string,
+  method: 'passphrase' | 'recovery',
+  currentKeys: VaultWrappedKey[],
+  newMasterPassphrase: string,
+): Promise<VaultWrappedKey[]> {
+  const target = currentKeys.find((k) => k.method === method);
+  if (!target) {
+    throw new Error(
+      tGlobal(method === 'recovery' ? 'vunlock.missingEnvelopeRecovery' : 'vunlock.missingEnvelopePass'),
+    );
+  }
+  const rawVk = await unwrapRawVaultKeyBytes(currentSecret, target);
+  try {
+    const nextPassKey = await wrapRawVaultKey(
+      rawVk,
+      newMasterPassphrase,
+      'passphrase',
+      crypto.randomUUID(),
+    );
+    const others = currentKeys.filter((k) => k.method !== 'passphrase');
+    return [nextPassKey, ...others];
   } finally {
     rawVk.fill(0);
   }
