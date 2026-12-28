@@ -531,6 +531,7 @@ cd apps/client/src-tauri && cargo test
 
 | 版本 | 主要内容 |
 |---|---|
+| **v1.2.0** | 笔记二级分组与自建笔记本（可改名/删除）；私密笔记可保留标题线索；上传可取消且重试可见；各端非图片附件下载修复；网页登录自托管滑块拼图验证码；可修改保险库主密码；macOS DMG 改由独立脚本生成 |
 | **v1.1.2** | 加强公开部署的登录失败限速；新建或修改口令时拒绝过弱口令（已有口令仍可登录）；笔记工具栏共享范围标签不再被遮挡；邀请链接不再重复拼接地址，设置页正确显示邀请到期时间；草稿删除与重复保存得到修正；协作空间文案改为「共享空间」，邀请注册错误提示更清楚；官网补充部署硬件要求与可复制的安装提示词 |
 | **v1.1.1** | 中英双语（zh-CN / en-US，可跟随系统或手动切换）；修复 Windows 桌面端编译（`GlobalHotKeyManager` 的 HWND 不是 `Send + Sync`，不再放进 `app.manage`，Alt+Space 全局速记保留） |
 | **v1.1.0** | 多平台客户端发布（Linux AppImage/deb、Windows MSI/exe、macOS dmg、Android APK）与 `latest.json` 更新清单；公开演示模式 `MOTELY_DEMO=1`；官网与文档站（GitHub Pages） |

@@ -79,13 +79,79 @@ PY
 
 export CI="${CI:-true}"
 export APPIMAGE_EXTRACT_AND_RUN=1
+
+# macOS DMG 不走 Tauri 自带的 bundle_dmg.sh：新版 macOS（含 GitHub macos-latest）
+# 上该脚本会因未转义正则失败。先打 .app（及 updater 产物），再用 make-dmg.sh。
+TAURI_BUNDLES="${MOTELY_DESKTOP_BUNDLES}"
+NEED_MACOS_DMG=0
+case ",${TAURI_BUNDLES}," in
+  *,dmg,*)
+    NEED_MACOS_DMG=1
+    TAURI_BUNDLES="$(
+      "${PY}" - "${TAURI_BUNDLES}" <<'PY'
+import sys
+parts = [p.strip() for p in sys.argv[1].split(",") if p.strip() and p.strip() != "dmg"]
+if not parts:
+    parts = ["app"]
+print(",".join(parts))
+PY
+    )"
+    ;;
+esac
+
 (
   cd apps/client
   npx --yes @tauri-apps/cli@2.12.6 build \
     --target "${MOTELY_RUST_TARGET}" \
-    --bundles "${MOTELY_DESKTOP_BUNDLES}" \
+    --bundles "${TAURI_BUNDLES}" \
     --config "${CFG}"
 )
+
+BUNDLE_DIR="${ROOT}/apps/client/src-tauri/target/${MOTELY_RUST_TARGET}/release/bundle"
+
+if [ "${NEED_MACOS_DMG}" = "1" ]; then
+  case "${MOTELY_ARCH_LABEL}" in
+    macos-arm64) DMG_ARCH="aarch64" ;;
+    macos-x64) DMG_ARCH="x64" ;;
+    *)
+      echo "::error::macOS DMG requested but MOTELY_ARCH_LABEL is ${MOTELY_ARCH_LABEL}"
+      exit 1
+      ;;
+  esac
+  MOTELY_BUNDLE_DIR="${BUNDLE_DIR}" \
+    MOTELY_DMG_ARCH="${DMG_ARCH}" \
+    MOTELY_VERSION="${VER}" \
+    bash apps/client/scripts/make-dmg.sh
+
+  DMG_PATH="$(find "${BUNDLE_DIR}/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+  if [ -z "${DMG_PATH}" ] || [ ! -f "${DMG_PATH}" ]; then
+    echo "::error::make-dmg.sh did not produce a .dmg under ${BUNDLE_DIR}/dmg"
+    exit 1
+  fi
+
+  if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    echo "Codesigning DMG with ${APPLE_SIGNING_IDENTITY}"
+    codesign --force --sign "${APPLE_SIGNING_IDENTITY}" --timestamp "${DMG_PATH}"
+  fi
+
+  if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && {
+    [ -n "${APPLE_API_KEY:-}" ] || { [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ]; }
+  }; then
+    echo "Notarizing DMG"
+    NOTARY_ARGS=(--wait)
+    if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+      KEY_FILE="${RUNNER_TEMP:-/tmp}/motely-notary-api-key.p8"
+      printf '%s' "${APPLE_API_KEY}" > "${KEY_FILE}"
+      NOTARY_ARGS+=(--key "${KEY_FILE}" --key-id "${APPLE_API_KEY_ID}" --issuer "${APPLE_API_ISSUER}")
+    else
+      NOTARY_ARGS+=(--apple-id "${APPLE_ID}" --password "${APPLE_PASSWORD}" --team-id "${APPLE_TEAM_ID}")
+    fi
+    xcrun notarytool submit "${DMG_PATH}" "${NOTARY_ARGS[@]}"
+    xcrun stapler staple "${DMG_PATH}"
+  else
+    echo "Apple notarization: skipped for DMG"
+  fi
+fi
 
 "${PY}" scripts/ci/collect-desktop-artifacts.py \
   --bundle-dir "apps/client/src-tauri/target/${MOTELY_RUST_TARGET}/release/bundle" \

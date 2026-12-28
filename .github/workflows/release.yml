@@ -431,9 +431,27 @@ jobs:
           for v in "$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS"; do
             if [ -n "$v" ]; then filled=$((filled + 1)); fi
           done
+          retry() {
+            local attempt=1
+            local max=3
+            local delay=20
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error::command failed after ${max} attempts: $*"
+                return 1
+              fi
+              echo "Attempt ${attempt}/${max} failed; retrying in ${delay}s (Maven Central 429 and similar transient errors)"
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
           if [ "$filled" -eq 0 ]; then
             echo "Android release signing: skipped, building a debug APK"
-            CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --debug --target aarch64 --ci
+            retry env CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --debug --target aarch64 --ci
           elif [ "$filled" -ne 3 ]; then
             echo "::error::Android signing secrets are incomplete. Set ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS together."
             exit 1
@@ -448,7 +466,7 @@ jobs:
               echo "keyAlias=$ANDROID_KEY_ALIAS"
               echo "keyPassword=$KEY_PASS"
             } > src-tauri/gen/android/keystore.properties
-            CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --aab --target aarch64 --ci
+            retry env CI=true npx --yes @tauri-apps/cli@2.12.6 android build --apk --aab --target aarch64 --ci
           fi
           TAG="${GITHUB_REF_NAME:-v$(sed -nE 's/^version = "([^"]+)"/\1/p' ../../Cargo.toml | head -n 1)}"
           VER="${TAG#v}"

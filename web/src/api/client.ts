@@ -1,12 +1,10 @@
 import { tGlobal, translateError } from '../i18n';
 import {
   base64ToBytes,
-  isLocalOfflineMode,
   isNativeApp,
   nativeHttpRequest,
   nativeUploadMultipart,
 } from '../platform/bridge';
-import { localApi } from '../offline/localStore';
 import {
   TransferHttpError,
   type TransferProgress,
@@ -852,10 +850,8 @@ async function downloadBlob(url: string, fallbackFilename: string): Promise<{ bl
 }
 
 export const api = {
-  health: () =>
-    isLocalOfflineMode() ? localApi.health() : req<HealthInfo>('/api/health', undefined, false),
-  authStatus: () =>
-    isLocalOfflineMode() ? localApi.authStatus() : req<AuthStatus>('/api/auth/status', undefined, false),
+  health: () => req<HealthInfo>('/api/health', undefined, false),
+  authStatus: () => req<AuthStatus>('/api/auth/status', undefined, false),
   verifySetupToken: (token: string) =>
     req<{ ok: boolean; suggested_passphrase: string }>(
       '/api/setup/verify-token',
@@ -1044,69 +1040,53 @@ export const api = {
   },
   audit: () => req<AuditEntry[]>('/api/audit'),
 
-  notebooks: () =>
-    isLocalOfflineMode() ? localApi.notebooks() : req<Notebook[]>('/api/notebooks'),
+  notebooks: () => req<Notebook[]>('/api/notebooks'),
   /** 新建只属于自己的笔记本，追加到末尾 */
   createNotebook: (name: string) =>
-    isLocalOfflineMode()
-      ? localApi.createNotebook(name)
-      : req<Notebook>('/api/notebooks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name }),
-        }),
+    req<Notebook>('/api/notebooks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
   /** 删除自建笔记本；其中笔记回收到收件箱 */
   deleteNotebook: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.deleteNotebook(id)
-      : req<void>(`/api/notebooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    req<void>(`/api/notebooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** 给默认笔记本改名；`null` 或空串表示恢复默认名 */
   renameNotebook: (id: string, name: string | null) =>
-    isLocalOfflineMode()
-      ? localApi.renameNotebook(id, name)
-      : req<Notebook>(`/api/notebooks/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name }),
-        }),
+    req<Notebook>(`/api/notebooks/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
   groups: (notebook?: string) => {
-    if (isLocalOfflineMode()) return localApi.groups(notebook);
     const qs = notebook ? `?notebook=${encodeURIComponent(notebook)}` : '';
     return req<NoteGroup[]>(`/api/groups${qs}`);
   },
   createGroup: (notebook_id: string, name: string, sort?: number) =>
-    isLocalOfflineMode()
-      ? localApi.createGroup(notebook_id, name, sort)
-      : req<NoteGroup>('/api/groups', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notebook_id, name, ...(sort === undefined ? {} : { sort }) }),
-        }),
+    req<NoteGroup>('/api/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notebook_id, name, ...(sort === undefined ? {} : { sort }) }),
+    }),
   updateGroup: (
     id: string,
     payload: { name?: string; sort?: number; collapsed?: boolean },
   ) =>
-    isLocalOfflineMode()
-      ? localApi.updateGroup(id, payload)
-      : req<NoteGroup>(`/api/groups/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+    req<NoteGroup>(`/api/groups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   deleteGroup: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.deleteGroup(id)
-      : req<void>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    req<void>(`/api/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   reorderGroups: (notebook_id: string, ids: string[]) =>
-    isLocalOfflineMode()
-      ? localApi.reorderGroups(notebook_id, ids).then(() => undefined)
-      : req<void>('/api/groups/reorder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notebook_id, ids }),
-        }),
-  tags: () => (isLocalOfflineMode() ? localApi.tags() : req<TagCount[]>('/api/tags')),
-  trash: () => (isLocalOfflineMode() ? localApi.trash() : req<NoteSummary[]>('/api/trash')),
+    req<void>('/api/groups/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notebook_id, ids }),
+    }),
+  tags: () => req<TagCount[]>('/api/tags'),
+  trash: () => req<NoteSummary[]>('/api/trash'),
   /**
    * 首屏聚合接口：一次拿回笔记列表、笔记本与标签。
    * 客户端与服务端隔着跨洋链路，每个请求都要付一次 TLS 握手加隧道建连，
@@ -1114,14 +1094,12 @@ export const api = {
    * 服务端未升级到支持该接口时会返回 404，调用方需要能降级。
    */
   bootstrap: () =>
-    isLocalOfflineMode()
-      ? localApi.bootstrap()
-      : req<{
-          notes: NoteSummary[];
-          notebooks: Notebook[];
-          tags: TagCount[];
-          groups?: NoteGroup[];
-        }>('/api/bootstrap'),
+    req<{
+      notes: NoteSummary[];
+      notebooks: Notebook[];
+      tags: TagCount[];
+      groups?: NoteGroup[];
+    }>('/api/bootstrap'),
   notes: (params?: {
     notebook?: string;
     tag?: string;
@@ -1130,7 +1108,6 @@ export const api = {
     /** 分组过滤：分组 id；缺省表示不按分组过滤 */
     group?: string;
   }) => {
-    if (isLocalOfflineMode()) return localApi.notes(params);
     const sp = new URLSearchParams();
     if (params?.notebook) sp.set('notebook', params.notebook);
     if (params?.group) sp.set('group', params.group);
@@ -1140,8 +1117,7 @@ export const api = {
     const qs = sp.toString();
     return req<NoteSummary[]>(qs ? `/api/notes?${qs}` : '/api/notes');
   },
-  getNote: (id: string) =>
-    isLocalOfflineMode() ? localApi.getNote(id) : req<Note>(`/api/notes/${encodeURIComponent(id)}`),
+  getNote: (id: string) => req<Note>(`/api/notes/${encodeURIComponent(id)}`),
   createNote: (
     notebook_id: string,
     title: string,
@@ -1150,20 +1126,18 @@ export const api = {
     visibility?: string,
     group_id?: string | null,
   ) =>
-    isLocalOfflineMode()
-      ? localApi.createNote(notebook_id, title, body_md, group_id)
-      : req<Note>('/api/notes', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            notebook_id,
-            title,
-            body_md,
-            pinned,
-            visibility,
-            ...(group_id ? { group_id } : {}),
-          }),
-        }),
+    req<Note>('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        notebook_id,
+        title,
+        body_md,
+        pinned,
+        visibility,
+        ...(group_id ? { group_id } : {}),
+      }),
+    }),
   updateNote: (
     id: string,
     payload: {
@@ -1180,13 +1154,11 @@ export const api = {
       base_version: number;
     },
   ) =>
-    isLocalOfflineMode()
-      ? localApi.updateNote(id, payload)
-      : req<Note>(`/api/notes/${encodeURIComponent(id)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+    req<Note>(`/api/notes/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   lockNote: (
     id: string,
     payload: {
@@ -1198,68 +1170,40 @@ export const api = {
       base_version: number;
     },
   ) =>
-    isLocalOfflineMode()
-      ? localApi.lockNote(id, {
-          title: payload.title_placeholder || tGlobal('app.lockedNoteTitle'),
-          ciphertext_b64: payload.ciphertext,
-          enc_nonce: payload.enc_nonce,
-          base_version: payload.base_version,
-          title_hint: payload.title_hint ?? null,
-        })
-      : req<Note>(`/api/notes/${encodeURIComponent(id)}/lock`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/lock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   unlockNote: (
     id: string,
     payload: { title: string; body_md: string; base_version: number },
   ) =>
-    isLocalOfflineMode()
-      ? localApi.unlockNote(id, payload)
-      : req<Note>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
-  deleteNote: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.deleteNote(id)
-      : req<void>(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteNote: (id: string) => req<void>(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   restoreNote: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.restoreNote(id).then(() => localApi.getNote(id))
-      : req<Note>(`/api/notes/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
   purgeNote: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.purgeNote(id)
-      : req<void>(`/api/notes/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
-  revisions: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.revisions(id)
-      : req<NoteRevision[]>(`/api/notes/${encodeURIComponent(id)}/revisions`),
+    req<void>(`/api/notes/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
+  revisions: (id: string) => req<NoteRevision[]>(`/api/notes/${encodeURIComponent(id)}/revisions`),
   restoreRevision: (id: string, revId: string, base_version: number) =>
-    isLocalOfflineMode()
-      ? localApi.restoreRevision(id, revId)
-      : req<Note>(`/api/notes/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}/restore`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ base_version }),
-        }),
-  search: (q: string) =>
-    isLocalOfflineMode() ? localApi.search(q) : req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
+    req<Note>(`/api/notes/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_version }),
+    }),
+  search: (q: string) => req<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
   attachmentMeta: (sha256: string) =>
-    isLocalOfflineMode()
-      ? localApi.attachmentMeta(sha256)
-      : req<AttachmentMeta>(`/api/attachments/${encodeURIComponent(sha256)}/meta`),
+    req<AttachmentMeta>(`/api/attachments/${encodeURIComponent(sha256)}/meta`),
   uploadAttachment: async (
     file: File,
     onProgress?: (p: TransferProgress) => void,
     batch?: { index: number; total: number },
   ): Promise<AttachmentMeta> => {
-    if (isLocalOfflineMode()) {
-      return localApi.uploadAttachment(file);
-    }
     return trackRequest(async () => {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1289,16 +1233,6 @@ export const api = {
     onProgress?: (p: TransferProgress) => void,
     batch?: { index: number; total: number },
   ): Promise<AttachmentMeta> => {
-    if (isLocalOfflineMode()) {
-      const copy = new Uint8Array(cipherBytes.byteLength);
-      copy.set(cipherBytes);
-      return localApi.uploadE2eeAttachment(
-        new Blob([copy.buffer]),
-        origName,
-        origMime,
-        encNonce,
-      );
-    }
     return trackRequest(async () => {
       try {
         return await uploadFileReliably<AttachmentMeta>({
@@ -1323,9 +1257,6 @@ export const api = {
     });
   },
   fetchAttachmentBytes: async (sha256: string): Promise<ArrayBuffer> => {
-    if (isLocalOfflineMode()) {
-      return localApi.fetchAttachmentBytes(sha256);
-    }
     return trackRequest(async () => {
       const path = `/a/${encodeURIComponent(sha256)}`;
       const expectedSha = /^[0-9a-f]{64}$/i.test(sha256) ? sha256 : undefined;
@@ -1348,70 +1279,46 @@ export const api = {
     });
   },
 
-  vaultKeys: () =>
-    isLocalOfflineMode() ? localApi.vaultKeys() : req<VaultKeysResponse>('/api/vault/keys'),
+  vaultKeys: () => req<VaultKeysResponse>('/api/vault/keys'),
   vaultInit: (keys: VaultWrappedKey[]) =>
-    isLocalOfflineMode()
-      ? localApi.vaultInit(keys).then(() => ({ initialized: true, keys }))
-      : req<{ initialized: boolean; keys: VaultWrappedKey[] }>('/api/vault/init', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ keys }),
-        }),
+    req<{ initialized: boolean; keys: VaultWrappedKey[] }>('/api/vault/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    }),
   vaultUpdateKeys: (keys: VaultWrappedKey[]) =>
-    isLocalOfflineMode()
-      ? localApi.vaultUpdateKeys(keys).then(() => ({ keys }))
-      : req<{ keys: VaultWrappedKey[] }>('/api/vault/keys', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ keys }),
-        }),
+    req<{ keys: VaultWrappedKey[] }>('/api/vault/keys', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys }),
+    }),
   vaultItems: (trash = false) =>
-    isLocalOfflineMode()
-      ? localApi.vaultItems(trash)
-      : req<VaultItemRecord[]>(trash ? '/api/vault/items?trash=1' : '/api/vault/items'),
+    req<VaultItemRecord[]>(trash ? '/api/vault/items?trash=1' : '/api/vault/items'),
   createVaultItem: (payload: { id?: string; ciphertext_hex: string; nonce_hex: string }) =>
-    isLocalOfflineMode()
-      ? localApi.createVaultItem(payload)
-      : req<VaultItemRecord>('/api/vault/items', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+    req<VaultItemRecord>('/api/vault/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   updateVaultItem: (
     id: string,
     payload: { ciphertext_hex: string; nonce_hex: string; base_version: number },
   ) =>
-    isLocalOfflineMode()
-      ? localApi.updateVaultItem(id, payload)
-      : req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }),
+    req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   deleteVaultItem: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.deleteVaultItem(id)
-      : req<void>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    req<void>(`/api/vault/items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   restoreVaultItem: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.restoreVaultItem(id).then(async () => {
-          const items = await localApi.vaultItems(false);
-          const found = items.find((i) => i.id === id);
-          if (!found) throw new Error('保险库条目不存在');
-          return found;
-        })
-      : req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
+    req<VaultItemRecord>(`/api/vault/items/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
   purgeVaultItem: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.purgeVaultItem(id)
-      : req<void>(`/api/vault/items/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
+    req<void>(`/api/vault/items/${encodeURIComponent(id)}/purge`, { method: 'DELETE' }),
   vaultItemRevisions: (id: string) =>
-    isLocalOfflineMode()
-      ? localApi.vaultItemRevisions(id)
-      : req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
+    req<VaultRevisionRecord[]>(`/api/vault/items/${encodeURIComponent(id)}/revisions`),
 
-  doctor: () => (isLocalOfflineMode() ? localApi.doctor() : req<DoctorReport>('/api/system/doctor')),
+  doctor: () => req<DoctorReport>('/api/system/doctor'),
   listBackups: () => req<BackupFileInfo[]>('/api/backups'),
   createBackup: (payload: { passphrase: string; include_attachments?: boolean }) =>
     req<{ file: BackupFileInfo; manifest: BackupManifest }>('/api/backups', {
