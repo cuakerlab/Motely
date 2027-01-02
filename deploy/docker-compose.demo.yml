@@ -1,0 +1,54 @@
+# 公开演示（https://demo.motely.me 这类小机器）。
+# 镜像来自 GHCR，机器上不要编译。用法见 docs/deploy.md。
+services:
+  motely:
+    image: ghcr.io/cuakerlab/motely:latest
+    container_name: motely-demo
+    restart: unless-stopped
+    environment:
+      MOTELY_ADDR: "0.0.0.0:8080"
+      MOTELY_DATA_DIR: "/data"
+      MOTELY_WEB_DIR: "/app/web/dist"
+      MOTELY_DOMAIN: "${MOTELY_DOMAIN:-demo.example.com}"
+      MOTELY_DEMO: "1"
+      MOTELY_DEMO_PASSPHRASE: "${MOTELY_DEMO_PASSPHRASE:-motely-demo}"
+      MOTELY_DEMO_RESET_TOKEN: "${MOTELY_DEMO_RESET_TOKEN:-}"
+      MOTELY_DEMO_MAX_UPLOAD_BYTES: "${MOTELY_DEMO_MAX_UPLOAD_BYTES:-8388608}"
+      MOTELY_STORAGE_KEY: "${MOTELY_STORAGE_KEY:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - motely_demo_data:/data
+    mem_limit: 1200m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: motely-demo-caddy
+    restart: unless-stopped
+    depends_on:
+      motely:
+        condition: service_healthy
+    environment:
+      MOTELY_DOMAIN: "${MOTELY_DOMAIN:-demo.example.com}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ${MOTELY_CADDYFILE:-./Caddyfile.demo.example}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  motely_demo_data:
+  caddy_data:
+  caddy_config:

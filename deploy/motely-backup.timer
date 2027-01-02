@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Encrypted Backup Timer for Motely
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

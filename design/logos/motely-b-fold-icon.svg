@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title-b desc-b">
+  <title id="title-b">Motely Concept B — Folded Ribbon M</title>
+  <desc id="desc-b">Warm paper squircle with dark ink and vermilion origami ribbon M.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#FAF6EE" stroke="#0F0E15" stroke-opacity="0.18" stroke-width="3"/>
+  <!-- 左半折叠纸带（深墨） -->
+  <path d="M118 376V146c0-10 8-18 18-18h46l74 128v82l-82-136v174h-56z" fill="#0F0E15"/>
+  <!-- 右半折叠纸带（朱红） -->
+  <path d="M256 256l74-128h46c10 0 18 8 18 18v230h-56V202l-82 136v-82z" fill="#F43D3F"/>
+  <!-- 中谷折痕深红立体过渡面 -->
+  <polygon points="256,256 290,198 290,280 256,338" fill="#CF2B30"/>
+</svg>

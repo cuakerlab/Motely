@@ -1,0 +1,46 @@
+target/
+/data
+/dist
+/web/node_modules
+/apps/client/node_modules
+/web/dist
+/website/node_modules
+/website/dist
+/website/.astro
+.DS_Store
+*.key
+*.age
+*.tsbuildinfo
+
+# 本地 agent-browser 运行时临时目录
+.tmp-ab/
+
+# Tauri mobile (generated build output and signing material)
+apps/client/src-tauri/gen/android/.gradle/
+apps/client/src-tauri/gen/android/build/
+apps/client/src-tauri/gen/android/app/build/
+apps/client/src-tauri/gen/android/local.properties
+apps/client/src-tauri/gen/android/keystore.properties
+apps/client/src-tauri/gen/android/*.jks
+apps/client/src-tauri/gen/android/*.keystore
+apps/client/src-tauri/gen/apple/build/
+apps/client/src-tauri/gen/**/*.xcuserdata/
+
+# HarmonyOS (DevEco Studio / hvigor / ohpm / synced web bundle)
+apps/harmony/.hvigor/
+apps/harmony/build/
+apps/harmony/**/build/
+apps/harmony/oh_modules/
+apps/harmony/**/oh_modules/
+apps/harmony/local.properties
+# 本机签名材料（.p12 / .p7b / 证书密码），仅本机使用，不入库
+apps/harmony/signing.local.json5
+*.p12
+*.cer
+*.p7b
+*.csr
+apps/harmony/.idea/
+apps/harmony/entry/src/main/resources/rawfile/web/
+
+# WorkBuddy 项目数据（本地工作记录，不入库）
+.workbuddy-ai/

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Check release manifest scripts
+        run: python3 scripts/ci/test_release_manifest.py
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web client
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+  harmony-structure:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check HarmonyOS project files
+        run: |
+          set -eu
+          test -f apps/harmony/hvigorfile.ts
+          test -f apps/harmony/entry/hvigorfile.ts
+          test -f apps/harmony/entry/src/main/module.json5
+          test -f apps/harmony/AppScope/app.json5
+          test -f apps/harmony/oh-package.json5
+          if grep -n '/Users/' apps/harmony/build-profile.json5; then
+            echo "build-profile.json5 contains a machine-local signing path"
+            exit 1
+          fi
+          echo "HarmonyOS command-line tools are not available on GitHub-hosted runners."
+          echo "HAP packaging and AppGallery submission stay local. See docs/RELEASING.md."

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Motely 私笺 · 项目介绍 2/2</title>
+<link rel="stylesheet" href="post-style.css" />
+</head>
+<body>
+
+<h1>Motely（私笺）</h1>
+<p class="sub">安全细节 · 日常体验 · 部署 · 边界 · 单用户加密笔记 · MIT 开源</p>
+
+<h2>安全细节</h2>
+
+<ul>
+  <li><strong>落盘</strong>：数据库 SQLCipher（AES-256）全库加密；附件按两级 SHA-256 分桶 + 流式分块 AES-256-GCM；<code>storage.key</code> 单独存放，不入库</li>
+  <li><strong>零知识</strong>：保险库条目与私密笔记正文/附件走客户端 PBKDF2 + AES-256-GCM + AAD 端到端加密，服务端只见密文和必要索引元数据</li>
+  <li><strong>身份</strong>：无用户名设计，口令用 Argon2id 存储，登录失败指数退避限速 + 审计日志；首次启动终端打印 15 分钟有效的 <code>SETUP TOKEN</code> 完成初始化</li>
+  <li><strong>两步验证</strong>：RFC 6238 TOTP；新设备用 6 位配对码 + 4 个 Emoji 在已登录设备上批准；另有 10 个一次性恢复码</li>
+  <li><strong>Step-up</strong>：改口令、启停 TOTP、吊销设备、恢复备份等敏感操作前要再验一次口令</li>
+  <li><strong>速记 Token</strong> 只能往收件箱写入速记，读不到任何数据</li>
+  <li><strong>附件隔离</strong>：只有白名单位图（PNG/JPEG/WebP/GIF/AVIF）能内联预览，其余一律走下载卡片，响应强制 <code>Content-Disposition: attachment</code> + <code>nosniff</code> + <code>CSP: sandbox</code>，挡掉 SVG/HTML 跨站脚本</li>
+</ul>
+
+<h2>日常体验</h2>
+
+<ul>
+  <li><strong>Web 端</strong>：桌面三栏工作区，手机浏览器自动切成抽屉式布局，带 PWA 离线外壳</li>
+  <li><strong>Tauri 2 跨端客户端</strong>：系统钥匙串快速解锁、<code>⌥Space</code> 全局速记、断网只读缓存 + 离线待发队列</li>
+  <li><strong>HarmonyOS NEXT 原生壳</strong>：ArkTS + ArkWeb，对接 <code>AssetStoreKit</code> 安全凭据存储、加密附件拦截代理、原生文件选择器、定时清空剪贴板</li>
+  <li><strong>增量双向同步</strong>：<code>sync_seq</code> 单调游标 + <code>GET /api/sync/pull</code> / <code>POST /api/sync/push</code>，断网重连批量提交，冲突按条目提示</li>
+  <li><strong>防误覆盖</strong>：更新接口用 <code>base_version</code> 乐观锁，内置 30 天版本历史与回收站</li>
+  <li><strong>导出</strong>：<code>motely export --offline</code> 导出兼容 Obsidian 目录结构的 Markdown / ZIP</li>
+  <li><strong>备份</strong>：Web 设置页一键生成 <code>.motelybak</code>（MBK2）加密全量备份并支持热恢复；服务端用 SQLite <code>VACUUM INTO</code> 做每日一致性快照，可选 <code>age</code> 公钥或独立口令加密</li>
+</ul>
+
+<h2>部署</h2>
+
+<p>家里内网设备 + 公网 VPS 穿透（主推）：</p>
+
+<pre><code># 公网 VPS 上执行，向导选 1) 公网 VPS 服务端
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh
+
+# 家里内网设备上执行，向导选 2) 家里内网电脑（可顺带装 Motely 与每日加密热备）
+curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install-frp.sh | sudo sh</code></pre>
+
+<p>单台 Linux 服务器直接部署：</p>
+
+<pre><code>curl -fsSL https://raw.githubusercontent.com/cuakerlab/Motely/main/deploy/install.sh | sudo sh</code></pre>
+
+<p>支持 Debian / Ubuntu / RHEL / AlmaLinux / Rocky / Fedora / openSUSE，<code>x86_64</code> 与 <code>arm64</code> 均可，<strong>不需要预装 Rust、Node.js 或 Docker</strong>。国内网络慢可以加 <code>--github-proxy https://ghfast.top/</code>。</p>
+
+<p>装完统一用 <code>sudo motely-update</code> 升级：自动「打包 → 备份 → 替换 → 重启 → 健康检查 → 失败回滚」，也可以 <code>--check</code> 只查版本。完整排查手册见 <code>deploy/FRP_DEPLOY.md</code>。</p>
+
+<h2>说清楚边界</h2>
+
+<ul>
+  <li>这是<strong>单用户自用</strong>工具，没有多人协作、团队空间和权限体系</li>
+  <li>目前 Release 里提供 Linux 的 amd64 / arm64 服务端包；桌面端打包脚本在仓库里自行构建，暂未做 Apple 公证签名；鸿蒙 / Android / iOS 工程还没在物理设备上联调</li>
+  <li>WebAuthn Passkey 实时签名还需在生产 HTTPS 环境继续验证</li>
+  <li><code>storage.key</code>、10 个一次性恢复码、<code>age</code> 备份私钥请务必离线备份——丢了就真的解不开了</li>
+</ul>
+
+<h2>收尾</h2>
+
+<p>仓库：<strong>github.com/cuakerlab/Motely</strong>（MIT，v0.2.0）<br />
+README.md 已添加 LINUX DO 友链：<strong>linux.do</strong></p>
+
+<p>项目还在早期，架构、加密、部署哪块觉得有问题，或者踩坑了，欢迎来提 Issue 和 PR。</p>
+
+<p class="note">声明：本项目为独立社区项目，与 LINUX DO 官方无任何关联，未获其背书。</p>
+
+<footer>
+  <span>Motely（私笺）· 开源推广</span>
+  <span class="repo">github.com/cuakerlab/Motely</span>
+</footer>
+
+</body>
+</html>

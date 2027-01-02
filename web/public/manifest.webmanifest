@@ -1,0 +1,18 @@
+{
+  "name": "Motely · 私笺",
+  "short_name": "Motely",
+  "description": "专为你一人定制的私有加密笺簿与零知识金库",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0F0E15",
+  "background_color": "#F3EDE2",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

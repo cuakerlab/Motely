@@ -1,0 +1,23 @@
+# ArkTS obfuscation rules for Motely HarmonyOS entry module.
+# Currently obfuscation is disabled in entry/build-profile.json5 (enable: false).
+# If enabled in the future, keep javaScriptProxy bridge methods on MotelyBridge.
+-keep-property-name
+getPlatformInfo
+getServerUrl
+setServerUrl
+clearServerUrl
+clearSession
+probeServer
+httpRequest
+uploadMultipart
+downloadBytesB64
+saveFileB64
+peekPendingShared
+clearPendingShared
+uploadSharedFiles
+copySecretWithTtl
+openExternalUrl
+exitApp
+secureSet
+secureGet
+secureDelete

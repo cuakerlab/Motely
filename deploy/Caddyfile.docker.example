@@ -1,0 +1,15 @@
+# Docker Compose 内置 Caddy 反向代理配置（自动读取环境变量 MOTELY_DOMAIN）
+# 如需自定义更多站点配置，可复制本文件为 ./Caddyfile 并设置 MOTELY_CADDYFILE=./Caddyfile
+{$MOTELY_DOMAIN:localhost} {
+	encode gzip zstd
+
+	request_body {
+		max_size 55MB
+	}
+
+	reverse_proxy motely:8080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+}

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title-c desc-c">
+  <title id="title-c">Motely Concept C — Cipher Card</title>
+  <desc id="desc-c">Vermilion squircle containing a folded cream note card with bold M and keyhole.</desc>
+  <!-- 纯正朱红底板（跨引擎一致渲染） -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#F43D3F"/>
+  <!-- 暖纸折角笔记卡片 -->
+  <path d="M138 104h186l76 76v202c0 14.36-11.64 26-26 26H138c-14.36 0-26-11.64-26-26V130c0-14.36 11.64-26 26-26z" fill="#FAF6EE"/>
+  <!-- 右上折角 -->
+  <path d="M324 104v52c0 13.25 10.75 24 24 24h52z" fill="#DFD5C2"/>
+  <!-- 卡片内 M 字形主体 -->
+  <path d="M160 356V196h38l58 84 58-84h38v160h-36v-88l-50 70h-20l-50-70v88h-36z" fill="#0F0E15"/>
+  <!-- 锁孔细节：清晰嵌于 M 拱下负空间 -->
+  <circle cx="256" cy="332" r="12" fill="#F43D3F"/>
+  <path d="M251 336h10l3 22h-16z" fill="#F43D3F"/>
+</svg>

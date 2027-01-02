@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Motely 私笺 · 项目介绍 1/2</title>
+<link rel="stylesheet" href="post-style.css" />
+</head>
+<body>
+
+<h1>Motely（私笺）</h1>
+<p class="sub">单用户加密笔记本 · 数据与密钥留在自己家里内网 · Rust + React · MIT 开源</p>
+
+<h2>它是什么</h2>
+
+<p>佬友们好，给大家分享一个自己写的工具：<strong>Motely（私笺）</strong>——一个单用户的加密笔记，数据和密钥都留在自己家里内网，公网上那台机器只当一个不带任何数据的入口。</p>
+
+<p>它不是 Notion 的替代品，也没有协作和团队权限，就是想自己安静写点东西、存点不想外泄的东西。</p>
+
+<h2>只做四件事</h2>
+
+<ul>
+  <li><strong>写</strong>：Markdown 编辑 + 预览（CodeMirror 6），<code>attachment://&lt;sha256&gt;</code> 直接内联引用附件</li>
+  <li><strong>收</strong>：图片和文件拖进笔记，附件加密后落盘</li>
+  <li><strong>藏</strong>：零知识密码保险库 + 单篇私密笔记，客户端端到端加密，服务端只存密文</li>
+  <li><strong>找</strong>：SQLite FTS5 + 中文分字索引，1 个字也能搜到，命中直接给行号；支持 <code>#标签</code>、<code>in:&lt;笔记本&gt;</code>、<code>has:image</code>、<code>has:file</code>、<code>is:pinned</code> 组合过滤（<code>⌘K</code> / <code>Ctrl+K</code>）</li>
+</ul>
+
+<h2>架构上最不一样的一点：公网那台机器是无状态的</h2>
+
+<p>大多数自托管方案是「数据库直接跑在公网 VPS 上」，端口一开就等于把库摆在公网上。Motely 主推的是另一套：<strong>家里内网存数据 + 公网低配 VPS 做无状态内网穿透</strong>。</p>
+
+<div class="arch">
+  <div class="arch-box">
+    <div class="arch-tag">用户设备</div>
+    <div class="arch-title">手机浏览器 / 电脑 Web / 桌面客户端</div>
+    <ul><li>HTTPS(443) + 客户端零知识加解密</li></ul>
+  </div>
+  <div class="arch-arrow">↓</div>
+  <div class="arch-box pub">
+    <div class="arch-tag">公网入口区（无状态，1C512M 低配 VPS 即可）</div>
+    <div class="arch-title">Caddy / Nginx + frps</div>
+    <ul>
+      <li>自动签发 HTTPS 证书、终结 TLS</li>
+      <li>frps 强制 TLS + 48 位随机 auth.token 鉴权</li>
+      <li><strong>没有数据库、没有附件、没有存储密钥、没有访问口令</strong></li>
+    </ul>
+  </div>
+  <div class="arch-arrow">↑<br /><b>frp TLS 加密隧道，由内网主动向外发起连接</b></div>
+  <div class="arch-box home">
+    <div class="arch-tag">家里 / 个人内网区（全部数据与密钥驻留）</div>
+    <div class="arch-title">frpc → Motely 服务端（127.0.0.1:8080，不监听公网网卡）</div>
+    <ul>
+      <li><code>motely.db</code> · SQLCipher 全库加密</li>
+      <li><code>attachments/</code> · 分块 AES-256-GCM 密文</li>
+      <li><code>storage.key</code> · 静态存储主密钥</li>
+      <li><code>backups/</code> · 每日 age / MBK2 加密快照</li>
+    </ul>
+  </div>
+</div>
+
+<p>也就是说：<strong>公网那台 VPS 上没有数据库、没有附件、没有存储密钥</strong>。它停费、被重装甚至被攻破，笔记本体还在家里，这台机器只是个转发隧道。反向连接是内网主动往外发，所以不需要公网 IP，也不用在路由器上开 80/443。</p>
+
+<footer>
+  <span>Motely（私笺）· 开源推广</span>
+  <span class="repo">github.com/cuakerlab/Motely</span>
+</footer>
+
+</body>
+</html>

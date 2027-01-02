@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title-a desc-a">
+  <title id="title-a">Motely Concept A — Vault M</title>
+  <desc id="desc-a">Deep ink squircle with warm paper architectural M and vermilion vault seal.</desc>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#0F0E15" stroke="#FAF6EE" stroke-opacity="0.18" stroke-width="2"/>
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#FAF6EE" stroke-opacity="0.12" stroke-width="2"/>
+  <g stroke="#FAF6EE" stroke-opacity="0.36" stroke-width="2" stroke-linecap="round">
+    <path d="M84 74v20M74 84h20"/>
+    <path d="M428 74v20M418 84h20"/>
+    <path d="M84 418v20M74 428h20"/>
+    <path d="M428 418v20M418 428h20"/>
+  </g>
+  <path d="M124 376V132h52l80 120 80-120h52v244h-50V218l-72 104h-20l-72-104v158h-50z" fill="#FAF6EE"/>
+  <polygon points="256,316 288,348 256,380 224,348" fill="#F43D3F"/>
+</svg>

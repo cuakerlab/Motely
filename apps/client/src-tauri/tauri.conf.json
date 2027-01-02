@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Motely",
+  "version": "1.2.0",
+  "identifier": "space.aiepoch.motely",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": "http://localhost:5175",
+    "beforeBuildCommand": "npm --prefix ../../web run build",
+    "frontendDist": "../../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Motely · 私笺",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 640,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "android": {
+      "minSdkVersion": 24
+    },
+    "iOS": {
+      "minimumSystemVersion": "14.0"
+    },
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlGNzU0NzkyMzUzRTcxRjUKUldUMWNUNDFra2QxbjA5Zi9CN0k4KzVlVi83ZVJrSy9ZNEV6cm5vdENYQUJIcUFkZWFmdmpTWkwK",
+      "endpoints": [
+        "https://github.com/cuakerlab/Motely/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}
